@@ -105,11 +105,13 @@ requirement. Never write "pin" in plans, metrics or test names.
 
 ## Quant personas
 
-On the outcome step, set `"personas": {"eng": "rust_quant"}` for
+On the outcome step, set `"personas": {"eng": "rust_quant"}` only for
 valuation-service calculator or engine work (`src/calculators/**`,
-`src/engine/**`), ledger-models measures (`catalog/measures.json`) and any
-item labelled `quant`. New items in those repos also get the "Quant golden
-cases" sub-step (`farm/projects/fintekkers/steps.json`).
+`src/engine/**`) and any item labelled `quant`. ledger-models items default to
+`"personas": {"eng": "fullstack"}` (owner, 28 Nov 2026), including measure and
+catalog changes: they are proto, docs and four-language wrapper work. New items
+in valuation-service and ledger-models also get the "Quant golden cases"
+sub-step (`farm/projects/fintekkers/steps.json`).
 
 ## Deploy topology
 
