@@ -73,7 +73,7 @@ run_deploy() {
     HORIZON_DEPLOY_LOCK_TIMEOUT_S=5 \
     RUNS_FILE="$base/runs.json" CURL_LOG="$base/curl.log" \
     "$@" \
-    "$HOST_DIR/deploy-ledger-models.sh" "$tag" >/dev/null 2>&1
+    "${DEPLOY_SCRIPT:-$HOST_DIR/deploy-ledger-models.sh}" "$tag" >/dev/null 2>&1
 }
 
 new_base() {
@@ -120,15 +120,30 @@ upstream_tag() { git -C "$1/upstream.git" rev-parse -q --verify "refs/tags/$2^{c
   expect "required failure: no last-good-tag" test ! -e "$base/state/last-good-tag"
 }
 
-# ---- 4. Maven Central may still be running, but not failed ----
+# ---- 4. a started workflow may still be running, but not failed ----
+# ledger-models no longer lists one (owner, 28 Nov 2026), so this drives
+# deploy-publish-release.sh directly with the wrapper's settings plus one.
+{
+  base="$(new_base)"
+  # shellcheck disable=SC2046
+  runs_json $(all_required) maven-central.yml:completed:failure >"$base/runs.json"
+  DEPLOY_SCRIPT="$HOST_DIR/deploy-publish-release.sh" run_deploy "$base" deploy-lm-1 \
+    DEPLOY_NAME=ledger-models DEPLOY_REPO_DIR="$base/repo" DEPLOY_GITHUB_REPO=FinTekkers/ledger-models \
+    DEPLOY_REQUIRED_WORKFLOWS="$REQUIRED" DEPLOY_STARTED_WORKFLOWS=maven-central.yml
+  code=$?
+  expect "started-workflow failure: exits non-zero" test "$code" -ne 0
+  expect "started-workflow failure: names maven-central.yml" grep -q "maven-central.yml concluded failure" "$base/state/self-deploy.log"
+}
+
+# ---- 4b. ledger-models: a Maven Central failure no longer gates the deploy ----
 {
   base="$(new_base)"
   # shellcheck disable=SC2046
   runs_json $(all_required) maven-central.yml:completed:failure >"$base/runs.json"
   run_deploy "$base" deploy-lm-1
   code=$?
-  expect "started-workflow failure: exits non-zero" test "$code" -ne 0
-  expect "started-workflow failure: names maven-central.yml" grep -q "maven-central.yml concluded failure" "$base/state/self-deploy.log"
+  expect "maven-central failure: ledger-models deploy exits 0" test "$code" -eq 0
+  expect "maven-central failure: ledger-models logs DEPLOY OK" grep -q "DEPLOY OK tag=refs/tags/deploy-lm-1" "$base/state/self-deploy.log"
 }
 
 # ---- 5. workflows that never finish time out ----
