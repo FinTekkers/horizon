@@ -7,6 +7,7 @@
 
 import { test, expect } from '../fixtures/test-base.js'
 import { openDb, insertItem } from '../fixtures/seed.js'
+import { openFilters, showRow, toggleShow } from '../fixtures/board-filters.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 
@@ -30,9 +31,9 @@ test('a 30+ day inactive item is hidden by default, with a visible count and a o
   await expect(page.getByText('E2E fixture — freshly touched')).toBeVisible({ timeout: 10_000 })
   await expect(page.getByText('E2E fixture — stale for 45 days')).toHaveCount(0)
 
-  // The hidden count is stated in the header, not tucked behind a menu.
-  await expect(page.locator('.board__hidden-note')).toContainText('stale')
-
-  await page.locator('.board__show-all').click()
+  // HZ-984: the Filters popover's Stale row counts it; ticking it shows it.
+  await openFilters(page)
+  await expect(showRow(page, 'Stale 30+ days')).toHaveAccessibleName(/^Stale 30\+ days [1-9]\d*$/)
+  await toggleShow(page, 'Stale 30+ days')
   await expect(page.getByText('E2E fixture — stale for 45 days')).toBeVisible()
 })

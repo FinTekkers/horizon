@@ -97,7 +97,8 @@ const cardIds = () => [...document.querySelectorAll('.card .card__id')].map((n) 
 const cardOf = (id) => [...document.querySelectorAll('.card')].find((c) => c.querySelector('.card__id').textContent === id)
 
 async function expectBoardFilteredToP1() {
-  await waitFor(() => expect(document.querySelector('.board__plan-chip')?.textContent).toBe('P-1 · Adjusted cost basis ×'))
+  // HZ-984: the Plan shows as a chip in the Active filters row.
+  await waitFor(() => expect(document.querySelector('.board__chip-label')?.textContent).toBe('Plan: P-1'))
   expect(cardIds()).toEqual(['C-1', 'C-2'])
   expect(window.location.pathname).toBe('/')
   expect(new URLSearchParams(window.location.search).get('plan')).toBe('P-1')
@@ -153,7 +154,7 @@ test('a /?plan= deep link filters the board, and clearing the chip drops it from
   render(<App />)
   await expectBoardFilteredToP1()
 
-  fireEvent.click(document.querySelector('.board__plan-clear'))
+  fireEvent.click(document.querySelector('[aria-label="Remove Plan: P-1 filter"]'))
   await waitFor(() => expect(window.location.search).toBe(''))
   expect(cardIds()).toEqual(['C-1', 'C-2', 'U-1'])
 })

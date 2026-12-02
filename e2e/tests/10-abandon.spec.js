@@ -8,6 +8,7 @@
 
 import { test, expect } from '../fixtures/test-base.js'
 import { openDb, insertItem } from '../fixtures/seed.js'
+import { openFilters, showRow, toggleShow } from '../fixtures/board-filters.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 
@@ -59,15 +60,16 @@ test('abandoning an item requires a reason, closes it out distinctly from comple
   await expect(page.getByRole('button', { name: 'Pause work' })).toHaveCount(0)
 
   // Abandoned items are hidden from the board by default (HZ-80) — not
-  // deleted, not silently dropped: the board states the hidden count and
-  // offers a one-click reveal.
+  // deleted, not silently dropped: the Filters popover's Abandoned row counts
+  // them and ticking it shows them (HZ-984).
   await page.goto('/')
   const card = page.locator('.card').filter({ has: page.locator('.card__id', { hasText: 'ABANDON-1' }) })
   await expect(card).toHaveCount(0, { timeout: 10_000 })
   await expect.poll(async () => parseInt(await boardMeta.textContent(), 10), { timeout: 10_000 }).toBe(before - 1)
-  await expect(page.locator('.board__hidden-note')).toContainText('abandoned')
+  await openFilters(page)
+  await expect(showRow(page, 'Abandoned')).toHaveAccessibleName(/^Abandoned [1-9]\d*$/)
 
-  // One click reveals it again — still findable, nothing lost.
-  await page.locator('.board__show-all').click()
+  // One tick reveals it again — still findable, nothing lost.
+  await toggleShow(page, 'Abandoned')
   await expect(card).toBeVisible()
 })

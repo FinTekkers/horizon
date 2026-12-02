@@ -8,6 +8,7 @@ import { test, expect, waitForFonts } from '../fixtures/test-base.js'
 import { openDb, insertItem, insertProject } from '../fixtures/seed.js'
 import { STEPS, PHASES, firstStepIndex, requiredStepIndex } from '../../domain/js/lifecycle.js'
 import { PRIORITY } from '../../domain/js/priorities.js'
+import { filtersDialog, openFilters, popoverChip } from '../fixtures/board-filters.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 const PHONE = { width: 390, height: 844 }
@@ -143,9 +144,12 @@ test('phone board: one column at a time, picked with the tabs', async ({ page })
     await expect(card(page, 'PB-GATE')).toBeVisible()
     const before = await tabCount(page, 'Technical Plan')
 
-    const high = page.getByRole('group', { name: 'Priority' }).getByRole('button', { name: PRIORITY.HIGH, exact: true })
+    // HZ-984: Priority lives in the Filters sheet.
+    await openFilters(page)
+    const high = popoverChip(page, 'Priority', PRIORITY.HIGH)
     await high.click()
     await expect(high).toHaveAttribute('aria-pressed', 'true')
+    await filtersDialog(page).getByRole('button', { name: 'Done' }).click()
     await expect(card(page, 'PB-TECH')).toHaveCount(0)
     await expect(card(page, 'PB-GATE')).toBeVisible()
     await expectOneFullWidthColumn(page, 'Technical Plan')
@@ -161,8 +165,10 @@ test('phone board: one column at a time, picked with the tabs', async ({ page })
     await expect(page.locator('.composer__title')).toHaveCount(0)
     await expect(card(page, 'PB-GATE').getByRole('button', { name: 'Approve' })).toBeVisible()
 
+    await openFilters(page)
     await high.click()
     await expect(high).toHaveAttribute('aria-pressed', 'false')
+    await filtersDialog(page).getByRole('button', { name: 'Done' }).click()
     await expect(tab(page, 'Technical Plan')).toHaveAttribute('aria-selected', 'true')
     await card(page, 'PB-TECH').locator('.card__title').click()
     await expect(page.locator('.tracker__id')).toHaveText('PB-TECH')
