@@ -25,6 +25,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from domain.py import reasons
+from domain.py import steps as domain_steps
 from farm import farmd, pm_steps, step_agent
 from farm import config as farm_config
 from farm.config import LOGS_DIR, PM_MALFORMED_GRACE_S, QUEUE_DIR, STATE_DIR
@@ -652,9 +653,13 @@ def test_an_empty_pane_environ_counts_as_unreadable_not_the_default_home(monkeyp
 
 # ---- depth-first: an item's next PM step goes before any item's first (owner, 2 Dec) ----
 
+# A change's first step label, read from domain/ — never re-declared here
+# (server/test/domain-one-declaration.test.mjs).
+CHANGE_FIRST_LABEL = domain_steps.steps_for("change")[0]["label"]
+
 
 def test_a_started_items_next_step_goes_before_a_new_items_first_step(tmp_path):
-    new_b = write_json(tmp_path / "b.json", make_task(1, item_id="hz-2", step_index=0, label="x"))
+    new_b = write_json(tmp_path / "b.json", make_task(1, item_id="hz-2", step_index=0, label=CHANGE_FIRST_LABEL))
     os.utime(new_b, (1000, 1000))
     next_a = write_json(tmp_path / "a.json", make_task(2, item_id="hz-1", step_index=1, label="x"))
     os.utime(next_a, (2000, 2000))
@@ -663,7 +668,7 @@ def test_a_started_items_next_step_goes_before_a_new_items_first_step(tmp_path):
 
 
 def test_first_steps_keep_oldest_first_among_themselves(tmp_path):
-    older = write_json(tmp_path / "o.json", make_task(1, item_id="hz-1", step_index=0, label="x"))
+    older = write_json(tmp_path / "o.json", make_task(1, item_id="hz-1", step_index=0, label=CHANGE_FIRST_LABEL))
     newer = write_json(tmp_path / "n.json", make_task(2, item_id="hz-2", step_index=28, label="x"))
     assert farmd._select_pm_dispatchable([older, newer], []) == ([older], [])
 

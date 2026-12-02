@@ -11,6 +11,7 @@ import { test, expect } from '../fixtures/test-base.js'
 import { openDb, insertItem, insertStepRun } from '../fixtures/seed.js'
 import { STEPS, IMPLEMENT_STEP_INDEX, ACCEPT_GATE_INDEX } from '../../domain/js/lifecycle.js'
 import { PRIORITY } from '../../domain/js/priorities.js'
+import { filtersButton, filtersDialog, openFilters, popoverChip } from '../fixtures/board-filters.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 const STORAGE_KEY = 'horizon.boardView'
@@ -55,7 +56,11 @@ const fixtureIds = async (page) =>
   (await page.locator('.card .card__id').allTextContents()).filter((id) => id.startsWith('WN-'))
 const waitOf = (page, id) =>
   page.locator('.card', { has: page.locator('.card__id', { hasText: new RegExp(`^${id}$`) }) }).locator('.card__waiting')
-const chip = (page, group, name) => page.getByRole('group', { name: group }).getByRole('button', { name, exact: true })
+// HZ-984: Priority and Kind live in the Filters popover; Waiting on me and
+// Sort stay in the header.
+const chip = (page, group, name) => popoverChip(page, group, name)
+const waitingToggle = (page) => page.getByRole('button', { name: /^Waiting on me · \d+$/ })
+const closeFilters = (page) => filtersDialog(page).getByRole('button', { name: 'Done' }).click()
 
 test('Waiting on me, a Priority and a Kind narrow and sort the board, and every choice survives a reload', async ({ page }) => {
   await page.clock.install()
@@ -64,40 +69,48 @@ test('Waiting on me, a Priority and a Kind narrow and sort the board, and every 
   await page.reload()
   await expect(page.getByText('E2E fixture — agent running')).toBeVisible({ timeout: 10_000 })
 
-  await page.getByRole('button', { name: 'Waiting on me', exact: true }).click()
+  await waitingToggle(page).click()
+  await openFilters(page)
   await chip(page, 'Priority', PRIORITY.LOW).click()
   await chip(page, 'Kind', 'Trivial').click()
+  await closeFilters(page)
   await expect(page.getByText('E2E fixture — agent running')).toHaveCount(0)
   await expect.poll(() => fixtureIds(page)).toEqual(['WN-GATE', 'WN-RULE', 'WN-PAUSED'])
   await expect(waitOf(page, 'WN-GATE')).toHaveText('waiting 5h')
   await expect(waitOf(page, 'WN-RULE')).toHaveText('waiting 3h')
   await expect(waitOf(page, 'WN-PAUSED')).toHaveText('waiting 1h')
 
-  await page.getByRole('button', { name: 'Longest wait' }).click()
+  await page.getByRole('button', { name: 'Sort: Longest wait' }).click()
   await expect.poll(() => fixtureIds(page)).toEqual(['WN-PAUSED', 'WN-RULE', 'WN-GATE'])
 
   await page.reload()
   await expect(waitOf(page, 'WN-PAUSED')).toHaveText('waiting 1h', { timeout: 10_000 })
-  for (const button of [page.getByRole('button', { name: 'Waiting on me', exact: true }), chip(page, 'Priority', PRIORITY.LOW), chip(page, 'Kind', 'Trivial')]) {
+  await expect(waitingToggle(page)).toHaveAttribute('aria-pressed', 'true')
+  await openFilters(page)
+  for (const button of [chip(page, 'Priority', PRIORITY.LOW), chip(page, 'Kind', 'Trivial')]) {
     await expect(button).toHaveAttribute('aria-pressed', 'true')
   }
-  await expect(page.getByRole('button', { name: 'Most recent' })).toBeVisible()
+  await closeFilters(page)
+  await expect(page.getByRole('button', { name: 'Sort: Most recent' })).toBeVisible()
   await expect.poll(() => fixtureIds(page)).toEqual(['WN-PAUSED', 'WN-RULE', 'WN-GATE'])
   await expect(waitOf(page, 'WN-GATE')).toHaveText('waiting 5h')
   await expect(waitOf(page, 'WN-RULE')).toHaveText('waiting 3h')
   await expect(page.getByText('E2E fixture — agent running')).toHaveCount(0)
 
   // HZ-601: each choice is one removable chip, and Filters · N counts them.
-  // Removing a chip clears only its own filter.
+  // Removing a chip clears only its own filter. HZ-984: Waiting on me is a
+  // header toggle, not a chip.
   const bar = page.getByRole('group', { name: 'Active filters' })
-  await expect(bar.locator('.board__chip-label')).toHaveText(['Waiting on me', `Priority: ${PRIORITY.LOW}`, 'Kind: Trivial'])
-  await expect(bar.locator('.board__filterbar-count')).toHaveText('Filters · 3')
+  await expect(bar.locator('.board__chip-label')).toHaveText([`Priority: ${PRIORITY.LOW}`, 'Kind: Trivial'])
+  await expect(filtersButton(page)).toHaveText('Filters · 2')
   await bar.getByRole('button', { name: `Remove Priority: ${PRIORITY.LOW} filter` }).click()
-  await expect(bar.locator('.board__chip-label')).toHaveText(['Waiting on me', 'Kind: Trivial'])
-  await expect(bar.locator('.board__filterbar-count')).toHaveText('Filters · 2')
+  await expect(bar.locator('.board__chip-label')).toHaveText(['Kind: Trivial'])
+  await expect(filtersButton(page)).toHaveText('Filters · 1')
+  await openFilters(page)
   await expect(chip(page, 'Priority', PRIORITY.LOW)).toHaveAttribute('aria-pressed', 'false')
+  await closeFilters(page)
   await expect(page.getByText('E2E fixture — agent running')).toHaveCount(0)
-  await bar.getByRole('button', { name: 'Remove Waiting on me filter' }).click()
+  await waitingToggle(page).click()
   await bar.getByRole('button', { name: 'Remove Kind: Trivial filter' }).click()
   await expect(page.locator('.board__chip')).toHaveCount(0)
   await expect(page.getByText('E2E fixture — agent running')).toBeVisible()

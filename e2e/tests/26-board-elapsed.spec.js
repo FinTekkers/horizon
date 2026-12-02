@@ -12,6 +12,7 @@
 import { test, expect, waitForFonts } from '../fixtures/test-base.js'
 import { openDb, insertItem, insertStepRun } from '../fixtures/seed.js'
 import { STEPS, IMPLEMENT_STEP_INDEX } from '../../domain/js/lifecycle.js'
+import { toggleShow } from '../fixtures/board-filters.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 const PHONE = { width: 375, height: 667 }
@@ -72,7 +73,7 @@ test('the elapsed line stays on one line at card width in desktop and phone layo
   page,
 }) => {
   await page.goto('/')
-  await page.locator('.board__filter-chip', { hasText: 'Closed' }).click()
+  await toggleShow(page, 'Closed')
   const long = card(page, 'EL-LONG')
   await expect(long.locator('.card__elapsed')).toHaveText('Summarizing reviews · 1h 05m', { timeout: 10_000 })
 

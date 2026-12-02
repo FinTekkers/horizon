@@ -1,6 +1,7 @@
 // HZ-443: the board's narrowing controls — Waiting on me (sorted by wait, either
-// direction), Priority and Kind — remembered across reloads, counted in the
-// "Hiding …" summary, and safe against anything found in storage.
+// direction), Priority and Kind — remembered across reloads and safe against
+// anything found in storage. HZ-984: Priority and Kind live in the Filters
+// popover, and Sort applies whether or not Waiting on me is on.
 
 import { expect, test, vi, afterEach } from 'vitest'
 import { render, cleanup, fireEvent, within } from '@testing-library/react'
@@ -15,6 +16,7 @@ import { ACCEPT_GATE_INDEX, IMPLEMENT_STEP_INDEX, STEPS, firstStepIndex, kindSte
 import { PRIORITIES, PRIORITY } from '../../../domain/js/priorities.js'
 import * as boardFilters from '../boardFilters'
 import * as boardNarrowing from '../boardNarrowing'
+import { openFilters, popoverChip } from './boardTestUtils'
 
 const STORAGE_KEY = 'horizon.boardView'
 
@@ -74,17 +76,21 @@ const cardIds = (container) => [...container.querySelectorAll('.card .card__id')
 const colIds = (container, phase) =>
   [...container.querySelectorAll('.col')[phase].querySelectorAll('.card .card__id')].map((n) => n.textContent)
 const cardOf = (container, id) => [...container.querySelectorAll('.card')].find((c) => c.querySelector('.card__id').textContent === id)
-const pressed = (container) => [...container.querySelectorAll('.board__narrow [aria-pressed="true"]')].map((b) => b.textContent)
-const chipIn = (getByRole, group, name) => within(getByRole('group', { name: group })).getByRole('button', { name })
+// What is pressed: the Waiting on me toggle and the popover's Priority/Kind chips.
+const pressed = (container) => {
+  openFilters()
+  return [...container.querySelectorAll('[aria-pressed="true"]')].map((b) => b.textContent.replace(/ · \d+$/, ''))
+}
+const chipIn = (_getByRole, group, name) => popoverChip(group, name)
 
 test('Waiting on me shows only gate, rule-blocked and paused items, longest wait first with one wait each; the toggle flips to most recent', () => {
   vi.useFakeTimers({ now: NOW })
   const { container, getByRole } = renderBoard(WAITING_FIXTURE)
   const buildCol = STEPS[IMPLEMENT_STEP_INDEX].phase
-  expect(colIds(container, buildCol)).toEqual(['RUNNING', 'PAUSED', 'GATE', 'RULE'])
+  expect(colIds(container, buildCol)).toEqual(['GATE', 'RULE', 'PAUSED', 'RUNNING'])
 
-  fireEvent.click(getByRole('button', { name: 'Waiting on me' }))
-  expect(getByRole('button', { name: 'Waiting on me' }).getAttribute('aria-pressed')).toBe('true')
+  fireEvent.click(getByRole('button', { name: /^Waiting on me/ }))
+  expect(getByRole('button', { name: /^Waiting on me/ }).getAttribute('aria-pressed')).toBe('true')
   expect(colIds(container, buildCol)).toEqual(['GATE', 'RULE', 'PAUSED'])
   expect(cardIds(container)).toEqual(['GATE', 'RULE', 'PAUSED'])
   for (const [id, text] of [['GATE', 'waiting 5h'], ['RULE', 'waiting 3h'], ['PAUSED', 'waiting 1h']]) {
@@ -94,9 +100,29 @@ test('Waiting on me shows only gate, rule-blocked and paused items, longest wait
     expect(card.querySelector('.card__elapsed')).toBeNull()
   }
 
-  fireEvent.click(getByRole('button', { name: 'Longest wait' }))
+  fireEvent.click(getByRole('button', { name: 'Sort: Longest wait' }))
   expect(colIds(container, buildCol)).toEqual(['PAUSED', 'RULE', 'GATE'])
-  expect(getByRole('button', { name: 'Most recent' })).toBeTruthy()
+  expect(getByRole('button', { name: 'Sort: Most recent' })).toBeTruthy()
+})
+
+// HZ-984 metric line 1: Sort is always available. All three share the Build
+// column; NO-WAIT has no wait, so it stays after the waiting ones either way.
+test('Sort works while Waiting on me is off: it flips the order, and an item with no wait keeps its place', () => {
+  vi.useFakeTimers({ now: NOW })
+  const items = [item('W-NEW', { paused: true, waiting_since: hoursAgo(1) }), item('W-OLD', { paused: true, waiting_since: hoursAgo(5) }), item('NO-WAIT')]
+  const { container, getByRole } = renderBoard(items)
+  const buildCol = STEPS[IMPLEMENT_STEP_INDEX].phase
+  expect(getByRole('button', { name: /^Waiting on me/ }).getAttribute('aria-pressed')).toBe('false')
+  expect(colIds(container, buildCol)).toEqual(['W-OLD', 'W-NEW', 'NO-WAIT'])
+
+  fireEvent.click(getByRole('button', { name: 'Sort: Longest wait' }))
+  expect(colIds(container, buildCol)).toEqual(['W-NEW', 'W-OLD', 'NO-WAIT'])
+  expect(boardNarrowing.getBoardView()).toMatchObject({ waiting: false, sortDir: 'newest' })
+
+  fireEvent.click(getByRole('button', { name: 'Sort: Most recent' }))
+  expect(colIds(container, buildCol)).toEqual(['W-OLD', 'W-NEW', 'NO-WAIT'])
+  // Waiting off: the cards keep their elapsed line, not a wait line.
+  expect(container.querySelector('.card__waiting')).toBeNull()
 })
 
 test('each Priority chip alone shows only its items; a second chip adds to it', () => {
@@ -141,7 +167,7 @@ test('a Plan card reads Plan with its own phase name, and the Kind chip Plan sho
   const inventory = kindStepIndex('Inventory current state', 'plan')
   const items = [...KIND_FIXTURE, item('K-PLAN', { kind: 'plan', cursor: inventory, priority: PRIORITY.HIGH })]
   const { container, getByRole } = renderBoard(items)
-  const chips = within(getByRole('group', { name: 'Kind' })).getAllByRole('button').map((b) => b.textContent)
+  const chips = within(openFilters().getByRole('group', { name: 'Kind' })).getAllByRole('button').map((b) => b.textContent)
   expect(chips).toEqual(['Change', 'Task', 'Plan', 'Trivial'])
 
   const plan = cardOf(container, 'K-PLAN')
@@ -155,7 +181,9 @@ test('a Plan card reads Plan with its own phase name, and the Kind chip Plan sho
   expect(cardIds(container)).toHaveLength(items.length)
 })
 
-test('Priority and Kind combine; Clear in the empty state and Show all each restore the full board with nothing pressed', () => {
+test('Priority and Kind combine; Clear in the empty state and in the chip row each restore the full board with nothing pressed', () => {
+  // Clear puts the default Stale filter back on: pin the clock to the fixture's.
+  vi.useFakeTimers({ now: NOW })
   const { container, getByRole, getByText } = renderBoard(KIND_FIXTURE)
   fireEvent.click(chipIn(getByRole, 'Priority', PRIORITY.LOW))
   fireEvent.click(chipIn(getByRole, 'Kind', 'Trivial'))
@@ -166,16 +194,14 @@ test('Priority and Kind combine; Clear in the empty state and Show all each rest
   fireEvent.click(chipIn(getByRole, 'Kind', 'Task'))
   expect(cardIds(container)).toEqual([])
   expect(getByText(/No items match the selected filters/)).toBeTruthy()
-  fireEvent.click(getByRole('button', { name: 'Clear' }))
+  fireEvent.click(within(container.querySelector('.board__empty')).getByRole('button', { name: 'Clear' }))
   expect(cardIds(container)).toHaveLength(KIND_FIXTURE.length)
   expect(pressed(container)).toEqual([])
 
-  // Show all now clears the narrowing as well as the hide filters.
+  // The chip row's Clear resets the narrowing too.
   fireEvent.click(chipIn(getByRole, 'Priority', PRIORITY.HIGH))
-  fireEvent.click(getByRole('button', { name: 'Waiting on me' }))
-  fireEvent.click(getByRole('button', { name: 'Waiting on me' }))
   expect(cardIds(container)).toHaveLength(3)
-  fireEvent.click(getByRole('button', { name: 'Show all' }))
+  fireEvent.click(within(getByRole('group', { name: 'Active filters' })).getByRole('button', { name: 'Clear' }))
   expect(cardIds(container)).toHaveLength(KIND_FIXTURE.length)
   expect(pressed(container)).toEqual([])
 })
@@ -184,8 +210,8 @@ test('the selections, sort direction and narrowed board survive a reload of stor
   vi.useFakeTimers({ now: NOW })
   const items = [...WAITING_FIXTURE, item('LOW-GATE', { cursor: ACCEPT_GATE_INDEX, priority: PRIORITY.LOW, waiting_since: hoursAgo(9) })]
   const first = renderBoard(items)
-  fireEvent.click(first.getByRole('button', { name: 'Waiting on me' }))
-  fireEvent.click(first.getByRole('button', { name: 'Longest wait' }))
+  fireEvent.click(first.getByRole('button', { name: /^Waiting on me/ }))
+  fireEvent.click(first.getByRole('button', { name: 'Sort: Longest wait' }))
   fireEvent.click(chipIn(first.getByRole, 'Priority', PRIORITY.MEDIUM))
   fireEvent.click(chipIn(first.getByRole, 'Kind', 'Change'))
   const before = cardIds(first.container)
@@ -195,35 +221,15 @@ test('the selections, sort direction and narrowed board survive a reload of stor
   boardNarrowing._reloadForTests()
   const { container, getByRole } = renderBoard(items)
   expect(pressed(container).sort()).toEqual(['Waiting on me', PRIORITY.MEDIUM, 'Change'].sort())
-  expect(getByRole('button', { name: 'Most recent' })).toBeTruthy()
+  expect(getByRole('button', { name: 'Sort: Most recent' })).toBeTruthy()
   expect(cardIds(container)).toEqual(before)
   expect(cardOf(container, 'GATE').querySelector('.card__waiting').textContent).toBe('waiting 5h')
 })
 
-test('the Hiding summary counts the narrowing alongside Stale and Closed, and an item caught by both counts once', () => {
-  // The fixture's last_activity_at is relative to the fixed NOW, so pin the
-  // clock there too: on the real clock every item turns stale 30 days on.
-  vi.useFakeTimers({ now: NOW })
-  const staleAt = new Date(NOW - 45 * 86_400_000).toISOString()
-  const items = [
-    item('KEEP', { priority: PRIORITY.HIGH }),
-    item('OFF-PRIORITY'),
-    // Stale AND off-priority: hidden by Stale first, so it is not "filtered" too.
-    item('STALE', { last_activity_at: staleAt }),
-    item('CLOSED', { cursor: STEPS.length }),
-  ]
-  const { container, getByRole, getByText } = renderBoard(items, { showAll: false })
-  expect(getByText(/Hiding 1 stale, 1 closed$/)).toBeTruthy()
-  fireEvent.click(chipIn(getByRole, 'Priority', PRIORITY.HIGH))
-  expect(getByText('Hiding 1 stale, 1 closed, 1 filtered')).toBeTruthy()
-  expect(cardIds(container)).toEqual(['KEEP'])
-  expect(items.length - cardIds(container).length).toBe(3)
-})
-
-test('with nothing selected the board is unchanged: every card, in order, with no wait line and no chip pressed', () => {
+test('with nothing selected every card shows, waiting ones first by longest wait, with no wait line and no chip pressed', () => {
   vi.useFakeTimers({ now: NOW })
   const { container } = renderBoard(WAITING_FIXTURE)
-  expect(cardIds(container)).toEqual(WAITING_FIXTURE.map((it) => it.id))
+  expect(cardIds(container)).toEqual(['GATE', 'RULE', 'PAUSED', 'RUNNING'])
   expect(container.querySelector('.card__waiting')).toBeNull()
   expect(cardOf(container, 'GATE').querySelector('.card__elapsed').textContent).toMatch(/^Waiting on you · 5h 00m$/)
   expect(pressed(container)).toEqual([])
@@ -239,6 +245,6 @@ for (const [label, stored] of [
     const { container, getByRole } = renderBoard(KIND_FIXTURE)
     expect(cardIds(container)).toHaveLength(KIND_FIXTURE.length)
     expect(pressed(container)).toEqual([])
-    expect(getByRole('button', { name: 'Waiting on me' }).getAttribute('aria-pressed')).toBe('false')
+    expect(getByRole('button', { name: /^Waiting on me/ }).getAttribute('aria-pressed')).toBe('false')
   })
 }

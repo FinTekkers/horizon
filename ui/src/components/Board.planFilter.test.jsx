@@ -1,10 +1,12 @@
 // HZ-547 metric line 1: the board's Plan filter shows exactly the items one
 // Plan filed (the server's spawnedBy link), also once that Plan has closed;
 // it combines with the Priority chips, and its chip reads "<ID> · <title> ×".
-// Show all keeps the Plan; without one it still clears every chip.
+// Show all keeps the Plan; without one it still clears every chip. HZ-984: the
+// Plan picker and Priority chips live in the Filters popover; Show all is the
+// empty-state button, and Showing closed is the popover's Closed row.
 
 import { expect, test, vi, afterEach } from 'vitest'
-import { render, cleanup, fireEvent, within } from '@testing-library/react'
+import { render, cleanup, fireEvent } from '@testing-library/react'
 
 vi.mock('../api', () => ({
   issueUrl: () => 'https://example.test/issue',
@@ -16,6 +18,7 @@ import { IMPLEMENT_STEP_INDEX, endIndex } from '../../../domain/js/lifecycle.js'
 import { PRIORITY } from '../../../domain/js/priorities.js'
 import * as boardFilters from '../boardFilters'
 import * as boardNarrowing from '../boardNarrowing'
+import { choosePlan as pickPlan, openFilters, popoverChip, toggleShow } from './boardTestUtils'
 
 afterEach(() => {
   cleanup()
@@ -78,8 +81,10 @@ function renderBoard() {
 }
 
 const cardIds = (container) => [...container.querySelectorAll('.card .card__id')].map((n) => n.textContent).sort()
-const chipIn = (getByRole, group, name) => within(getByRole('group', { name: group })).getByRole('button', { name })
-const choosePlan = (getByRole, id) => fireEvent.change(getByRole('combobox', { name: 'Plan' }), { target: { value: id } })
+const chipIn = (_getByRole, group, name) => popoverChip(group, name)
+const choosePlan = (_getByRole, id) => pickPlan(id)
+// Untick Open work, so every item is hidden and the empty state offers Show all.
+const hideEverything = () => toggleShow('Open work')
 
 test("choosing a closed Plan shows exactly its open items; Show all shows all it filed and keeps the Plan", () => {
   const { container, getByRole, getByText } = renderBoard()
@@ -87,9 +92,10 @@ test("choosing a closed Plan shows exactly its open items; Show all shows all it
 
   choosePlan(getByRole, 'P-1')
   expect(cardIds(container)).toEqual(['PH-1', 'PL-1'])
-  expect(container.querySelector('.board__meta').textContent).toBe('2 items from Plan P-1')
-  expect(container.querySelector('.board__hidden-note').textContent).toContain('Hiding 1 closed')
+  expect(container.querySelector('.board__meta').textContent).toBe('2 of 2 open items from Plan P-1')
+  expect(openFilters().getByRole('checkbox', { name: 'Closed 1' }).checked).toBe(false)
 
+  hideEverything()
   fireEvent.click(getByText('Show all'))
   expect(cardIds(container)).toEqual(['PC-1', 'PH-1', 'PL-1'])
   expect(container.querySelector('.board__plan-chip').textContent).toBe('P-1 · Adjusted cost basis ×')
@@ -111,12 +117,16 @@ test('a Priority chip narrows the Plan\'s items, and × clears the Plan', () => 
 test('without a Plan, Show all still clears the chips; with one, it keeps the Plan and the Priority chip', () => {
   const { container, getByRole, getByText } = renderBoard()
   fireEvent.click(chipIn(getByRole, 'Priority', PRIORITY.HIGH))
+  hideEverything()
   fireEvent.click(getByText('Show all'))
   expect(chipIn(getByRole, 'Priority', PRIORITY.HIGH).getAttribute('aria-pressed')).toBe('false')
   expect(cardIds(container)).toEqual(['PC-1', 'PH-1', 'PL-1', 'Q-1', 'U-1'])
 
   choosePlan(getByRole, 'P-1')
   fireEvent.click(chipIn(getByRole, 'Priority', PRIORITY.HIGH))
+  // Show all above showed closed work; untick Closed again so nothing is left.
+  toggleShow('Closed')
+  hideEverything()
   fireEvent.click(getByText('Show all'))
   expect(boardNarrowing.getBoardView().plan).toBe('P-1')
   expect(chipIn(getByRole, 'Priority', PRIORITY.HIGH).getAttribute('aria-pressed')).toBe('true')
@@ -128,6 +138,7 @@ test('an unknown or malformed Plan id narrows to nothing, with no crash', () => 
   const { container, getByText } = renderBoard()
   expect(cardIds(container)).toEqual([])
   expect(getByText('No items from Plan ZZ-999.')).toBeTruthy()
+  openFilters()
   expect(container.querySelector('.board__plan-chip').textContent).toBe('ZZ-999 ×')
 
   boardNarrowing.setBoardView({ plan: '<script>' })
