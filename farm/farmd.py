@@ -542,9 +542,8 @@ def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long
     return selected
 
 
-# The global index of each item kind's first step ("Define the outcome",
-# "Define the question"). A PM step at any other index continues an item that
-# has already started.
+# The global index of each item kind's first step. A PM step at any other
+# index continues an item that has already started.
 _FIRST_STEP_INDEXES = frozenset(steps.first_step_index(kind) for kind in steps.FARM_VIEWS)
 
 
@@ -557,9 +556,9 @@ def _select_pm_dispatchable(task_paths: list, sessions: list[str], now: float | 
 
     Depth-first (owner, 2 Dec): a step that continues an item already started
     (any index but a kind's first) goes before every item's first step, oldest
-    first within each group. So a burst of new items has each one finish its
-    outcome and success steps before the next one starts, instead of every
-    item's outcome first and everyone's success criteria after."""
+    first within each group. So in a burst of new items each one finishes its
+    definition steps before the next one starts, instead of every item's first
+    step running before anyone's second."""
     now = time.time() if now is None else now
     slots = PM_LANE_CAP - _lane_busy(sessions)["pm"]
     launchable, unusable = [], []
