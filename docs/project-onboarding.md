@@ -195,6 +195,29 @@ editor reads **`Agents get saved version`** `1.` Press
 If the project has a UI, you can also give it the "Design the screens"
 sub-step. See [`project-substeps.md`](project-substeps.md).
 
+### Design guidelines (`design.md`)
+
+A project with a web UI can keep its UI conventions in one short file, so new
+screens follow the site's own rules (HZ-980).
+
+- **Where:** `farm/projects/<slug>/design.md`, beside the project's
+  `steps.json`. `<slug>` is the project name in lower case with dashes, as
+  above. Add or change it with a PR; agents get the new text once the farm
+  has deployed it.
+- **Sections:** three headings, `Principles`, `Tokens` and
+  `Core components`. Principles are the layout and action rules a change must
+  keep. Tokens say where the colours, type and spacing live, with the main
+  values. Core components list the existing ones to reuse.
+- **Limits:** one screen (60 lines or fewer), 8192 bytes at most.
+  Conventions only: no secrets, tokens, host paths or per-item content. A
+  file that is too big or looks like it holds a secret is dropped whole.
+- **Who gets it:** "Design the screens", "Specialist agent implements" and
+  both passes of "Automated review (code + QA)". The reviews also check the
+  change against its Principles. A project without the file works exactly as
+  before. Tenant projects never get one.
+
+Horizon's own is [`farm/projects/horizon/design.md`](../farm/projects/horizon/design.md).
+
 ## 5. Set up deploy targets and do a Dry run
 
 Skip this step if the project never deploys from Horizon.
