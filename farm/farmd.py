@@ -542,9 +542,8 @@ def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long
     return selected
 
 
-# The global index of each item kind's first step ("Define the outcome",
-# "Define the question"). A PM step at any other index continues an item that
-# has already started.
+# The global index of each item kind's first step (domain/steps.json). A PM
+# step at any other index continues an item that has already started.
 _FIRST_STEP_INDEXES = frozenset(steps.first_step_index(kind) for kind in steps.FARM_VIEWS)
 
 
