@@ -661,7 +661,7 @@ CHANGE_FIRST_LABEL = domain_steps.steps_for("change")[0]["label"]
 def test_a_started_items_next_step_goes_before_a_new_items_first_step(tmp_path):
     new_b = write_json(tmp_path / "b.json", make_task(1, item_id="hz-2", step_index=0, label=CHANGE_FIRST_LABEL))
     os.utime(new_b, (1000, 1000))
-    next_a = write_json(tmp_path / "a.json", make_task(2, item_id="hz-1", step_index=1, label="Define how we measure success"))
+    next_a = write_json(tmp_path / "a.json", make_task(2, item_id="hz-1", step_index=1, label="x"))
     os.utime(next_a, (2000, 2000))
     # Oldest first is b (a first step); depth-first picks a's continuation.
     assert farmd._select_pm_dispatchable([new_b, next_a], []) == ([next_a], [])
@@ -669,11 +669,11 @@ def test_a_started_items_next_step_goes_before_a_new_items_first_step(tmp_path):
 
 def test_first_steps_keep_oldest_first_among_themselves(tmp_path):
     older = write_json(tmp_path / "o.json", make_task(1, item_id="hz-1", step_index=0, label=CHANGE_FIRST_LABEL))
-    newer = write_json(tmp_path / "n.json", make_task(2, item_id="hz-2", step_index=28, label="Define the question"))
+    newer = write_json(tmp_path / "n.json", make_task(2, item_id="hz-2", step_index=28, label="x"))
     assert farmd._select_pm_dispatchable([older, newer], []) == ([older], [])
 
 
 def test_continuations_keep_oldest_first_among_themselves(tmp_path):
     summarize = write_json(tmp_path / "s.json", make_task(1, item_id="hz-1", step_index=9))
-    success = write_json(tmp_path / "m.json", make_task(2, item_id="hz-2", step_index=1, label="Define how we measure success"))
+    success = write_json(tmp_path / "m.json", make_task(2, item_id="hz-2", step_index=1, label="x"))
     assert farmd._select_pm_dispatchable([summarize, success], []) == ([summarize], [])
