@@ -1,0 +1,180 @@
+{
+  "_comment": "HZ-983: LM-522's implement attempts 1-4 as GitHub compare diffs (28 Nov 2026, shape only: file names and lines are illustrative). Attempt 1 was stopped by a guardrail rule and pushed nothing. Attempt 2 adds yield_convention = 90 on ValuationRequestProto; attempt 3 (owner send-back) moves it to BondInput = 3, changing 8 lines; attempt 4 (review send-back 1/3) restores all 8 and leaves the same blobs as attempt 2. stepFiles: the attempt's own diff from the previous head; resultFiles: its whole change from the default branch. Read by server/test/domain-attempt-trajectory.test.mjs, server/test/attempt-timeline.test.mjs and e2e/fixtures/attempts-seed.js.",
+  "mergeBase": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+  "attempts": [
+    {
+      "attempt": 1,
+      "head": null,
+      "stepFiles": null,
+      "resultFiles": null
+    },
+    {
+      "attempt": 2,
+      "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "stepFiles": [
+        {
+          "filename": "proto/valuation/request.proto",
+          "status": "modified",
+          "blobSha": "1111111111111111111111111111111111111111",
+          "additions": 6,
+          "deletions": 0,
+          "patch": "@@ -10,3 +10,9 @@ message ValuationRequestProto {\n   string as_of = 1;\n+  YieldConventionProto yield_convention = 90;\n }\n+\n+enum YieldConventionProto {\n+  COMPOUNDED = 0;\n+  STREET = 1;\n+}"
+        },
+        {
+          "filename": "src/valuation/bond_pricer.rs",
+          "status": "modified",
+          "blobSha": "2222222222222222222222222222222222222222",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -40,2 +40,4 @@ fn price(req: &ValuationRequestProto) -> f64 {\n+    let conv = req.yield_convention();\n+    let basis = day_basis(conv);\n     discount(req, basis)"
+        },
+        {
+          "filename": "tests/bond_pricer_test.rs",
+          "status": "modified",
+          "blobSha": "3333333333333333333333333333333333333333",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -5,1 +5,3 @@\n+fn yield_convention_roundtrip() {\n+    assert_eq!(req.yield_convention(), YieldConventionProto::Street);\n }"
+        }
+      ],
+      "resultFiles": [
+        {
+          "filename": "proto/valuation/request.proto",
+          "status": "modified",
+          "blobSha": "1111111111111111111111111111111111111111",
+          "additions": 6,
+          "deletions": 0,
+          "patch": "@@ -10,3 +10,9 @@ message ValuationRequestProto {\n   string as_of = 1;\n+  YieldConventionProto yield_convention = 90;\n }\n+\n+enum YieldConventionProto {\n+  COMPOUNDED = 0;\n+  STREET = 1;\n+}"
+        },
+        {
+          "filename": "src/valuation/bond_pricer.rs",
+          "status": "modified",
+          "blobSha": "2222222222222222222222222222222222222222",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -40,2 +40,4 @@ fn price(req: &ValuationRequestProto) -> f64 {\n+    let conv = req.yield_convention();\n+    let basis = day_basis(conv);\n     discount(req, basis)"
+        },
+        {
+          "filename": "tests/bond_pricer_test.rs",
+          "status": "modified",
+          "blobSha": "3333333333333333333333333333333333333333",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -5,1 +5,3 @@\n+fn yield_convention_roundtrip() {\n+    assert_eq!(req.yield_convention(), YieldConventionProto::Street);\n }"
+        }
+      ]
+    },
+    {
+      "attempt": 3,
+      "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+      "stepFiles": [
+        {
+          "filename": "proto/valuation/request.proto",
+          "status": "modified",
+          "blobSha": "4444444444444444444444444444444444444444",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -11,1 +11,0 @@ message ValuationRequestProto {\n-  YieldConventionProto yield_convention = 90;\n@@ -30,2 +30,3 @@ message BondInput {\n   double coupon = 2;\n+  YieldConventionProto yield_convention = 3;\n }"
+        },
+        {
+          "filename": "src/valuation/bond_pricer.rs",
+          "status": "modified",
+          "blobSha": "5555555555555555555555555555555555555555",
+          "additions": 2,
+          "deletions": 2,
+          "patch": "@@ -41,2 +41,2 @@ fn price(req: &ValuationRequestProto) -> f64 {\n-    let conv = req.yield_convention();\n-    let basis = day_basis(conv);\n+    let conv = req.bond_input.yield_convention();\n+    let basis = day_basis(conv).for_bond();"
+        },
+        {
+          "filename": "tests/bond_pricer_test.rs",
+          "status": "modified",
+          "blobSha": "6666666666666666666666666666666666666666",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -6,1 +6,1 @@ fn yield_convention_roundtrip() {\n-    assert_eq!(req.yield_convention(), YieldConventionProto::Street);\n+    assert_eq!(req.bond_input.yield_convention(), YieldConventionProto::Street);"
+        }
+      ],
+      "resultFiles": [
+        {
+          "filename": "proto/valuation/request.proto",
+          "status": "modified",
+          "blobSha": "4444444444444444444444444444444444444444",
+          "additions": 6,
+          "deletions": 0,
+          "patch": "@@ -10,3 +10,8 @@ message ValuationRequestProto {\n   string as_of = 1;\n }\n+\n+enum YieldConventionProto {\n+  COMPOUNDED = 0;\n+  STREET = 1;\n+}\n@@ -30,2 +35,3 @@ message BondInput {\n   double coupon = 2;\n+  YieldConventionProto yield_convention = 3;\n }"
+        },
+        {
+          "filename": "src/valuation/bond_pricer.rs",
+          "status": "modified",
+          "blobSha": "5555555555555555555555555555555555555555",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -40,2 +40,4 @@ fn price(req: &ValuationRequestProto) -> f64 {\n+    let conv = req.bond_input.yield_convention();\n+    let basis = day_basis(conv).for_bond();\n     discount(req, basis)"
+        },
+        {
+          "filename": "tests/bond_pricer_test.rs",
+          "status": "modified",
+          "blobSha": "6666666666666666666666666666666666666666",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -5,1 +5,3 @@\n+fn yield_convention_roundtrip() {\n+    assert_eq!(req.bond_input.yield_convention(), YieldConventionProto::Street);\n }"
+        }
+      ]
+    },
+    {
+      "attempt": 4,
+      "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+      "stepFiles": [
+        {
+          "filename": "proto/valuation/request.proto",
+          "status": "modified",
+          "blobSha": "1111111111111111111111111111111111111111",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -11,0 +11,1 @@ message ValuationRequestProto {\n+  YieldConventionProto yield_convention = 90;\n@@ -31,3 +31,2 @@ message BondInput {\n   double coupon = 2;\n-  YieldConventionProto yield_convention = 3;\n }"
+        },
+        {
+          "filename": "src/valuation/bond_pricer.rs",
+          "status": "modified",
+          "blobSha": "2222222222222222222222222222222222222222",
+          "additions": 2,
+          "deletions": 2,
+          "patch": "@@ -41,2 +41,2 @@ fn price(req: &ValuationRequestProto) -> f64 {\n-    let conv = req.bond_input.yield_convention();\n-    let basis = day_basis(conv).for_bond();\n+    let conv = req.yield_convention();\n+    let basis = day_basis(conv);"
+        },
+        {
+          "filename": "tests/bond_pricer_test.rs",
+          "status": "modified",
+          "blobSha": "3333333333333333333333333333333333333333",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -6,1 +6,1 @@ fn yield_convention_roundtrip() {\n-    assert_eq!(req.bond_input.yield_convention(), YieldConventionProto::Street);\n+    assert_eq!(req.yield_convention(), YieldConventionProto::Street);"
+        }
+      ],
+      "resultFiles": [
+        {
+          "filename": "proto/valuation/request.proto",
+          "status": "modified",
+          "blobSha": "1111111111111111111111111111111111111111",
+          "additions": 6,
+          "deletions": 0,
+          "patch": "@@ -10,3 +10,9 @@ message ValuationRequestProto {\n   string as_of = 1;\n+  YieldConventionProto yield_convention = 90;\n }\n+\n+enum YieldConventionProto {\n+  COMPOUNDED = 0;\n+  STREET = 1;\n+}"
+        },
+        {
+          "filename": "src/valuation/bond_pricer.rs",
+          "status": "modified",
+          "blobSha": "2222222222222222222222222222222222222222",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -40,2 +40,4 @@ fn price(req: &ValuationRequestProto) -> f64 {\n+    let conv = req.yield_convention();\n+    let basis = day_basis(conv);\n     discount(req, basis)"
+        },
+        {
+          "filename": "tests/bond_pricer_test.rs",
+          "status": "modified",
+          "blobSha": "3333333333333333333333333333333333333333",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -5,1 +5,3 @@\n+fn yield_convention_roundtrip() {\n+    assert_eq!(req.yield_convention(), YieldConventionProto::Street);\n }"
+        }
+      ]
+    }
+  ]
+}

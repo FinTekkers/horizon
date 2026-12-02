@@ -13,6 +13,9 @@
 // screens' items, which sit at a gate and go in before boot.
 // e2e/fixtures/effort-cost-seed.js (HZ-921) seeds the `effort-cost-*` screens'
 // items — paused or closed, so they go in before boot.
+// e2e/fixtures/attempts-seed.js (HZ-983) seeds the `attempts-timeline` screen's
+// item, paused at a gate, before boot; after boot its GitHub compare answers
+// go in through the test hooks.
 //   node seed.mjs after <db> <server url> — also marks the queued-work run
 //     queued in the server's run-state cache, and (HZ-969) sets Farm health's
 //     /farm/design reading, through the test hooks, logged in with the
@@ -25,6 +28,7 @@ import { seedJourneyScreensBeforeBoot, seedJourneyScreensAfterBoot, QUEUED_REASO
 import { seedAsksScreens } from '../fixtures/asks-screens-seed.js'
 import { seedDesignScreens } from '../fixtures/design-screens-seed.js'
 import { seedEffortCost } from '../fixtures/effort-cost-seed.js'
+import { seedAttempts, ATTEMPTS_COMPARE } from '../fixtures/attempts-seed.js'
 
 const [phase, dbPath, serverUrl] = process.argv.slice(2)
 if (!['before', 'after'].includes(phase) || !dbPath) {
@@ -50,6 +54,7 @@ try {
     seedAsksScreens(db)
     seedDesignScreens(db)
     seedEffortCost(db)
+    seedAttempts(db)
   } else {
     seedAfterBoot(db)
     queuedRun = seedJourneyScreensAfterBoot(db)
@@ -81,6 +86,18 @@ if (phase === 'after' && serverUrl && key) {
   })
   if (!res.ok) {
     console.error(`seed: the farm-design hook answered ${res.status}`)
+    process.exit(1)
+  }
+}
+// HZ-983: the `attempts-timeline` screen's diffs — this server has no GitHub token.
+if (phase === 'after' && serverUrl && key) {
+  const res = await fetch(new URL('/api/test/github-compare', serverUrl), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Horizon-Test-Env-SCREENSHOT-LOGIN-KEY': key },
+    body: JSON.stringify({ compare: ATTEMPTS_COMPARE }),
+  })
+  if (!res.ok) {
+    console.error(`seed: the github-compare hook answered ${res.status}`)
     process.exit(1)
   }
 }

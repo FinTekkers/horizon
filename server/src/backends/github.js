@@ -27,6 +27,7 @@
 import {
   closeIssueAsAbandoned,
   closeIssueWithSummary,
+  compareFiles,
   compareScreenshotsMarkdown,
   createBatchRelease,
   createDeployRelease,
@@ -76,6 +77,7 @@ import {
   screenshotsSection,
   setAutopilotOffLabel,
   setBlobsForTest,
+  setCompareForTest,
   setMainHeadListener,
   setPrMergedListener,
   setPrStateForTest,
@@ -185,4 +187,9 @@ export const githubAdapters = Object.freeze({
 
 // HO-872: the e2e-only answers app.js's /api/test/* routes set while there is
 // no GitHub token. Not an adapter group: no backend but GitHub has them.
-export const githubTestHooks = Object.freeze({ setPrStateForTest, setScreenshotSnapshotForTest, setBlobsForTest })
+export const githubTestHooks = Object.freeze({ setPrStateForTest, setScreenshotSnapshotForTest, setBlobsForTest, setCompareForTest })
+
+// HZ-983: the item page's attempts timeline reads attempt diffs from GitHub's
+// compare API. Read-only and GitHub-only, so not an adapter group either: an
+// item on another backend shows its attempts without diffs.
+export { compareFiles }

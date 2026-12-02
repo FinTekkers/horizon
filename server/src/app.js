@@ -75,7 +75,7 @@ import { PERSONAS } from './personas.js'
 import { BACKENDS, DEFAULT_BACKEND } from './backends/names.js'
 import { repoLinks } from './links.js'
 import { hasGithubIssue, hasTrackerRef, trackerRefText } from './trackerRefs.js'
-import { backendOf, forItem, forKind, forRepo, githubTestHooks, screenshotPublisherFor } from './backends/index.js'
+import { backendOf, compareFiles, forItem, forKind, forRepo, githubTestHooks, screenshotPublisherFor } from './backends/index.js'
 import * as definitions from './definitions.js'
 import * as visualPages from './visualPages.js'
 import * as projectDefinitions from './projectDefinitions.js'
@@ -107,6 +107,7 @@ import {
   verifyVerdictReport,
 } from './productivity.js'
 import { ITEM_STATS_RESPONSE_SCHEMA, itemStats } from './itemStats.js'
+import { ATTEMPTS_RESPONSE_SCHEMA, attemptTimeline } from './attemptTimeline.js'
 import { queueItemStats } from './statsComment.js'
 // HZ-921: the stats post's Tracker port, handed in so statsComment.js stays
 // off the backend registry.
@@ -1359,6 +1360,29 @@ export function buildApp({
       if (!item) return reply.code(404).send({ error: 'not_found' })
       if (!statsVisible(item)) return { visible: false, stats: null }
       return { visible: true, stats: itemStats(item.id) }
+    },
+  )
+
+  // HZ-983: the implement step's attempts timeline — one row per attempt with
+  // its trigger, result, review verdict, new inputs and trajectory flags
+  // (server/src/attemptTimeline.js). Read-only. Diffs come from GitHub's
+  // compare at each attempt's pushed head; a repo on another backend, or
+  // GitHub failing, leaves rows "diff unavailable", never an error.
+  fastify.get(
+    '/api/items/:id/attempts',
+    {
+      config: { scope: 'member:item' },
+      schema: { params: idParam, response: { 200: ATTEMPTS_RESPONSE_SCHEMA, 404: ERROR_OBJECT } },
+    },
+    async (request, reply) => {
+      const item = store.getItem(request.params.id)
+      if (!item) return reply.code(404).send({ error: 'not_found' })
+      const github = !!item.repo && backendOf(item.repo) === 'github'
+      const attempts = await attemptTimeline(item, {
+        compare: github ? compareFiles : null,
+        defaultBranch: github ? forRepo(item.repo).vcs.defaultBranchOf(item.repo) : 'main',
+      })
+      return { attempts }
     },
   )
 
@@ -6506,6 +6530,14 @@ export function buildApp({
     // server's own throwaway FARM_HOME (playwright.config.js).
     fastify.post('/api/test/github-pr', { config: { scope: 'test' } }, async (request) => {
       githubTestHooks.setPrStateForTest(request.body?.pr ?? null)
+      return { ok: true }
+    })
+
+    // e2e only (HZ-983), same reasoning: with no GitHub token, nothing can
+    // answer the attempts timeline's diffs. `compare` maps "<base>...<head>"
+    // to { mergeBase, files } (see github.setCompareForTest), or null to clear.
+    fastify.post('/api/test/github-compare', { config: { scope: 'test' } }, async (request) => {
+      githubTestHooks.setCompareForTest(request.body?.compare ?? null)
       return { ok: true }
     })
 

@@ -1014,6 +1014,11 @@ export async function getItemStats() {
   return { visible: false, stats: null }
 }
 
+// HZ-983: the standalone UI has no attempt history to read.
+export async function getItemAttempts() {
+  return { attempts: [] }
+}
+
 export async function getScreenshotImage() {
   throw new Error('not_found')
 }
