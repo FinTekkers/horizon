@@ -111,7 +111,7 @@ test('a blocked card is still counted in the header and its column under the def
   vi.useFakeTimers({ now: NOW })
   const items = [blocked('HZ-334'), item('HZ-336')]
   const { container } = render(board(items))
-  expect(container.querySelector('.board__meta').textContent).toBe('2 items across the lifecycle')
+  expect(container.querySelector('.board__meta').textContent).toBe('2 of 2 open items')
   const col = container.querySelectorAll('.col')[phaseIdx(items[0])]
   expect(col.querySelector('.col__count').textContent).toBe('2')
 })

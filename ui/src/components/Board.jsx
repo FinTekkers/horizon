@@ -13,10 +13,9 @@ import {
   isItemKind,
 } from '../../../domain/js/lifecycle.js'
 import { PHASE_ACCENT, PHASE_ACCENT_BG, priorityColor } from '../domain/lifecycle'
-import { FILTERS, DEFAULT_ACTIVE_FILTERS, visibleItems, hiddenCounts, matchCounts } from '../domain/filters'
-import { activeChips, chipPatch } from '../domain/filterChips'
-import { KIND_OPTIONS, SORT_LABELS, isAtSubstep, narrowItems, planPool, sortByWait, waitText } from '../domain/narrowing'
-import { PRIORITIES } from '../../../domain/js/priorities.js'
+import { SHOW_FILTERS, visibleItems, matchCounts } from '../domain/filters'
+import { DEFAULT_SHOW_FILTERS, activeChips, chipPatch, showState } from '../domain/filterChips'
+import { SORT_LABELS, isAtSubstep, isWaitingOnMe, narrowItems, planPool, sortByWait, waitText } from '../domain/narrowing'
 import { currentSubstep } from '../../../domain/js/substeps.js'
 import { PRIMARY_PERSONA_AGENT, personaFor } from '../domain/personas'
 import { itemStatus, stateLabel, isDependencyBlocked, isRuleBlocked, ruleBlockSummary, queuedToMerge } from '../domain/status'
@@ -30,6 +29,7 @@ import * as boardFilters from '../boardFilters'
 import * as boardNarrowing from '../boardNarrowing'
 import StatusPill, { AutopilotOffChip, autopilotOffShown, AUTOPILOT_OFF_GATE_NOTE } from './StatusPill'
 import DependencyBadge, { itemHref } from './DependencyBadge'
+import FiltersPopover from './FiltersPopover'
 import GateActionStatus from './GateActionStatus'
 import ProjectBadge from './ProjectBadge'
 import TaskBadge from './TaskBadge'
@@ -344,25 +344,26 @@ export default function Board({
   const plan = view.plan == null ? null : (plans.get(view.plan) ?? { id: view.plan, kind: null, title: null })
   const pool = planPool(items, view.plan)
   // Filtering is a view concern only — it narrows what's rendered here, and
-  // never touches an item or what the farm dispatches (HZ-80).
-  const shown = visibleItems(pool, activeFilterKeys, now)
+  // never touches an item or what the farm dispatches (HZ-80). HZ-984:
+  // SHOW_FILTERS adds the popover's Open work row to the hide registry.
+  const shown = visibleItems(pool, activeFilterKeys, now, SHOW_FILTERS)
   // HZ-443: then the narrowing controls, over what the hide filters left.
   const narrowed = narrowItems(shown, view)
-  const filtered = shown.length - narrowed.length
-  const hidden = hiddenCounts(pool, activeFilterKeys, now)
-  const matches = matchCounts(pool, now)
-  const totalHidden = Object.values(hidden).reduce((sum, n) => sum + n, 0) + filtered
-  const hiddenSummary = [
-    ...FILTERS.filter((f) => hidden[f.key] > 0).map((f) => `${hidden[f.key]} ${f.noun}`),
-    ...(filtered > 0 ? [`${filtered} filtered`] : []),
-  ].join(', ')
-  // Abandoned items that are still shown (their filter toggled off) don't
-  // count as active work: they've stopped being dispatched.
-  const activeCount = narrowed.filter((it) => !isAbandoned(it)).length
+  const matches = matchCounts(pool, now, SHOW_FILTERS)
+  // The sub-step row narrows rather than hides, so its count is how many of
+  // the items the hide filters left it removes — not a match over the pool.
+  const substepRemoves = shown.length - shown.filter(isAtSubstep).length
+  // HZ-984: "X of Y open items" — open is neither closed nor abandoned.
+  const isOpen = (it) => !isClosed(it) && !isAbandoned(it)
+  const openShown = narrowed.filter(isOpen).length
+  const openTotal = pool.filter(isOpen).length
+  const waitingCount = pool.filter(isWaitingOnMe).length
   // Each lifecycle column's cards, built once for the columns and the phone tabs.
+  // HZ-984: Sort applies whether or not Waiting on me is on; an item with no
+  // wait keeps its order, after the waiting ones.
   const cols = PHASES.map((name, p) => {
     const inCol = narrowed.filter((it) => phaseIdx(it) === p)
-    const colItems = view.waiting ? sortByWait(inCol, view.sortDir) : inCol
+    const colItems = sortByWait(inCol, view.sortDir)
     return { name, p, colItems, activeCount: colItems.filter((it) => !isAbandoned(it)).length }
   })
   // HZ-586: a phone shows one column at a time, full width, picked from the
@@ -382,25 +383,26 @@ export default function Board({
     if (patch?.hide) boardFilters.toggleFilter(patch.hide)
     else if (patch?.view) boardNarrowing.setBoardView(patch.view)
   }
-  // Back to the defaults: every default-on hide filter on, nothing narrowed.
-  const clearAll = () => {
-    boardFilters.setActiveFilters(DEFAULT_ACTIVE_FILTERS)
-    boardNarrowing.clearBoardView()
+  // HZ-984: Reset to open work (and Clear) — the default hide filters and no
+  // narrowing, in both stores. Waiting on me and Sort are header controls,
+  // not filters, so they stay.
+  const resetToOpenWork = () => {
+    boardFilters.setActiveFilters(DEFAULT_SHOW_FILTERS)
+    boardNarrowing.setBoardView({ priorities: [], kinds: [], plan: null, substep: false })
+  }
+  const toggleShow = (key) => {
+    if (key === 'substep') boardNarrowing.setBoardView({ substep: !view.substep })
+    else boardFilters.toggleFilter(key)
+  }
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const filtersBtn = useRef(null)
+  const closeFilters = () => {
+    setFiltersOpen(false)
+    filtersBtn.current?.focus()
   }
   const planKindLabel = (kind) => itemKindInfo(isItemKind(kind) ? kind : 'plan').label
   // HZ-540: offered only while some item is at a sub-step, or it is on.
-  const showSubstepChip = view.substep || pool.some(isAtSubstep)
-  const chip = (on, label, onClick) => (
-    <button
-      key={label}
-      type="button"
-      className={`board__narrow-chip${on ? ' board__narrow-chip--active' : ''}`}
-      aria-pressed={on}
-      onClick={onClick}
-    >
-      {label}
-    </button>
-  )
+  const showSubstepRow = view.substep || pool.some(isAtSubstep)
 
   return (
     <div className="board">
@@ -408,40 +410,63 @@ export default function Board({
         <div className="board__title">Work in flight</div>
         {activeProjectName && <div className="board__project">{activeProjectName}</div>}
         <div className="board__meta">
-          {plan == null ? `${activeCount} items across the lifecycle` : `${activeCount} items from ${planKindLabel(plan.kind)} ${plan.id}`}
+          {`${openShown} of ${openTotal} open items`}
+          {plan != null && ` from ${planKindLabel(plan.kind)} ${plan.id}`}
         </div>
-        {totalHidden > 0 && narrowed.length > 0 && (
-          <div className="board__hidden-note">
-            Hiding {hiddenSummary}
-            <button className="board__show-all" onClick={showAll}>
-              Show all
-            </button>
-          </div>
-        )}
         <span style={{ flex: 1 }} />
-        <div className="board__filters">
-          {FILTERS.map((f) => {
-            const on = activeFilterKeys.includes(f.key)
-            return (
-              <button
-                key={f.key}
-                className={`board__filter-chip${on ? ' board__filter-chip--active' : ''}`}
-                onClick={() => boardFilters.toggleFilter(f.key)}
-                title={on ? `Hiding ${matches[f.key]} ${f.noun} item(s) — click to show` : `Showing ${matches[f.key]} ${f.noun} item(s) — click to hide`}
-              >
-                {f.label} ({matches[f.key]})
-              </button>
-            )
-          })}
+        <div className="board__controls">
+          <button
+            type="button"
+            className={`board__narrow-chip${view.waiting ? ' board__narrow-chip--active' : ''}`}
+            aria-pressed={view.waiting}
+            onClick={() => boardNarrowing.setBoardView({ waiting: !view.waiting })}
+          >
+            Waiting on me · {waitingCount}
+          </button>
+          <div className="filters-pop__anchor">
+            <button
+              ref={filtersBtn}
+              type="button"
+              className={`board__narrow-chip board__filters-btn${chips.length > 0 ? ' board__narrow-chip--active' : ''}`}
+              aria-haspopup="dialog"
+              aria-expanded={filtersOpen}
+              onClick={() => (filtersOpen ? closeFilters() : setFiltersOpen(true))}
+            >
+              {chips.length > 0 ? `Filters · ${chips.length}` : 'Filters'}
+            </button>
+            {filtersOpen && (
+              <FiltersPopover
+                show={showState(activeFilterKeys, view)}
+                counts={{ ...matches, substep: substepRemoves }}
+                showSubstep={showSubstepRow}
+                view={view}
+                plan={plan}
+                planProgress={planProgress}
+                onToggleShow={toggleShow}
+                onTogglePriority={(p) => boardNarrowing.toggleIn('priorities', p)}
+                onToggleKind={(k) => boardNarrowing.toggleIn('kinds', k)}
+                onSetPlan={(id) => boardNarrowing.setBoardView({ plan: id })}
+                onReset={resetToOpenWork}
+                onClose={closeFilters}
+              />
+            )}
+          </div>
+          <button
+            type="button"
+            className="board__narrow-chip board__sort-btn"
+            title="Sort order — click to flip"
+            onClick={() => boardNarrowing.setBoardView({ sortDir: view.sortDir === 'newest' ? 'oldest' : 'newest' })}
+          >
+            Sort: {SORT_LABELS[view.sortDir]}
+          </button>
+          <button className="btn-new" onClick={onNewItem} disabled={!!newItemBlocked} title={newItemBlocked || undefined}>
+            + New work item
+          </button>
         </div>
-        <button className="btn-new" onClick={onNewItem} disabled={!!newItemBlocked} title={newItemBlocked || undefined}>
-          + New work item
-        </button>
       </div>
 
       {chips.length > 0 && (
         <div className="board__filterbar" role="group" aria-label="Active filters">
-          <span className="board__filterbar-count">Filters · {chips.length}</span>
           {chips.map((c) => (
             <span key={c.key} className="board__chip">
               <span className="board__chip-label" title={c.label}>
@@ -457,74 +482,11 @@ export default function Board({
               </button>
             </span>
           ))}
-          <button type="button" className="board__clear-all" onClick={clearAll}>
-            Clear all
+          <button type="button" className="board__clear-all" onClick={resetToOpenWork}>
+            Clear
           </button>
         </div>
       )}
-
-      <div className="board__narrow">
-        <div className="board__narrow-group">
-          {chip(view.waiting, 'Waiting on me', () => boardNarrowing.setBoardView({ waiting: !view.waiting }))}
-          {view.waiting && (
-            <button
-              type="button"
-              className="board__narrow-chip board__sort-toggle"
-              title="Sort order — click to flip"
-              onClick={() => boardNarrowing.setBoardView({ sortDir: view.sortDir === 'newest' ? 'oldest' : 'newest' })}
-            >
-              {SORT_LABELS[view.sortDir]}
-            </button>
-          )}
-          {showSubstepChip && chip(view.substep, 'At a sub-step', () => boardNarrowing.setBoardView({ substep: !view.substep }))}
-        </div>
-        <div className="board__narrow-group" role="group" aria-label="Priority">
-          <span className="board__narrow-label" aria-hidden="true">
-            Priority
-          </span>
-          {PRIORITIES.map((p) => chip(view.priorities.includes(p), p, () => boardNarrowing.toggleIn('priorities', p)))}
-        </div>
-        <div className="board__narrow-group" role="group" aria-label="Kind">
-          <span className="board__narrow-label" aria-hidden="true">
-            Kind
-          </span>
-          {KIND_OPTIONS.map((k) => chip(view.kinds.includes(k.key), k.label, () => boardNarrowing.toggleIn('kinds', k.key)))}
-        </div>
-        {(plan != null || planProgress.length > 0) && (
-          <div className="board__narrow-group" role="group" aria-label="Plan">
-            <span className="board__narrow-label" aria-hidden="true">
-              Plan
-            </span>
-            {plan == null ? (
-              <select
-                className="board__narrow-chip board__plan-select"
-                aria-label="Plan"
-                value=""
-                onChange={(e) => e.target.value && boardNarrowing.setBoardView({ plan: e.target.value })}
-              >
-                <option value="">Any</option>
-                {planProgress.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.id} · {p.title}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="board__plan-chip" title={plan.title ? `${plan.id} · ${plan.title}` : plan.id}>
-                <span className="board__plan-chip-label">{plan.title ? `${plan.id} · ${plan.title}` : plan.id}</span>{' '}
-                <button
-                  type="button"
-                  className="board__plan-clear"
-                  aria-label="Clear the Plan filter"
-                  onClick={() => boardNarrowing.setBoardView({ plan: null })}
-                >
-                  ×
-                </button>
-              </span>
-            )}
-          </div>
-        )}
-      </div>
 
       {emptyState && (
         <div className="board__connect">

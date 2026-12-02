@@ -14,6 +14,7 @@
 import { test, expect, waitForFonts } from '../fixtures/test-base.js'
 import { openDb, insertItem, insertSpawn } from '../fixtures/seed.js'
 import { endIndex, requiredStepIndex } from '../../domain/js/lifecycle.js'
+import { filtersDialog, openFilters } from '../fixtures/board-filters.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 const PLAN = 'PF-PLAN'
@@ -45,12 +46,19 @@ test.beforeAll(() => {
   }
 })
 
+// HZ-984: the Plan picker and its chip live in the Filters popover; the
+// board shows the choice as a removable chip in the Active filters row.
 const planChip = (page) => page.locator('.board__plan-chip')
+const planFilterChip = (page) => page.getByRole('group', { name: 'Active filters' }).locator('.board__chip-label', { hasText: /^Plan: / })
+const closeFilters = (page) => filtersDialog(page).getByRole('button', { name: 'Done' }).click()
 const cardIds = async (page) => (await page.locator('.card .card__id').allTextContents()).sort()
 const planParam = (page) => new URL(page.url()).searchParams.get('plan')
 
 async function expectFilteredBoard(page) {
+  await expect(planFilterChip(page)).toHaveText(`Plan: ${PLAN}`)
+  await openFilters(page)
   await expect(planChip(page)).toHaveText(`${PLAN} · ${PLAN_TITLE} ×`)
+  await closeFilters(page)
   await expect(page.locator('.card .card__id')).toHaveCount(OPEN.length)
   expect(await cardIds(page)).toEqual(OPEN)
   expect(planParam(page)).toBe(PLAN)
@@ -71,15 +79,19 @@ test("the pill opens the closed Plan's board, which survives a reload until the 
   await expect(pill).toBeVisible()
   await pill.click()
   await expectFilteredBoard(page)
-  await expect(page.locator('.board__meta')).toHaveText(`2 items from Plan ${PLAN}`)
+  await expect(page.locator('.board__meta')).toHaveText(`2 of 2 open items from Plan ${PLAN}`)
 
   await page.reload()
   await expectFilteredBoard(page)
 
+  await openFilters(page)
   await page.getByRole('button', { name: 'Clear the Plan filter' }).click()
   await expect(planChip(page)).toHaveCount(0)
+  await closeFilters(page)
+  await expect(planFilterChip(page)).toHaveCount(0)
   expect(planParam(page)).toBeNull()
   await page.reload()
+  await openFilters(page)
   await expect(page.getByRole('combobox', { name: 'Plan' })).toBeVisible()
   await expect(planChip(page)).toHaveCount(0)
   expect(planParam(page)).toBeNull()
@@ -89,8 +101,10 @@ test('at 390px the picker, the chip, the card chip and the pill fit with no side
   expect(LONG_PLAN_TITLE.length).toBeGreaterThan(100)
   await page.setViewportSize(PHONE)
   await page.goto('/')
+  await openFilters(page)
   await expect(page.getByRole('combobox', { name: 'Plan' }).getByRole('option', { name: `${LONG_PLAN} · ${LONG_PLAN_TITLE}` })).toHaveCount(1)
   await expectNoSideScroll(page)
+  await closeFilters(page)
 
   await page.goto(`/?plan=${PLAN}`)
   await expectFilteredBoard(page)

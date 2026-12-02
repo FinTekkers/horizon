@@ -88,13 +88,16 @@ def test_every_step_launches_farm_step_agent(farm, fake_tmux, step):
 
 
 def test_two_queued_pm_steps_run_one_at_a_time(farm, fake_tmux):
-    first = _write(QUEUE_DIR / "pm" / "911.json", _task(911, PM_STEPS[0], "hz-a"))
+    # The older task is a started item's later step, so oldest-first and
+    # depth-first (#982: a started item's next step goes before a first step)
+    # agree on which one launches first.
+    first = _write(QUEUE_DIR / "pm" / "911.json", _task(911, PM_STEPS[-1], "hz-a"))
     os.utime(first, (first.stat().st_mtime - 5,) * 2)  # oldest first
-    _write(QUEUE_DIR / "pm" / "912.json", _task(912, PM_STEPS[-1], "hz-b"))
+    _write(QUEUE_DIR / "pm" / "912.json", _task(912, PM_STEPS[0], "hz-b"))
 
     farm()  # tick 1: the PM lane has one slot
     launched = _launches(fake_tmux)
-    assert list(launched) == [f"farm-run-hz-a-s{PM_STEPS[0]['index']}-a1"]
+    assert list(launched) == [f"farm-run-hz-a-s{PM_STEPS[-1]['index']}-a1"]
 
     farm()  # tick 2: the first PM step is still live
     assert _launches(fake_tmux) == launched
@@ -102,7 +105,7 @@ def test_two_queued_pm_steps_run_one_at_a_time(farm, fake_tmux):
 
     fake_tmux.sessions.clear()  # the first PM step finished
     farm()  # tick 3: the second one launches
-    second = f"farm-run-hz-b-s{PM_STEPS[-1]['index']}-a1"
+    second = f"farm-run-hz-b-s{PM_STEPS[0]['index']}-a1"
     assert set(_launches(fake_tmux)) == {*launched, second}
     claimed = QUEUE_DIR / "runs" / "active" / "912.json"
     assert _launches(fake_tmux)[second].endswith(f" -m farm.step_agent --task {claimed}")

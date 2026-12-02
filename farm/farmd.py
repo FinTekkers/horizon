@@ -542,20 +542,30 @@ def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long
     return selected
 
 
+# The global index of each item kind's first step (domain/steps.json). A PM
+# step at any other index continues an item that has already started.
+_FIRST_STEP_INDEXES = frozenset(steps.first_step_index(kind) for kind in steps.FARM_VIEWS)
+
+
 def _select_pm_dispatchable(task_paths: list, sessions: list[str], now: float | None = None) -> tuple[list, list]:
     """Pure selection for the PM lane, like _select_dispatchable: returns
     (launch, unusable). `launch` holds at most PM_LANE_CAP minus the live PM
-    sessions, oldest first, and only files read_launchable_task accepts.
-    `unusable` holds (path, why) for rejected files older than
-    PM_MALFORMED_GRACE_S — walked past, never blocking newer tasks (HZ-130)."""
+    sessions, and only files read_launchable_task accepts. `unusable` holds
+    (path, why) for rejected files older than PM_MALFORMED_GRACE_S — walked
+    past, never blocking newer tasks (HZ-130).
+
+    Depth-first (owner, 2 Dec): a step that continues an item already started
+    (any index but a kind's first) goes before every item's first step, oldest
+    first within each group. So in a burst of new items each one finishes its
+    definition steps before the next one starts, instead of every item's first
+    step running before anyone's second."""
     now = time.time() if now is None else now
     slots = PM_LANE_CAP - _lane_busy(sessions)["pm"]
-    launch, unusable = [], []
+    launchable, unusable = [], []
     for task_path in task_paths:
         task, why = read_launchable_task(task_path)
         if task is not None:
-            if len(launch) < slots:
-                launch.append(task_path)
+            launchable.append((task["step"]["index"] in _FIRST_STEP_INDEXES, len(launchable), task_path))
             continue
         try:
             age = now - task_path.stat().st_mtime
@@ -563,6 +573,7 @@ def _select_pm_dispatchable(task_paths: list, sessions: list[str], now: float | 
             continue  # vanished under us (a cancel): nothing to report
         if age >= PM_MALFORMED_GRACE_S:
             unusable.append((task_path, why))
+    launch = [task_path for _first, _order, task_path in sorted(launchable)[: max(slots, 0)]]
     return launch, unusable
 
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Behavioral test harness for infra/host/deploy-publish-release.sh through its
-# deploy-ledger-models.sh wrapper. git runs for real against a throwaway
+# deploy-ledger-models.sh wrapper (DEPLOY_SCRIPT runs the shared script
+# directly, for the DEPLOY_STARTED_WORKFLOWS case no wrapper sets now). git runs for real against a throwaway
 # upstream (the version tag push is the thing under test); curl is a stub
 # that answers the GitHub Actions runs API from a fixture file.
 set -uo pipefail
@@ -60,8 +61,8 @@ setup_repo() {
 }
 
 run_deploy() {
-  # run_deploy BASE TAG [extra env assignments...] — DEPLOY_SCRIPT picks
-  # another script than the ledger-models wrapper.
+  # run_deploy BASE TAG [extra env assignments...]; DEPLOY_SCRIPT picks the
+  # script (default: the ledger-models wrapper).
   local base="$1" tag="$2"
   shift 2
   env PATH="$STUBS:$PATH" HOME="$base/home" \
@@ -122,6 +123,9 @@ upstream_tag() { git -C "$1/upstream.git" rev-parse -q --verify "refs/tags/$2^{c
 }
 
 # ---- 4. a failed started workflow: ledger-models no longer waits on Maven Central ----
+# No wrapper sets DEPLOY_STARTED_WORKFLOWS since Maven Central stopped gating
+# ledger-models (owner, 28 Nov 2026), so the started-workflow case runs the
+# shared script directly.
 {
   base="$(new_base)"
   # shellcheck disable=SC2046
@@ -143,6 +147,17 @@ upstream_tag() { git -C "$1/upstream.git" rev-parse -q --verify "refs/tags/$2^{c
   code=$?
   expect "started-workflow failure: exits non-zero" test "$code" -ne 0
   expect "started-workflow failure: names maven-central.yml" grep -q "maven-central.yml concluded failure" "$base/state/self-deploy.log"
+}
+
+# ---- 4b. ledger-models: a failed Maven Central no longer fails the deploy ----
+{
+  base="$(new_base)"
+  # shellcheck disable=SC2046
+  runs_json $(all_required) maven-central.yml:completed:failure >"$base/runs.json"
+  run_deploy "$base" deploy-lm-1
+  code=$?
+  expect "maven-central failure: ledger-models still exits 0" test "$code" -eq 0
+  expect "maven-central failure: logs DEPLOY OK" grep -q "DEPLOY OK tag=refs/tags/deploy-lm-1" "$base/state/self-deploy.log"
 }
 
 # ---- 5. workflows that never finish time out ----

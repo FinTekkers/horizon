@@ -299,6 +299,8 @@ test('a project choice and a Priority chip together show only items matching bot
     const { findByText, getByRole } = render(<App />)
     await findByText('Item AL-1')
     chooseProject(getByRole, 'Alpha')
+    // HZ-984: Priority lives in the Filters popover.
+    fireEvent.click(getByRole('button', { name: /^Filters/ }))
     fireEvent.click(within(getByRole('group', { name: 'Priority' })).getByRole('button', { name: PRIORITY.HIGH }))
     expect(boardIds()).toEqual(['AL-1'])
     chooseProject(getByRole, 'All projects')
