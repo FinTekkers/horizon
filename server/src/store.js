@@ -40,6 +40,7 @@ import {
   kindStepIndex,
   stepKeyAt,
   defaultReworkTarget,
+  PLAN_DRAFT_STEP_INDEX,
 } from '../../domain/js/lifecycle.js'
 import { currentSubstep, substepReworkTargets, substepsOf } from '../../domain/js/substeps.js'
 import { DESIGN_OUTPUT, currentDesignSubstep, designSubstepOf, encodePending, latestRound, listRounds, readPending } from './designRounds.js'
@@ -2225,7 +2226,7 @@ const memberOverrides = 'EXISTS (SELECT 1 FROM plan_member m WHERE m.plan_id = s
 const spawnOrderOf = (m) =>
   `(SELECT MIN(s.id) FROM item_spawn s WHERE s.parent_id = ${m}.plan_id AND s.child_id = ${m}.item_id AND s.status = 'filed')`
 const selectSpawnedBy = db.prepare(`
-  SELECT w.id, w.title, w.metric, w.guardrails FROM (
+  SELECT w.id, w.title, w.desc, w.kind, w.metric, w.guardrails FROM (
     SELECT s.parent_id AS parent_id, s.id AS spawn_ord, 0 AS member_ord FROM item_spawn s
      WHERE s.child_id = ? AND s.status = 'filed' AND NOT ${memberOverrides}
     UNION ALL
@@ -2268,6 +2269,17 @@ export function spawnFields(id) {
 export function parentCriteria(id) {
   const parent = selectSpawnedBy.get(id, id)
   return parent ? { id: parent.id, title: parent.title, metric: parent.metric ?? '', guardrails: parent.guardrails ?? '' } : null
+}
+
+// HZ-996: the item's parent Plan as { id, title, outcome }, or null — for a
+// "Design the screens" run's task (orchestrator.js designTaskFields). A parent
+// that is not a Plan (a Task that filed the item) gives null. Read only.
+const PLAN_KIND = STEPS[PLAN_DRAFT_STEP_INDEX].itemKind
+
+export function spawnParentPlan(id) {
+  const parent = selectSpawnedBy.get(id, id)
+  if (!parent || itemKindOf(parent) !== PLAN_KIND) return null
+  return { id: parent.id, title: parent.title ?? '', outcome: parent.desc ?? '' }
 }
 
 // HZ-547: every item that filed at least one item (a Plan or a Task), open or

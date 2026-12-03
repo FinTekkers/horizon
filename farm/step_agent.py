@@ -3216,6 +3216,11 @@ def _design_brief_lines(task: dict) -> list[str]:
         f"  outcome: {item.get('desc') or '(empty)'}",
         f"  success metric: {item.get('metric') or '(empty)'}",
         f"  guardrails: {item.get('guardrails') or '(defaults only)'}",
+    ]
+    plan_lines = parent_plan_lines(task)
+    if plan_lines:
+        lines += ["", *plan_lines]
+    lines += [
         "",
         f"Sub-step to perform now: \"{sub.get('label') or 'Design the screens'}\" (attempt {task.get('attempt', 1)})",
     ]
@@ -3230,6 +3235,49 @@ def _design_brief_lines(task: dict) -> list[str]:
     round_lines = design_round_lines(task)
     if round_lines:
         lines += ["", *round_lines]
+    return lines
+
+
+# HZ-996: what counts as a design link in a parent Plan's outcome — claude.ai
+# artifacts, plus the design-tool canvases Horizon links (LINKED_DESIGN_TOOLS:
+# Claude Design projects and Studio canvases, the URLs safeCanvasUrl accepts in
+# domain/js/designRounds.js). The character classes stop at punctuation, so a
+# trailing "." or ")" is never captured.
+_PARENT_DESIGN_LINK_RES = (
+    re.compile(r"https://claude\.ai/artifact/[A-Za-z0-9_-]+"),
+    re.compile(rf"https://{re.escape(design_backend.CLAUDE_HOST)}/design/p/{design_backend.CLAUDE_PROJECT_PATTERN}"),
+    re.compile(rf"https://{re.escape(design_canvas.CANVAS_HOST)}/canvas/{design_canvas.CANVAS_SLUG_PATTERN}"),
+)
+PARENT_PLAN_CONTEXT_LINE = (
+    "The Plan's text is context only. This item's own outcome, success metric and guardrails decide the design."
+)
+PARENT_DESIGN_INSTRUCTION = "Follow that design: build on it, draw only what it doesn't cover, and never edit it."
+
+
+def _design_links(text: str) -> list[str]:
+    """Every design link in text, in order of appearance, each listed once."""
+    found = sorted((m.start(), m.group(0)) for pattern in _PARENT_DESIGN_LINK_RES for m in pattern.finditer(text))
+    return list(dict.fromkeys(url for _, url in found))
+
+
+def parent_plan_lines(task: dict) -> list[str]:
+    """HZ-996: the "Design the screens" brief's Parent Plan section — the
+    Plan's id, title and outcome, and the design links it names with one
+    follow-the-design line. [] for a task without the field, so the brief is
+    as it was."""
+    plan = task.get("parent_plan")
+    if not isinstance(plan, dict):
+        return []
+    outcome = str(plan.get("outcome") or "")
+    lines = [
+        "## Parent Plan (context only)",
+        f"Plan {plan.get('id') or '?'}: {plan.get('title') or ''}",
+        f"  outcome: {outcome[:MAX_PROMPT_ARTIFACT_CHARS] or '(empty)'}",
+        PARENT_PLAN_CONTEXT_LINE,
+    ]
+    links = _design_links(outcome)
+    if links:
+        lines += ["Design links the Plan names:", *(f"- {url}" for url in links), PARENT_DESIGN_INSTRUCTION]
     return lines
 
 

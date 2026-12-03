@@ -111,6 +111,7 @@ import {
   listUsageWaits,
   projectOverlayFor,
   projectIsolationRefusal,
+  spawnParentPlan,
 } from './store.js'
 import { projectPersonaOverlay } from './definitions.js'
 import { isolationFields } from './projectIsolation.js'
@@ -579,7 +580,13 @@ export function designTaskFields(item, stepIndex, substepId) {
   if (!sub) return {}
   if (substepId == null) return { design_verdict: true }
   if (substepId !== sub.id) return {}
-  return { design_round: { n: nextRound(item.id, sub.id), brief: readPending(item)?.brief ?? NOT_STATED } }
+  // HZ-996: plus the item's parent Plan, when it has one, so the design agent
+  // builds on the Plan's design. Only a design run carries it.
+  const plan = spawnParentPlan(item.id)
+  return {
+    design_round: { n: nextRound(item.id, sub.id), brief: readPending(item)?.brief ?? NOT_STATED },
+    ...(plan ? { parent_plan: plan } : {}),
+  }
 }
 
 // HO-851: where the item goes once a run on its design sub-step's anchor
