@@ -122,10 +122,22 @@ upstream_tag() { git -C "$1/upstream.git" rev-parse -q --verify "refs/tags/$2^{c
   expect "required failure: no last-good-tag" test ! -e "$base/state/last-good-tag"
 }
 
-# ---- 4. a started workflow may still be running, but not failed ----
+# ---- 4. a failed started workflow: ledger-models no longer waits on Maven Central ----
 # No wrapper sets DEPLOY_STARTED_WORKFLOWS since Maven Central stopped gating
-# ledger-models (owner, 28 Nov 2026), so this runs the shared script directly.
+# ledger-models (owner, 28 Nov 2026), so the started-workflow case runs the
+# shared script directly.
 {
+  base="$(new_base)"
+  # shellcheck disable=SC2046
+  runs_json $(all_required) maven-central.yml:completed:failure >"$base/runs.json"
+  # Since 28 Nov 2026 Maven Central no longer gates ledger-models' deploy
+  # (deploy-ledger-models.sh): a failed run there still deploys.
+  run_deploy "$base" deploy-lm-1
+  code=$?
+  expect "ledger-models, Maven Central failed: exits 0" test "$code" -eq 0
+  expect "ledger-models, Maven Central failed: logs DEPLOY OK" grep -q "DEPLOY OK tag=refs/tags/deploy-lm-1" "$base/state/self-deploy.log"
+
+  # The shared script still fails on a DEPLOY_STARTED_WORKFLOWS run that failed.
   base="$(new_base)"
   # shellcheck disable=SC2046
   runs_json $(all_required) maven-central.yml:completed:failure >"$base/runs.json"

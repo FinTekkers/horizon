@@ -160,6 +160,7 @@ test('guardrail 3: the sub-step definition has no gate key', () => {
   assert.doesNotMatch(readFileSync(STEPS_FILE, 'utf8'), /"gate"/)
 })
 
-test('guardrail 4: farm/projects/horizon/ holds only steps.json, with no personas.json', () => {
-  assert.deepEqual(readdirSync(HORIZON_DIR), ['steps.json'])
+// HZ-980 adds the project's design guidelines beside steps.json.
+test('guardrail 4: farm/projects/horizon/ holds only steps.json and design.md, with no personas.json', () => {
+  assert.deepEqual(readdirSync(HORIZON_DIR).sort(), ['design.md', 'steps.json'])
 })
