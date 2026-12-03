@@ -670,7 +670,8 @@
           "id": "AL-1",
           "title": "alpha one",
           "closed": false,
-          "abandoned": false
+          "abandoned": false,
+          "memberState": "filed"
         }
       ],
       "asks": [],
@@ -1031,7 +1032,8 @@
           "id": "AL-2",
           "title": "alpha two",
           "closed": false,
-          "abandoned": false
+          "abandoned": false,
+          "memberState": "filed"
         }
       ],
       "asks": [],

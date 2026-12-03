@@ -1,0 +1,191 @@
+{
+  "spawnFields": {
+    "SP-1": {
+      "spawnedBy": null,
+      "spawned": [
+        {
+          "id": "SPA-1",
+          "title": "SPA-1 title",
+          "closed": false,
+          "abandoned": false
+        },
+        {
+          "id": "SPA-2",
+          "title": "SPA-2 title",
+          "closed": true,
+          "abandoned": false
+        },
+        {
+          "id": "SPA-3",
+          "title": "SPA-3 title",
+          "closed": false,
+          "abandoned": true
+        },
+        {
+          "id": "SPA-4",
+          "title": "SPA-4 title",
+          "closed": false,
+          "abandoned": false
+        }
+      ]
+    },
+    "SP-2": {
+      "spawnedBy": null,
+      "spawned": [
+        {
+          "id": "SPB-1",
+          "title": "SPB-1 title",
+          "closed": true,
+          "abandoned": false
+        },
+        {
+          "id": "SPB-2",
+          "title": "SPB-2 title",
+          "closed": false,
+          "abandoned": false
+        }
+      ]
+    },
+    "ST-1": {
+      "spawnedBy": null,
+      "spawned": [
+        {
+          "id": "STA-1",
+          "title": "STA-1 title",
+          "closed": false,
+          "abandoned": false
+        }
+      ]
+    },
+    "SPA-1": {
+      "spawnedBy": {
+        "id": "SP-1",
+        "title": "SP-1 title"
+      },
+      "spawned": []
+    },
+    "SPA-2": {
+      "spawnedBy": {
+        "id": "SP-1",
+        "title": "SP-1 title"
+      },
+      "spawned": []
+    },
+    "SPA-3": {
+      "spawnedBy": {
+        "id": "SP-1",
+        "title": "SP-1 title"
+      },
+      "spawned": []
+    },
+    "SPA-4": {
+      "spawnedBy": {
+        "id": "SP-1",
+        "title": "SP-1 title"
+      },
+      "spawned": []
+    },
+    "SPB-1": {
+      "spawnedBy": {
+        "id": "SP-2",
+        "title": "SP-2 title"
+      },
+      "spawned": []
+    },
+    "SPB-2": {
+      "spawnedBy": {
+        "id": "SP-2",
+        "title": "SP-2 title"
+      },
+      "spawned": []
+    },
+    "STA-1": {
+      "spawnedBy": {
+        "id": "ST-1",
+        "title": "ST-1 title"
+      },
+      "spawned": []
+    },
+    "SPC-1": {
+      "spawnedBy": null,
+      "spawned": []
+    },
+    "SU-1": {
+      "spawnedBy": null,
+      "spawned": []
+    }
+  },
+  "spawnParents": [
+    [
+      "SP-1",
+      {
+        "id": "SP-1",
+        "kind": "plan",
+        "title": "SP-1 title",
+        "closed": false
+      }
+    ],
+    [
+      "SP-2",
+      {
+        "id": "SP-2",
+        "kind": "plan",
+        "title": "SP-2 title",
+        "closed": true
+      }
+    ],
+    [
+      "ST-1",
+      {
+        "id": "ST-1",
+        "kind": "task",
+        "title": "ST-1 title",
+        "closed": false
+      }
+    ]
+  ],
+  "planProgress": [
+    {
+      "id": "SP-2",
+      "kind": "plan",
+      "title": "SP-2 title",
+      "closed": true,
+      "status": "stalled",
+      "total": 2,
+      "done": 1,
+      "abandoned": 0,
+      "inProgress": 0,
+      "stalled": 1,
+      "waiting": 0,
+      "waitingAtGate": []
+    },
+    {
+      "id": "SP-1",
+      "kind": "plan",
+      "title": "SP-1 title",
+      "closed": false,
+      "status": "inProgress",
+      "total": 4,
+      "done": 1,
+      "abandoned": 1,
+      "inProgress": 2,
+      "stalled": 0,
+      "waiting": 0,
+      "waitingAtGate": []
+    },
+    {
+      "id": "ST-1",
+      "kind": "task",
+      "title": "ST-1 title",
+      "closed": false,
+      "status": "inProgress",
+      "total": 1,
+      "done": 0,
+      "abandoned": 0,
+      "inProgress": 1,
+      "stalled": 0,
+      "waiting": 0,
+      "waitingAtGate": []
+    }
+  ]
+}

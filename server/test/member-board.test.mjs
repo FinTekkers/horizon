@@ -361,7 +361,7 @@ test('one owner and two members: each flush lists the items and the spawn parent
       }
       const sources = all.mock.calls.map((call) => call.this.source)
       assert.equal(sources.filter((sql) => sql.includes('FROM work_item w ORDER BY w.id')).length, 1, 'store.listItems')
-      assert.equal(sources.filter((sql) => sql.includes('SELECT DISTINCT w.* FROM item_spawn')).length, 1, 'store.spawnParents')
+      assert.equal(sources.filter((sql) => sql.includes('UNION SELECT plan_id FROM plan_member')).length, 1, 'store.spawnParents')
       assert.ok(await tabs[1].next(isDelta), 'the member got no delta')
     })
   } finally {

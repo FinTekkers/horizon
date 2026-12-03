@@ -61,6 +61,8 @@ import GoldenCasesTable from './GoldenCasesTable'
 import ProjectBadge from './ProjectBadge'
 import TaskBadge from './TaskBadge'
 import PlanItemsTable from './PlanItemsTable'
+import PlanMembers from './PlanMembers'
+import ParentCriteria from './ParentCriteria'
 import PlanRevisions from './PlanRevisions'
 import FiledAutopilotSelect from './FiledAutopilotSelect'
 import ScreenshotPanel from './ScreenshotPanel'
@@ -1621,6 +1623,31 @@ export default function Tracker({ item, projects, knownItemIds = null, deployBlo
     document.getElementById(`step-${item.id}-${key}`)?.focus()
   }
 
+  // HZ-987: the item's own Success metric and Guardrails tiles.
+  const ownTiles = (
+    <div className="tracker__tiles">
+      <div className="tile">
+        <div className="tile__label">Success metric</div>
+        {/* HZ-541: numbered lines, so a golden case can link to the one naming its set. */}
+        {item.goldenCases ? (
+          <div className="tile__value">
+            {metricLines(item.metric).map((line, i) => (
+              <div key={i} id={`metric-line-${i + 1}`} className={item.goldenCases.metricLine === i + 1 ? 'tile__metric-line--golden' : undefined}>
+                <Markdown className="md-body--tile" text={line} linkContext={linkContextFor(null)} />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <Markdown className="tile__value md-body--tile" text={item.metric} linkContext={linkContextFor(null)} />
+        )}
+      </div>
+      <div className="tile">
+        <div className="tile__label">Guardrails</div>
+        <Markdown className="tile__value md-body--tile" text={item.guardrails} linkContext={linkContextFor(null)} />
+      </div>
+    </div>
+  )
+
   return (
     <div className="tracker">
       <button className="tracker__back" onClick={onBack}>
@@ -1741,30 +1768,30 @@ export default function Tracker({ item, projects, knownItemIds = null, deployBlo
             </div>
           </div>
         )}
-        <div className="tracker__tiles">
-          <div className="tile">
-            <div className="tile__label">Success metric</div>
-            {/* HZ-541: numbered lines, so a golden case can link to the one naming its set. */}
-            {item.goldenCases ? (
-              <div className="tile__value">
-                {metricLines(item.metric).map((line, i) => (
-                  <div key={i} id={`metric-line-${i + 1}`} className={item.goldenCases.metricLine === i + 1 ? 'tile__metric-line--golden' : undefined}>
-                    <Markdown className="md-body--tile" text={line} linkContext={linkContextFor(null)} />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <Markdown className="tile__value md-body--tile" text={item.metric} linkContext={linkContextFor(null)} />
-            )}
+        {/* HZ-987: with a live parent, the parent's current criteria sit
+            beside the item's own; the item's tiles are unchanged. */}
+        {item.spawnedBy ? (
+          <div className="tracker__criteria">
+            <div className="tracker__criteria-col">
+              <div className="tracker__criteria-head">This item</div>
+              {ownTiles}
+            </div>
+            <ParentCriteria
+              key={`parent-criteria-${item.id}`}
+              item={item}
+              parentKind={planProgress.find((p) => p.id === item.spawnedBy.id)?.kind}
+              linkContext={linkContextFor(null)}
+            />
           </div>
-          <div className="tile">
-            <div className="tile__label">Guardrails</div>
-            <Markdown className="tile__value md-body--tile" text={item.guardrails} linkContext={linkContextFor(null)} />
-          </div>
-        </div>
+        ) : (
+          ownTiles
+        )}
         <DependencyBadge key={item.id} item={item} onRemove={onRemoveDependency} />
         <AsksPanel item={item} />
       </div>
+
+      {/* HZ-987: every member of the Plan, with its state, and Link item. */}
+      {itemKindOf(item) === 'plan' && <PlanMembers key={`plan-members-${item.id}`} item={item} planProgress={planProgress} />}
 
       {/* HZ-988: a Plan's revisions, at every step, so the history is always there. */}
       {isPlanItem(item) && <PlanRevisions key={`revisions-${item.id}`} item={item} />}

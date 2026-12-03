@@ -3216,6 +3216,82 @@ export function buildApp({
     },
   )
 
+  // HZ-987: link a hand-filed item under a Plan (a shell Plan such as HZ-707
+  // included), and unlink a member. Both need a browser session and the gate
+  // PIN. They write plan_member and one event on the Plan only: unlinking
+  // never closes, abandons or edits the item. The item and the Plan must share
+  // a project (store.memberPair), so a member who can see the Plan never
+  // reaches an item they cannot see. The Plan page's total is the board
+  // snapshot's planProgress, which reads the same membership.
+  const MEMBER_RESPONSES = { 200: OK_OBJECT, 401: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 422: ERROR_OBJECT }
+  const sendMember = (reply, { status, ...result }) => (result.error ? reply.code(status).send(result) : reply.send(result))
+  fastify.post(
+    '/api/items/:id/members',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: idParam,
+        body: {
+          type: 'object',
+          required: ['itemId'],
+          properties: { itemId: { type: 'string', pattern: '^[A-Z]+-[0-9]+$', maxLength: 40 } },
+        },
+        response: MEMBER_RESPONSES,
+        security: HUMAN_GATE_SECURITY,
+      },
+    },
+    (request, reply) => {
+      if (!humanAuthorized(request, reply)) return
+      const result = store.linkPlanMember(request.params.id, request.body.itemId, actorOf(request))
+      if (result.ok && !result.alreadyMember) store.notifyChange()
+      return sendMember(reply, result)
+    },
+  )
+
+  fastify.delete(
+    '/api/items/:id/members/:itemId',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id', 'itemId'],
+          properties: { id: { type: 'string', minLength: 1 }, itemId: { type: 'string', minLength: 1, maxLength: 40 } },
+        },
+        response: MEMBER_RESPONSES,
+        security: HUMAN_GATE_SECURITY,
+      },
+    },
+    (request, reply) => {
+      if (!humanAuthorized(request, reply)) return
+      const result = store.unlinkPlanMember(request.params.id, request.params.itemId, actorOf(request))
+      if (result.ok) store.notifyChange()
+      return sendMember(reply, result)
+    },
+  )
+
+  // HZ-987: the item page's Plan column — the live parent's current metric
+  // and guardrails, or null. A member gets null for a parent outside their
+  // view, as boardView.js drops spawnedBy.
+  fastify.get(
+    '/api/items/:id/parent-criteria',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: idParam,
+        response: { 200: OK_OBJECT, 404: ERROR_OBJECT },
+      },
+    },
+    (request, reply) => {
+      const { id } = request.params
+      if (!store.getItem(id)) return reply.code(404).send({ error: 'not_found' })
+      const criteria = store.parentCriteria(id)
+      const viewer = access.viewerFor(request)
+      const visible = criteria && (viewer == null || store.itemInScope(criteria.id, viewer))
+      return { parentCriteria: visible ? criteria : null }
+    },
+  )
+
   // Confirm/override one agent's specialist persona (the PM proposes the Eng
   // one at intake). Personas are agent-scoped (HZ-125), so both halves are
   // required: an unknown agent 400s at the schema layer, and an id that isn't

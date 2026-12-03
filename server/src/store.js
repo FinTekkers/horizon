@@ -2213,28 +2213,70 @@ function dependencyFields(id, row = selectCursorKind.get(id)) {
 // writes item_spawn). Every filed child is listed, open or closed, so the
 // parent's page keeps the whole record; read here, not in spawn.js, because
 // spawn.js imports this module.
+//
+// HZ-987: membership is item_spawn's `filed` rows UNION plan_member's rows.
+// The merge rule, in all three statements below: a plan_member row for a
+// (parent, item) pair wins over the item_spawn row for the same pair, so each
+// item comes back once and a filed child can be unlinked. `spawnedBy` is the
+// item's live parent — an `unlinked` row is never one — so planProgress.js
+// counts current members only. Rows with an item_spawn row keep its order
+// (the first filed parent wins, as before); member-only rows follow by id.
+const memberOverrides = 'EXISTS (SELECT 1 FROM plan_member m WHERE m.plan_id = s.parent_id AND m.item_id = s.child_id)'
+const spawnOrderOf = (m) =>
+  `(SELECT MIN(s.id) FROM item_spawn s WHERE s.parent_id = ${m}.plan_id AND s.child_id = ${m}.item_id AND s.status = 'filed')`
 const selectSpawnedBy = db.prepare(`
-  SELECT w.id, w.title FROM item_spawn s JOIN work_item w ON w.id = s.parent_id
-   WHERE s.child_id = ? AND s.status = 'filed' ORDER BY s.id LIMIT 1`)
+  SELECT w.id, w.title, w.metric, w.guardrails FROM (
+    SELECT s.parent_id AS parent_id, s.id AS spawn_ord, 0 AS member_ord FROM item_spawn s
+     WHERE s.child_id = ? AND s.status = 'filed' AND NOT ${memberOverrides}
+    UNION ALL
+    SELECT m.plan_id, ${spawnOrderOf('m')}, m.id FROM plan_member m WHERE m.item_id = ? AND m.state = 'linked'
+  ) p JOIN work_item w ON w.id = p.parent_id
+   ORDER BY p.spawn_ord IS NULL, p.spawn_ord, p.member_ord LIMIT 1`)
 const selectSpawned = db.prepare(`
-  SELECT w.* FROM item_spawn s JOIN work_item w ON w.id = s.child_id
-   WHERE s.parent_id = ? AND s.status = 'filed' ORDER BY s.id`)
+  SELECT w.*, p.member_state, p.spawn_ord FROM (
+    SELECT s.child_id AS child_id, s.id AS spawn_ord, 0 AS member_ord, 'filed' AS member_state FROM item_spawn s
+     WHERE s.parent_id = ? AND s.status = 'filed' AND NOT ${memberOverrides}
+    UNION ALL
+    SELECT m.item_id, ${spawnOrderOf('m')}, m.id, m.state FROM plan_member m WHERE m.plan_id = ?
+  ) p JOIN work_item w ON w.id = p.child_id
+   ORDER BY p.spawn_ord IS NULL, p.spawn_ord, p.member_ord`)
+
+// HZ-987: `filed` (spawned by the Plan's filing — a filed child linked again
+// by hand stays `filed`), `linked` (added by hand) or `unlinked` (left the
+// Plan; the item itself is unchanged). `held` is the design's fourth state, a
+// draft held back at filing with no key yet; no item row carries it, so it is
+// never derived here.
+function memberStateOf(row) {
+  if (row.member_state === 'unlinked') return 'unlinked'
+  return row.member_state === 'linked' && row.spawn_ord == null ? 'linked' : 'filed'
+}
 
 export function spawnFields(id) {
-  const parent = selectSpawnedBy.get(id)
+  const parent = selectSpawnedBy.get(id, id)
   return {
     spawnedBy: parent ? { id: parent.id, title: parent.title } : null,
     spawned: selectSpawned
-      .all(id)
-      .map((c) => ({ id: c.id, title: c.title, closed: isClosed(c), abandoned: isAbandoned(c) })),
+      .all(id, id)
+      .map((c) => ({ id: c.id, title: c.title, closed: isClosed(c), abandoned: isAbandoned(c), memberState: memberStateOf(c) })),
   }
+}
+
+// HZ-987: the item's live parent's current metric and guardrails, read from
+// its work_item row (never filedText's frozen shared_guardrails), or null —
+// for GET /api/items/:id/parent-criteria, the item page's Plan column. Not on
+// the item view, so the board never copies a Plan's text onto every child.
+export function parentCriteria(id) {
+  const parent = selectSpawnedBy.get(id, id)
+  return parent ? { id: parent.id, title: parent.title, metric: parent.metric ?? '', guardrails: parent.guardrails ?? '' } : null
 }
 
 // HZ-547: every item that filed at least one item (a Plan or a Task), open or
 // closed, keyed by id — for planProgress.js. Read-only, like spawnFields.
+// HZ-987: plus every Plan with a linked member, so a shell Plan is counted.
 const selectSpawnParents = db.prepare(`
-  SELECT DISTINCT w.* FROM item_spawn s JOIN work_item w ON w.id = s.parent_id
-   WHERE s.status = 'filed'`)
+  SELECT w.* FROM work_item w
+   WHERE w.id IN (SELECT parent_id FROM item_spawn WHERE status = 'filed'
+                  UNION SELECT plan_id FROM plan_member WHERE state = 'linked')`)
 
 export function spawnParents() {
   return new Map(
@@ -2242,6 +2284,57 @@ export function spawnParents() {
       .all()
       .map((row) => [row.id, { id: row.id, kind: itemKindOf(row), title: row.title, closed: isClosed(row) }]),
   )
+}
+
+// HZ-987: link and unlink a Plan member (app.js's /api/items/:id/members
+// routes, both behind humanAuthorized). Each writes plan_member only — never
+// item_spawn, plan_draft or the member's work_item row — plus one event on the
+// Plan. { ok, member } or { error, status }.
+const selectMember = db.prepare('SELECT * FROM plan_member WHERE plan_id = ? AND item_id = ?')
+const selectFiledSpawn = db.prepare("SELECT 1 FROM item_spawn WHERE parent_id = ? AND child_id = ? AND status = 'filed' LIMIT 1")
+const upsertMember = db.prepare(`
+  INSERT INTO plan_member (plan_id, item_id, state, created_by, updated_by) VALUES (@planId, @itemId, @state, @actor, @actor)
+  ON CONFLICT (plan_id, item_id) DO UPDATE SET state = excluded.state, updated_by = excluded.updated_by, updated_at = datetime('now')`)
+const memberView = (planId, itemId, state) => ({ planId, itemId, state })
+
+// Plan and member must share a project: an item in another project answers
+// like an unknown one, so a member who can see the Plan never reaches it.
+function memberPair(planId, itemId) {
+  const plan = selectItemRow.get(planId)
+  if (!plan) return { error: 'not_found', status: 404 }
+  if (itemKindOf(plan) !== 'plan') return { error: 'not_a_plan', status: 422 }
+  const item = selectItemRow.get(itemId)
+  if (!item || item.project_id !== plan.project_id) return { error: 'not_found', status: 404 }
+  return { plan, item }
+}
+
+export function linkPlanMember(planId, itemId, actor) {
+  const pair = memberPair(planId, itemId)
+  if (pair.error) return pair
+  if (planId === itemId) return { error: 'self_link', status: 422 }
+  if (itemKindOf(pair.item) === 'plan') return { error: 'member_is_plan', status: 422 }
+  return db.transaction(() => {
+    const parent = selectSpawnedBy.get(itemId, itemId)
+    if (parent && parent.id !== planId) return { error: 'has_parent', status: 409, parentId: parent.id }
+    // Already a live member (filed, or linked by hand): nothing to write.
+    if (parent) return { ok: true, alreadyMember: true, member: memberView(planId, itemId, 'linked') }
+    upsertMember.run({ planId, itemId, state: 'linked', actor })
+    addEvent(planId, { who: actor, text: `linked ${itemId} to this Plan`, color: '#2E6CB2', initials: 'HZ' })
+    return { ok: true, member: memberView(planId, itemId, 'linked') }
+  })()
+}
+
+export function unlinkPlanMember(planId, itemId, actor) {
+  const pair = memberPair(planId, itemId)
+  if (pair.error) return pair
+  return db.transaction(() => {
+    const row = selectMember.get(planId, itemId)
+    if (!row && !selectFiledSpawn.get(planId, itemId)) return { error: 'not_member', status: 404 }
+    if (row?.state === 'unlinked') return { ok: true, member: memberView(planId, itemId, 'unlinked') }
+    upsertMember.run({ planId, itemId, state: 'unlinked', actor })
+    addEvent(planId, { who: actor, text: `unlinked ${itemId} from this Plan (the item is unchanged)`, color: '#8C8C8E', initials: 'HZ' })
+    return { ok: true, member: memberView(planId, itemId, 'unlinked') }
+  })()
 }
 
 // Wakes every item that names `id` as a blocker — called once `id` has

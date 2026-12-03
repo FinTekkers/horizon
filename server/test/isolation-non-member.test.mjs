@@ -240,6 +240,8 @@ const READ_CASES = {
   'GET /api/items/:id/screenshots/:screen/:kind': { expect: '404', url: `${ITEM}/screenshots/home/new`, owner: 200 },
   // HZ-921: ISOA-1 is not at its last step, so the owner gets { visible: false }.
   'GET /api/items/:id/stats': { expect: '404', url: `${ITEM}/stats`, owner: 200 },
+  // HZ-987: ISOA-1 has no live parent, so the owner gets { parentCriteria: null }.
+  'GET /api/items/:id/parent-criteria': { expect: '404', url: `${ITEM}/parent-criteria`, owner: 200 },
   // HZ-983: ISOA-1 has no implement run, so the owner gets { attempts: [] }.
   'GET /api/items/:id/attempts': { expect: '404', url: `${ITEM}/attempts`, owner: 200 },
   'GET /api/items/:id/stream': { expect: '404', url: `/api/items/ISOB-1/stream`, owner: 200 },
@@ -316,6 +318,9 @@ const WRITE_CASES = {
   'POST /api/items/:id/asks/:askId/dismiss': { expect: '404', url: `${ITEM}/asks/${ASK_A}/dismiss`, body: { reason: 'iso reason' }, owner: 200 },
   // HZ-802: 409 ask_not_filed — only a filed ask is released, and ISOA-1's never was.
   'POST /api/items/:id/asks/:askId/release': { expect: '404', url: `${ITEM}/asks/${ASK_A}/release`, body: { reason: 'iso reason' }, owner: 409 },
+  // HZ-987: 422 not_a_plan — ISOA-1 is a Change, so it has no members to link or unlink.
+  'POST /api/items/:id/members': { expect: '404', url: `${ITEM}/members`, body: { itemId: 'ISOA-2' }, owner: 422 },
+  'DELETE /api/items/:id/members/:itemId': { expect: '404', url: `${ITEM}/members/ISOA-2`, owner: 422 },
   'POST /api/items/:id/pause': { expect: '404', url: `${ITEM}/pause`, body: { paused: false }, owner: 200 },
   // HZ-713: 409 not_waiting — the seeded item has no usage wait to release.
   'POST /api/items/:id/usage-wait/release': { expect: '404', url: `${ITEM}/usage-wait/release`, body: {}, owner: 409 },
