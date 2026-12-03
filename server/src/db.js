@@ -2067,8 +2067,9 @@ db.exec(`
 // of direction: the outcome, changes list, metric and guardrails as recorded,
 // and diff_json, the fields changed since the previous revision ({} for the
 // first). Its own counter, apart from plan_draft's versions. Append-only, as
-// rule_version: the triggers refuse UPDATE/DELETE. UNIQUE(item_id, revision)
-// is also the lookup index.
+// rule_version: the triggers refuse UPDATE/DELETE — except, like
+// gate_exception, an account purge's (purge_release) delete of the items it
+// removes. UNIQUE(item_id, revision) is also the lookup index.
 db.exec(`
   CREATE TABLE IF NOT EXISTS plan_revision (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2086,6 +2087,7 @@ db.exec(`
   CREATE TRIGGER IF NOT EXISTS plan_revision_no_update BEFORE UPDATE ON plan_revision
     BEGIN SELECT RAISE(ABORT, 'plan_revision is append-only'); END;
   CREATE TRIGGER IF NOT EXISTS plan_revision_no_delete BEFORE DELETE ON plan_revision
+    WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = OLD.item_id)
     BEGIN SELECT RAISE(ABORT, 'plan_revision is append-only'); END;
 `)
 
