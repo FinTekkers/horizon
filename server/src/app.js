@@ -68,7 +68,7 @@ import {
 } from '../../domain/js/lifecycle.js'
 import { REASON } from '../../domain/js/reasons.js'
 import { SUBSTEP_ID_PATTERN, currentSubstep, decodeMoveKey, stepLabel, substepsOf } from '../../domain/js/substeps.js'
-import { intakeFields } from '../../domain/js/fields.js'
+import { fieldByName, intakeFields } from '../../domain/js/fields.js'
 import { PRIORITIES, DEFAULT_PRIORITY } from '../../domain/js/priorities.js'
 import { choiceValues } from '../../domain/js/providers.js'
 import { PERSONAS } from './personas.js'
@@ -88,6 +88,7 @@ import { narrowingStatus } from './narrowing.js'
 import { IMPORTED_ITEM_ERROR, isImportedItem } from './importedItem.js'
 import { importProject } from './importProject.js'
 import * as planDraft from './planDraft.js'
+import * as planRevision from './planRevision.js'
 import * as screenshots from './screenshots.js'
 import { filedMap } from './planFiling.js'
 import { planProgress } from './planProgress.js'
@@ -1469,6 +1470,53 @@ export function buildApp({
         return reply.code(Object.hasOwn(PLAN_DRAFT_EDIT_STATUS, result.error) ? PLAN_DRAFT_EDIT_STATUS[result.error] : 409).send(result)
       }
       return { version: result.version, doc: result.doc }
+    },
+  )
+
+  // HZ-988: a Plan's revisions (server/src/planRevision.js), newest first, and
+  // recording the next one. A body field overrides the Plan's current value;
+  // an empty body snapshots the Plan as it stands, and a POST that changes no
+  // field records nothing. Recording never writes work_item, item_spawn or
+  // plan_draft. The POST needs the gate PIN, as the draft edit does.
+  // `not_a_plan` is a plain HTTP error, like `not_found`, not a run reason.
+  const PLAN_REVISION_STATUS = { not_found: 404, not_a_plan: 422 }
+  const planRevisionError = (reply, error) => reply.code(PLAN_REVISION_STATUS[error]).send({ error })
+  fastify.get(
+    '/api/items/:id/plan-revisions',
+    { config: { scope: 'member:item' }, schema: { params: idParam, response: { 200: OK_OBJECT, 404: ERROR_OBJECT, 422: ERROR_OBJECT } } },
+    (request, reply) => {
+      const result = planRevision.listRevisions(request.params.id)
+      if (result.error) return planRevisionError(reply, result.error)
+      return result
+    },
+  )
+
+  const revisionText = (name) => ({ type: 'string', maxLength: fieldByName(name).maxLength })
+  fastify.post(
+    '/api/items/:id/plan-revisions',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: idParam,
+        body: {
+          type: ['object', 'null'],
+          additionalProperties: false,
+          properties: {
+            outcome: revisionText('outcome'),
+            changes: { type: 'array', maxItems: PLAN_DRAFT_SCHEMA.properties.items.maxItems, items: revisionText('title') },
+            metric: revisionText('metric'),
+            guardrails: revisionText('guardrails'),
+          },
+        },
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 404: ERROR_OBJECT, 422: ERROR_OBJECT },
+        security: HUMAN_GATE_SECURITY,
+      },
+    },
+    (request, reply) => {
+      if (!humanAuthorized(request, reply)) return
+      const result = planRevision.createRevision(request.params.id, request.body ?? {}, actorOf(request))
+      if (result.error) return planRevisionError(reply, result.error)
+      return result
     },
   )
 

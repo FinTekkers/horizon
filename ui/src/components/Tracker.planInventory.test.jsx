@@ -14,6 +14,9 @@ vi.mock('../api', () => ({
   outputUrl: () => 'https://example.test/output',
   runLogViewUrl: () => 'https://example.test/log',
   subscribeStepOutputs: vi.fn(() => () => {}),
+  // HZ-988: a Plan's Revisions panel; none recorded here.
+  getPlanRevisions: vi.fn(async () => []),
+  createPlanRevision: vi.fn(),
 }))
 
 import Tracker from './Tracker'

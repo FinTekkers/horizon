@@ -2063,6 +2063,32 @@ db.exec(`
   );
 `)
 
+// HZ-988: a Plan's revisions (server/src/planRevision.js), one row per change
+// of direction: the outcome, changes list, metric and guardrails as recorded,
+// and diff_json, the fields changed since the previous revision ({} for the
+// first). Its own counter, apart from plan_draft's versions. Append-only, as
+// rule_version: the triggers refuse UPDATE/DELETE. UNIQUE(item_id, revision)
+// is also the lookup index.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS plan_revision (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id      TEXT    NOT NULL REFERENCES work_item(id),
+    revision     INTEGER NOT NULL,
+    outcome      TEXT    NOT NULL,
+    changes_json TEXT    NOT NULL,
+    metric       TEXT    NOT NULL,
+    guardrails   TEXT    NOT NULL,
+    diff_json    TEXT    NOT NULL,
+    created_by   TEXT    NOT NULL,
+    created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (item_id, revision)
+  );
+  CREATE TRIGGER IF NOT EXISTS plan_revision_no_update BEFORE UPDATE ON plan_revision
+    BEGIN SELECT RAISE(ABORT, 'plan_revision is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS plan_revision_no_delete BEFORE DELETE ON plan_revision
+    BEGIN SELECT RAISE(ABORT, 'plan_revision is append-only'); END;
+`)
+
 // HZ-509: the owner's per-screen screenshot approvals at Accept the code
 // (server/src/screenshots.js). `fingerprint` is built from the git blob shas
 // the owner saw; an approval counts only while it still matches the latest

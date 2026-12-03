@@ -346,7 +346,9 @@ test('the document is small enough that no internal surface slipped in', () => {
   // A smell test, not a budget: the public surface is ~98 operations of
   // deliberately shallow schemas (about 122 KB on 5 Nov 2026). A large jump
   // means routes or payload detail arrived that nobody decided to publish.
+  // HZ-988 (3 Dec 2026): 149.9 KB on main left no room for any new route; its
+  // two approved plan-revisions routes add 2.5 KB, so the line is 160 KB.
   const bytes = Buffer.byteLength(JSON.stringify(spec))
   assert.ok(bytes > 5_000, `the document is only ${bytes} bytes — it is probably empty`)
-  assert.ok(bytes < 150_000, `the document is ${bytes} bytes; check what was added`)
+  assert.ok(bytes < 160_000, `the document is ${bytes} bytes; check what was added`)
 })

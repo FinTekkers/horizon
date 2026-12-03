@@ -19,6 +19,9 @@ vi.mock('../api', () => ({
   // HZ-449: the Approve & file card's items table; no draft here.
   getPlanDraft: vi.fn(async () => null),
   savePlanDraft: vi.fn(),
+  // HZ-988: a Plan's Revisions panel; none recorded here.
+  getPlanRevisions: vi.fn(async () => []),
+  createPlanRevision: vi.fn(),
 }))
 
 import Tracker from './Tracker'
