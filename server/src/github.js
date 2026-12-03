@@ -957,6 +957,60 @@ export async function isAncestor(repo, baseSha, headSha) {
   return COMPARE_ANCESTOR_STATUSES.has(status)
 }
 
+// HZ-983: the files `headSha` changes since its merge base with `base` (a sha
+// or a branch name), for the item page's attempts timeline
+// (attemptTimeline.js). Only what the trajectory rules read is kept: name,
+// status, patch, blob sha and +/- counts. A file GitHub sends without a patch
+// (too large, binary) is `truncated`. A pair of commits never changes, so
+// answers are cached by repo and pair, the oldest dropped past
+// COMPARE_CACHE_MAX. Throws on any answer it cannot read, like isAncestor.
+// setCompareForTest's canned answers are keyed "<base>...<head>"; a canned
+// `null` answer throws, so a spec can stand in for GitHub being down.
+const COMPARE_CACHE_MAX = 200
+const compareCache = new Map()
+let cannedCompareForTest = null
+
+export function setCompareForTest(map) {
+  cannedCompareForTest = map == null ? null : new Map(Object.entries(map))
+}
+
+function compareFile(f) {
+  return {
+    filename: String(f.filename),
+    status: typeof f.status === 'string' ? f.status : 'modified',
+    patch: typeof f.patch === 'string' ? f.patch : '',
+    blobSha: typeof f.blobSha === 'string' ? f.blobSha : typeof f.sha === 'string' ? f.sha : null,
+    additions: Number.isInteger(f.additions) ? f.additions : 0,
+    deletions: Number.isInteger(f.deletions) ? f.deletions : 0,
+    truncated: f.truncated === true || typeof f.patch !== 'string',
+  }
+}
+
+export async function compareFiles(repo, base, headSha) {
+  if (!SHA_RE.test(headSha || '') || typeof base !== 'string' || !base) throw new Error('compareFiles needs a base and a full head sha')
+  const key = `${base}...${headSha}`
+  if (cannedCompareForTest) {
+    if (!cannedCompareForTest.has(key)) throw new Error(`no canned comparison for ${key}`)
+    const canned = cannedCompareForTest.get(key)
+    if (canned == null) throw new Error(`canned comparison ${key} is unavailable`)
+    return { mergeBase: canned.mergeBase ?? null, files: (canned.files ?? []).map(compareFile) }
+  }
+  const cacheKey = `${repo}@${key}`
+  if (compareCache.has(cacheKey)) return compareCache.get(cacheKey)
+  const res = await gh(`/repos/${repo}/compare/${encodeURIComponent(base)}...${headSha}`)
+  if (!res.ok) throw new Error(`could not compare ${base.slice(0, 12)}...${headSha.slice(0, 12)} (GitHub returned ${res.status})`)
+  const body = await res.json().catch(() => null)
+  if (!body || !Array.isArray(body.files)) throw new Error('GitHub returned a comparison without files')
+  const mergeBase = body.merge_base_commit?.sha
+  const result = {
+    mergeBase: SHA_RE.test(mergeBase || '') ? mergeBase : null,
+    files: body.files.filter((f) => typeof f?.filename === 'string').map(compareFile),
+  }
+  compareCache.set(cacheKey, result)
+  if (compareCache.size > COMPARE_CACHE_MAX) compareCache.delete(compareCache.keys().next().value)
+  return result
+}
+
 // Accepting the code merges its PR (squash) and removes the work branch.
 // HO-890: Accept's promotion of the approved screenshots into the baseline now
 // runs in app.js, through forRepo(repo).artifacts.promoteArtifacts, after land.

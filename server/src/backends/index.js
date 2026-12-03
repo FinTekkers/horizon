@@ -24,6 +24,8 @@ export { BACKENDS, DEFAULT_BACKEND, isBackend }
 // HO-872: GitHub's e2e-only answers, for app.js's /api/test/* routes, so app.js
 // need not import github.js for them.
 export { githubTestHooks } from './github.js'
+// HZ-983: GitHub's compare, for app.js's attempts timeline (see backends/github.js).
+export { compareFiles } from './github.js'
 // HO-873: GitHub's request headers, for tokenCheck.js, which only ever checks
 // a GitHub token against GitHub's API, so need not import github.js for them.
 export { ghHeaders } from './github.js'

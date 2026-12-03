@@ -238,6 +238,8 @@ const READ_CASES = {
   'GET /api/items/:id/screenshots/:screen/:kind': { expect: '404', url: `${ITEM}/screenshots/home/new`, owner: 200 },
   // HZ-921: ISOA-1 is not at its last step, so the owner gets { visible: false }.
   'GET /api/items/:id/stats': { expect: '404', url: `${ITEM}/stats`, owner: 200 },
+  // HZ-983: ISOA-1 has no implement run, so the owner gets { attempts: [] }.
+  'GET /api/items/:id/attempts': { expect: '404', url: `${ITEM}/attempts`, owner: 200 },
   'GET /api/items/:id/stream': { expect: '404', url: `/api/items/ISOB-1/stream`, owner: 200 },
   'GET /api/projects/:id/repos/check-defaults': { expect: '404', url: `/api/projects/${A}/repos/check-defaults?repo=${REPO_A}`, owner: 200 },
   'GET /api/projects/:id/validation': { expect: '404', url: `/api/projects/${B}/validation`, owner: 200 },
@@ -276,6 +278,7 @@ const WRITE_CASES = {
   'POST /api/test/run-state': { expect: '404', url: '/api/test/run-state', body: {}, owner: 200 },
   'POST /api/test/conflict-reply': { expect: '404', url: '/api/test/conflict-reply', body: {}, owner: 200 },
   'POST /api/test/github-pr': { expect: '404', url: '/api/test/github-pr', body: {}, owner: 200 },
+  'POST /api/test/github-compare': { expect: '404', url: '/api/test/github-compare', body: {}, owner: 200 },
   'POST /api/test/screenshot-snapshot': { expect: '404', url: '/api/test/screenshot-snapshot', body: SCREENSHOTS, owner: 200 },
   'POST /api/test/farm-reachable': { expect: '404', url: '/api/test/farm-reachable', body: { reachable: true }, owner: 200 },
   // HZ-969: clears the Design steps reading; nothing was set.

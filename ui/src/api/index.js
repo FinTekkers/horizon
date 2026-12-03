@@ -70,6 +70,7 @@ export const {
   getScreenshots,
   getScreenshotImage,
   getItemStats,
+  getItemAttempts,
   approveScreenshots,
   moveItem,
   getRestartSent,

@@ -67,6 +67,7 @@ import StepActionMenu from './StepActionMenu'
 import AcceptWithExceptionsButton, { ExceptionsList } from './AcceptWithExceptions'
 import EffortCostCard from './EffortCostCard'
 import CheckLine from './CheckLine'
+import AttemptsTimeline from './AttemptsTimeline'
 import { statsVisible } from '../../../domain/js/itemStats.js'
 import { BackIcon, LinkIcon, PrIcon, CircleXIcon, CircleAlertIcon, PlanIcon } from './icons'
 
@@ -129,6 +130,16 @@ function ranAheadOf(item, index, status, output) {
   if (status !== 'pending' || !output?.artifact || item.activeRun?.step_index === index) return null
   const failed = (index === REVIEW_STEP_INDEX && item.reviewRejected === true) || output.verdict === 'fail'
   return { attempt: output.attempt, failed }
+}
+
+// HZ-983: the newest implement attempt the item has: the last finished one,
+// the one running, or — the cursor back on implement after it finished — the
+// next one, queued. The attempts timeline shows from the second attempt on.
+function implementAttemptHint(item, index, output) {
+  const done = output?.attempt ?? 0
+  const running = item.activeRun?.step_index === index ? item.activeRun.attempt : 0
+  const next = item.cursor === index && done > 0 ? done + 1 : 0
+  return Math.max(done, running, next)
 }
 
 function elapsedMinutes(startedAt) {
@@ -574,6 +585,7 @@ function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerNam
   const executeCause = executeCauseOf(verdict, output)
   const verdictIcon = outcomeView ? outcomeView.iconClass : { unknown: 'verdict-unknown', loading: 'verdict-loading' }[verdict]
   const ranAhead = ranAheadOf(item, index, status, output)
+  const attemptsHint = index === IMPLEMENT_STEP_INDEX ? implementAttemptHint(item, index, output) : 0
   // HZ-541: the first gate shows the item's golden cases; while they wait for
   // approval, the table's one button is the gate's Approve.
   const goldenCases = item.goldenCases && index === item.goldenCases.gateIndex ? item.goldenCases : null
@@ -721,6 +733,15 @@ function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerNam
           )}
           {/* HZ-946: each check command's pass or fail, and "no per-test results". */}
           {index === IMPLEMENT_STEP_INDEX && output?.checks?.length > 0 && <CheckLine checks={output.checks} />}
+          {/* HZ-983: every attempt's trigger, result, review and trajectory, from the second attempt on. */}
+          {attemptsHint >= 2 && (
+            <AttemptsTimeline
+              itemId={item.id}
+              attemptHint={attemptsHint}
+              refreshKey={`${item.cursor}:${item.activeRun?.id ?? ''}:${item.activeRun?.state ?? ''}:${output?.attempt ?? ''}`}
+              timeZone={runTimeZone}
+            />
+          )}
           {humanOnly && (
             <div className="step-card__human-only">
               <div style={{ color: 'var(--warning-ink)', fontWeight: 600 }}>Always a human · even on Autopilot</div>

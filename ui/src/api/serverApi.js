@@ -480,6 +480,18 @@ export async function getItemStats(id) {
   return data
 }
 
+// HZ-983: the implement step's attempts timeline (GET /api/items/:id/attempts).
+export async function getItemAttempts(id) {
+  const res = await fetch(`${API_BASE}/items/${encodeURIComponent(id)}/attempts`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`)
+    err.status = res.status
+    throw err
+  }
+  return data
+}
+
 // ---- screenshots at Accept the code (HZ-509) ----
 
 // { commit, shots } — the item's changed, new and removed shots and whether
