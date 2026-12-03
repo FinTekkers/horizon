@@ -63,6 +63,8 @@ export const {
   approveGate,
   getPlanDraft,
   savePlanDraft,
+  getPlanRevisions,
+  createPlanRevision,
   pinSessionLikelyVerified,
   getPinVerifiedUntil,
   lockPinSession,
