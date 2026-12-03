@@ -169,6 +169,9 @@ const MEMBER_ITEM_ROUTES = {
   'POST /api/items/:id/asks/:askId/file': { payload: {} },
   'POST /api/items/:id/asks/:askId/dismiss': { payload: { reason: 'covered elsewhere' } },
   'POST /api/items/:id/asks/:askId/release': { payload: { reason: 'covered elsewhere' } },
+  // HZ-987: link and unlink a Plan member.
+  'POST /api/items/:id/members': { payload: { itemId: 'HZ-1' } },
+  'DELETE /api/items/:id/members/:itemId': {},
   // HZ-712: the retired move routes are 410 stubs, still member:item, so a
   // non-member gets the guard's 404 before the stub answers.
   ...Object.fromEntries(RETIRED_MOVE_ROUTES.map(({ method, url }) => [`${method} ${url}`, { payload: {} }])),
@@ -181,6 +184,7 @@ const fillUrl = (url, id) =>
     .replace(':phase', '1')
     .replace(':askId', '1')
     .replace(':substepId', 'design-screens')
+    .replace(':itemId', 'HZ-1')
 
 // An approve at the gate the item is at, through POST /move (HZ-712).
 const approve = (id, who, headers) => post(`/api/items/${id}/move`, who, { action: 'approve', from: stepKeyAt(PRIORITIZE_GATE) }, headers)
@@ -206,7 +210,7 @@ test('metric 1: a non-member gets exactly 404 on every member:item route; nothin
     .filter((r) => r.scope === 'member:item' && r.method !== 'GET' && r.method !== 'HEAD')
     .map((r) => `${r.method} ${r.url}`)
   assert.deepEqual(routes.sort(), Object.keys(MEMBER_ITEM_ROUTES).sort())
-  assert.equal(routes.length, 25) // HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force
+  assert.equal(routes.length, 27) // HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members
 
   const overlapBefore = overlapCalls
   const before = snapshot()
