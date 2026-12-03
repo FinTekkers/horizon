@@ -58,8 +58,9 @@ test('the parent lists every spawned item and the child links back to it', async
 
   const parent = byId['T-API']
   assert.deepEqual(parent.spawned, [
-    { id: open, title: 'Open part', closed: false, abandoned: false },
-    { id: closed, title: 'Closed part', closed: true, abandoned: false },
+    // HZ-987: memberState is additive; a filed child reads `filed`.
+    { id: open, title: 'Open part', closed: false, abandoned: false, memberState: 'filed' },
+    { id: closed, title: 'Closed part', closed: true, abandoned: false, memberState: 'filed' },
   ])
   assert.equal(parent.spawnedBy, null)
   assert.deepEqual(

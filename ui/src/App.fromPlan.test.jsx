@@ -29,6 +29,8 @@ vi.mock('./api', () => ({
   getDurationEstimates: () => null,
   getDeployBlock: () => null,
   getPlanProgress: () => planProgress,
+  // HZ-987: the item page's Plan column.
+  getParentCriteria: vi.fn(async () => ({ parentCriteria: null })),
   approveGate: vi.fn(),
   requestChanges: vi.fn(),
   getRestartSent: () => null,

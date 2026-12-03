@@ -1045,6 +1045,36 @@ export async function dismissAsk(itemId, askId, reason) {
   return { ok: true }
 }
 
+// HZ-987: the demo's membership lives on the items themselves: the Plan's
+// `spawned` row and the member's `spawnedBy`.
+export async function linkPlanMember(planId, itemId) {
+  const plan = items.find((x) => x.id === planId)
+  const member = items.find((x) => x.id === itemId)
+  if (!plan || !member) throw Object.assign(new Error('not_found'), { status: 404 })
+  if (plan.kind !== 'plan') throw Object.assign(new Error('not_a_plan'), { status: 422 })
+  if (planId === itemId) throw Object.assign(new Error('self_link'), { status: 422 })
+  if (member.kind === 'plan') throw Object.assign(new Error('member_is_plan'), { status: 422 })
+  if (member.spawnedBy && member.spawnedBy.id !== planId) throw Object.assign(new Error('has_parent'), { status: 409, parentId: member.spawnedBy.id })
+  const row = { id: member.id, title: member.title, closed: false, abandoned: false, memberState: 'linked' }
+  update(planId, (x) => ({ ...x, spawned: [...(x.spawned || []).filter((c) => c.id !== itemId), row] }))
+  update(itemId, (x) => ({ ...x, spawnedBy: { id: plan.id, title: plan.title } }))
+  return { ok: true, member: { planId, itemId, state: 'linked' } }
+}
+
+export async function unlinkPlanMember(planId, itemId) {
+  const plan = items.find((x) => x.id === planId)
+  if (!plan?.spawned?.some((c) => c.id === itemId)) throw Object.assign(new Error('not_member'), { status: 404 })
+  update(planId, (x) => ({ ...x, spawned: x.spawned.map((c) => (c.id === itemId ? { ...c, memberState: 'unlinked' } : c)) }))
+  update(itemId, (x) => ({ ...x, spawnedBy: null }))
+  return { ok: true, member: { planId, itemId, state: 'unlinked' } }
+}
+
+export async function getParentCriteria(id) {
+  const parentId = items.find((x) => x.id === id)?.spawnedBy?.id
+  const parent = items.find((x) => x.id === parentId)
+  return { parentCriteria: parent ? { id: parent.id, title: parent.title, metric: parent.metric ?? '', guardrails: parent.guardrails ?? '' } : null }
+}
+
 // HZ-802: the demo's hold lifts with the release.
 export async function releaseAsk(itemId, askId, reason) {
   if (!String(reason ?? '').trim()) throw Object.assign(new Error('reason_required'), { status: 400 })

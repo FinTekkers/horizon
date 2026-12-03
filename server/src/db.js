@@ -1913,6 +1913,29 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_item_spawn_child ON item_spawn(child_id);
 `)
 
+// HZ-987: a Plan's members added or dropped after filing — hand-filed items
+// linked under a Plan (a shell Plan such as HZ-707 included), and filed or
+// linked items unlinked from it. Read as a union with item_spawn's `filed`
+// rows (store.js spawnFields); a row here wins over the item_spawn row for
+// the same pair. Additive: nothing is copied in, so the table starts empty and
+// item_spawn, plan_draft and work_item are never rewritten. One live
+// (`linked`) Plan per item.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS plan_member (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id    TEXT NOT NULL REFERENCES work_item(id),
+    item_id    TEXT NOT NULL REFERENCES work_item(id),
+    state      TEXT NOT NULL CHECK (state IN ('linked','unlinked')),
+    created_by TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (plan_id, item_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_plan_member_item ON plan_member(item_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_plan_member_one_live ON plan_member(item_id) WHERE state = 'linked';
+`)
+
 // HZ-360: a human Approve at Accept the code that arrived while a Horizon
 // deploy drained (server/src/heldAccept.js). In the DB, not memory, because
 // the restart that ends the deploy is exactly when it must merge. One row per

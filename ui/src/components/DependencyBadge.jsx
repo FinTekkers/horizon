@@ -19,9 +19,14 @@
 //
 // HZ-547: the compact form leads with "From Plan VS-110" when a Plan (or Task)
 // filed the item. It opens the board filtered to that Plan.
+//
+// HZ-987: `spawnedBy` is the item's live parent, so an item unlinked from its
+// Plan loses the "From Plan" link. A Plan's members are listed in its Items
+// panel (PlanMembers), so a Plan's own "Spawned" list is left out here, and
+// an unlinked child is never listed as spawned.
 
 import { Fragment, useEffect, useState } from 'react'
-import { isItemKind, itemKindInfo } from '../../../domain/js/lifecycle.js'
+import { isItemKind, itemKindInfo, itemKindOf } from '../../../domain/js/lifecycle.js'
 
 function abandonedSuffix(entry) {
   return entry.abandoned ? ' (abandoned)' : ''
@@ -152,7 +157,7 @@ function useRemoveState(entries, request) {
 export default function DependencyBadge({ item, compact = false, onRemove, planKind = null, onOpenPlan }) {
   const blockedBy = item.blockedBy || []
   const dependents = item.dependents || []
-  const spawned = item.spawned || []
+  const spawned = itemKindOf(item) === 'plan' ? [] : (item.spawned || []).filter((c) => c.memberState !== 'unlinked')
   const spawnedBy = item.spawnedBy || null
   // Both Xs go through the same onRemove(dependentId, blockerId) request.
   const blockers = useRemoveState(blockedBy, (depId) => onRemove(item.id, depId))

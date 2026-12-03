@@ -1247,6 +1247,75 @@ button { font-family: var(--font-sans); }
 }
 .tile__value { font: 500 13px var(--font-sans); color: var(--deep); line-height: 1.45; }
 
+/* HZ-987: the item's own tiles and its parent Plan's current criteria, side by side. */
+.tracker__criteria { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 14px; }
+.tracker__criteria .tracker__tiles { flex-direction: column; margin-top: 0; }
+.tracker__criteria .tile { min-width: 0; }
+.tracker__criteria-head { font: 700 13px var(--font-sans); color: var(--deep); margin-bottom: 8px; }
+.parent-criteria { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.parent-criteria .tracker__criteria-head { margin-bottom: -6px; }
+.parent-criteria__tile { background: var(--primary-bg); }
+.parent-criteria__tile .tile__label { color: var(--primary-ink); }
+.parent-criteria__note {
+  border: 1px dashed var(--border-strong); border-radius: 14px; padding: 14px 16px;
+  font: 500 13px var(--font-sans); color: var(--text-secondary); display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+}
+
+/* HZ-987: a Plan page's Items panel. Unlinked rows stay listed, greyed; held rows are dashed. */
+.plan-members { padding: 24px 26px; margin-bottom: 22px; }
+.plan-members__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.plan-members__title { font: 700 18px var(--font-sans); color: var(--deep); margin: 0; }
+.plan-members__counts { font: 500 12px var(--font-sans); color: var(--muted); margin-top: 2px; }
+.plan-members__link { min-height: 44px; }
+.plan-members__progress { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 16px 0 12px; }
+.plan-members__bar { flex: 1; min-width: 120px; height: 6px; border-radius: 3px; background: var(--chip); overflow: hidden; }
+.plan-members__bar-fill { display: block; height: 100%; background: var(--success); }
+.plan-members__done { font: 700 13px var(--font-sans); color: var(--deep); }
+.plan-members__muted { font: 500 12px var(--font-sans); color: var(--muted); }
+.plan-members__counted { font: 700 12px var(--font-sans); color: var(--success-ink); }
+.plan-members__scroll { overflow-x: auto; }
+.plan-members__table { width: 100%; min-width: 640px; border-collapse: collapse; font: 500 13px var(--font-sans); color: var(--deep); }
+.plan-members__table th {
+  text-align: left; padding: 9px 12px; background: var(--subtle);
+  font: 700 12px var(--font-sans); color: var(--text-secondary);
+}
+.plan-members__table td { padding: 10px 12px; border-bottom: 1px solid var(--subtle); vertical-align: middle; }
+.plan-members__row-title { font-weight: 700; overflow-wrap: anywhere; }
+.plan-members__row--linked { background: var(--active-bg); }
+.plan-members__row--held td { border-top: 1px dashed var(--border-strong); border-bottom: 1px dashed var(--border-strong); }
+.plan-members__row--unlinked { color: var(--muted); background: var(--surface-alt); }
+.plan-members__row--unlinked .plan-members__row-title { text-decoration: line-through; }
+.plan-members__key-text { font: 600 12px var(--font-mono); color: var(--primary-ink); text-decoration: none; white-space: nowrap; }
+.plan-members__row--unlinked .plan-members__key-text { color: var(--muted-strong); }
+.plan-members__action { padding: 5px 12px; font-size: 12px; min-height: 32px; }
+.plan-members__chip {
+  display: inline-block; border-radius: 999px; padding: 2px 9px;
+  font: 700 11px var(--font-sans); white-space: nowrap;
+}
+.plan-members__chip--filed { background: var(--primary-bg); color: var(--primary-ink); }
+.plan-members__chip--held { background: var(--warning-bg); color: var(--warning-ink); }
+.plan-members__chip--linked { background: var(--accent-bg); color: var(--deep); }
+.plan-members__chip--unlinked { background: var(--chip); color: var(--muted-strong); }
+.plan-members__legend {
+  list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px;
+  font: 500 12px var(--font-sans); color: var(--text-secondary);
+}
+.plan-members__empty {
+  border: 1px dashed var(--border-strong); border-radius: 14px; padding: 22px; margin-top: 14px;
+  text-align: center; font: 500 13px var(--font-sans); color: var(--text-secondary);
+}
+.plan-members__empty-title { font: 700 14px var(--font-sans); color: var(--deep); }
+.plan-members__key {
+  border: 1.5px solid var(--border-strong); border-radius: 10px; padding: 9px 12px;
+  font: 500 14px var(--font-mono); color: var(--deep); background: var(--surface-alt);
+}
+.plan-members__preview { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface-alt); font: 600 13px var(--font-sans); color: var(--deep); }
+.plan-members__note { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--subtle); font: 500 13px var(--font-sans); color: var(--deep); }
+@media (max-width: 760px) {
+  .plan-members { padding: 18px 16px; }
+  .plan-members__action { min-height: 44px; }
+}
+
 /* ===== Markdown (HZ-153) ===== */
 /* Applied by components/Markdown.jsx alongside the caller's own class
    (.tracker__desc / .tile__value), so the font, colour and line-height of
@@ -1691,6 +1760,8 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 /* HZ-365: the Add dependency dialog's submit. */
 .composer__submit--primary { background: var(--primary); }
 .composer__submit--primary:disabled { opacity: 0.5; cursor: default; }
+/* HZ-987: the Unlink confirm's submit. */
+.composer__submit--danger { background: var(--danger); }
 /* HZ-470: Kill and a move (HZ-711) lock both buttons while their request is out. */
 .composer__cancel:disabled, .composer__submit:disabled { opacity: 0.5; cursor: default; }
 

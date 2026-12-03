@@ -1339,6 +1339,32 @@ export async function releaseAsk(itemId, askId, reason) {
   return gateAction(`/items/${encodeURIComponent(itemId)}/asks/${askId}/release`, { reason })
 }
 
+// HZ-987: link a hand-filed item under a Plan, and unlink a member. Both need
+// the gate PIN and reject like gateAction (Error('pin_needed'), 'network', or
+// the server's error code with `status`); a has_parent refusal also carries
+// the `parentId` it names. The Plan's list and total come back on the board
+// feed.
+export async function linkPlanMember(planId, itemId) {
+  const res = await pinSend(`/items/${encodeURIComponent(planId)}/members`, 'POST', { itemId }).catch(networkOrPin)
+  if (!res) throw new Error('network')
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, parentId: data.parentId ?? null })
+  return data
+}
+
+export function unlinkPlanMember(planId, itemId) {
+  return gateAction(`/items/${encodeURIComponent(planId)}/members/${encodeURIComponent(itemId)}`, undefined, 'DELETE')
+}
+
+// HZ-987: { parentCriteria } — the item's live parent Plan's current metric
+// and guardrails, or null. Rejects with Error(<error code>) on a non-2xx.
+export async function getParentCriteria(id) {
+  const res = await fetch(`${API_BASE}/items/${encodeURIComponent(id)}/parent-criteria`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
+  return data
+}
+
 // Personas are agent-scoped (HZ-125): one slot per composing agent, so the
 // agent travels with the id and the server merges rather than replaces.
 export function setPersona(id, agent, persona) {

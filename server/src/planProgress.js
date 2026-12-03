@@ -3,9 +3,12 @@
 // Plans view all read these numbers, so the UI does no aggregation. Pure — no
 // I/O; app.js's snapshot() is the only caller.
 //
-// The parent → child link is item_spawn's `filed` rows, already on every item
-// view as `spawnedBy` (store.js spawnFields). The children are the snapshot's
-// own items, so one in a project outside the board's scope is not counted.
+// The parent → child link is item_spawn's `filed` rows UNION plan_member's
+// rows (HZ-987), already on every item view as `spawnedBy` (store.js
+// spawnFields) — the item's live parent. An item unlinked from its Plan has
+// none, so it leaves the count while the Plan's page still lists it. The
+// children are the snapshot's own items, so one in a project outside the
+// board's scope is not counted.
 //
 // The array is sorted (Stalled, In progress, Complete, then id), so unchanged
 // data gives identical JSON and streamDelta.js re-sends it only on a change.
@@ -39,7 +42,7 @@ function statusOf(counts) {
 }
 
 // `items`: the snapshot's item views. `parents`: store.spawnParents(), every
-// Plan or Task with a filed child, keyed by id. A parent with no child in
+// Plan or Task with a filed or linked child, keyed by id. A parent with no child in
 // `items` is left out. A parent that was itself abandoned still gets an entry
 // on purpose: what it filed is still being delivered.
 export function planProgress(items, parents) {
