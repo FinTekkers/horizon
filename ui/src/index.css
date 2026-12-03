@@ -1405,6 +1405,56 @@ button { font-family: var(--font-sans); }
   .effort-card__grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* ===== Plan revisions (HZ-988) ===== */
+/* Between the header and the step cards, as the design canvas places it. */
+.plan-revisions { padding: 24px 30px; margin-bottom: 22px; }
+.plan-revisions__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.plan-revisions__head .panel__title { margin: 0 0 4px; }
+.plan-revisions__subtitle { font: 500 13px var(--font-sans); color: var(--muted); margin: 0; max-width: 640px; line-height: 1.45; }
+.plan-revisions__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.plan-revisions__item { border: 1px solid var(--border); border-radius: 14px; background: var(--surface); min-width: 0; }
+.plan-revisions__item:first-child { background: var(--surface-alt); }
+.plan-revisions__summary {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; min-height: 44px; box-sizing: border-box;
+  cursor: pointer; list-style: none;
+}
+.plan-revisions__summary::-webkit-details-marker { display: none; }
+.plan-revisions__num { font: 700 12px var(--font-mono); background: var(--chip); color: var(--deep); border-radius: 6px; padding: 2px 7px; }
+.plan-revisions__item:first-child .plan-revisions__num { background: var(--primary); color: var(--surface); }
+.plan-revisions__avatar {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--deep); color: var(--surface); font: 700 10px var(--font-sans);
+}
+.plan-revisions__author { font: 700 13px var(--font-sans); color: var(--deep); }
+.plan-revisions__time { font: 500 12px var(--font-mono); color: var(--muted); }
+.plan-revisions__chips { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.plan-revisions__chip { font: 700 11px var(--font-sans); background: var(--warning-bg); color: var(--warning-ink); border-radius: 6px; padding: 2px 8px; }
+.plan-revisions__chip--first { background: var(--success-bg); color: var(--success-ink); }
+.plan-revisions__body { padding: 4px 16px 14px; border-top: 1px solid var(--border); }
+.plan-revisions__field { margin-top: 12px; }
+.plan-revisions__field-label { font: 700 11px var(--font-sans); letter-spacing: 0.4px; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px; }
+.plan-revisions__against { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--muted); }
+.plan-revisions__lines { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.plan-revisions__line {
+  display: flex; gap: 10px; padding: 7px 12px; font: 500 13px var(--font-sans); color: var(--ink); line-height: 1.4;
+  background: var(--surface); overflow-wrap: anywhere; min-width: 0;
+}
+.plan-revisions__line + .plan-revisions__line { border-top: 1px solid var(--border); }
+.plan-revisions__line--removed { background: var(--danger-bg-soft); }
+.plan-revisions__line--added { background: var(--success-bg); }
+.plan-revisions__line del { color: var(--danger-ink); }
+.plan-revisions__line ins { text-decoration: none; }
+.plan-revisions__mark { flex: none; width: 10px; color: var(--muted); font-weight: 700; }
+.plan-revisions__note { font: 500 13px var(--font-sans); color: var(--muted); margin: 8px 0; line-height: 1.45; }
+.plan-revisions__empty-title { font: 700 14px var(--font-sans); color: var(--deep); margin: 0 0 4px; }
+.plan-revisions__state { background: var(--canvas); border-radius: 14px; padding: 16px; }
+.plan-revisions__info { font: 500 12px var(--font-sans); color: var(--text-secondary); background: var(--subtle); border-radius: 10px; padding: 10px 14px; margin: 14px 0 0; line-height: 1.45; }
+.plan-revisions .btn-outline { min-height: 44px; }
+@media (max-width: 760px) {
+  .plan-revisions { padding: 18px 16px; }
+  .plan-revisions__chips { margin-left: 0; }
+}
+
 /* ===== Stepper ===== */
 .phase { margin-bottom: 18px; }
 .phase__head { display: flex; align-items: center; gap: 9px; margin-bottom: 6px; }

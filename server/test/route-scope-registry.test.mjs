@@ -83,6 +83,7 @@ test('with test hooks on, the app boots and every route, /api/test/* and HEAD in
     '/api/items/:id/job',
     '/api/items/:id/job/log',
     '/api/items/:id/plan-draft',
+    '/api/items/:id/plan-revisions',
     '/api/items/:id/screenshots',
     '/api/items/:id/screenshots/:screen/:kind',
   ]) {

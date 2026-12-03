@@ -148,6 +148,7 @@ const PLAN_DRAFT_DOC = JSON.parse(readFileSync(join(REPO_ROOT, 'domain/fixtures/
 // answers 400 before the guard's 404.
 const MEMBER_ITEM_ROUTES = {
   'PUT /api/items/:id/plan-draft': { payload: { base_version: 1, doc: PLAN_DRAFT_DOC } },
+  'POST /api/items/:id/plan-revisions': { payload: {} },
   'POST /api/items/:id/screenshots/approve': { payload: { commit: 'abc123', all: true } },
   'POST /api/items/:id/job/stop': {},
   'POST /api/items/:id/job/resume': {},
@@ -210,7 +211,7 @@ test('metric 1: a non-member gets exactly 404 on every member:item route; nothin
     .filter((r) => r.scope === 'member:item' && r.method !== 'GET' && r.method !== 'HEAD')
     .map((r) => `${r.method} ${r.url}`)
   assert.deepEqual(routes.sort(), Object.keys(MEMBER_ITEM_ROUTES).sort())
-  assert.equal(routes.length, 27) // HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members
+  assert.equal(routes.length, 28) // HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members; HZ-988: + POST /api/items/:id/plan-revisions
 
   const overlapBefore = overlapCalls
   const before = snapshot()

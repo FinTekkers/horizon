@@ -1000,6 +1000,15 @@ export async function savePlanDraft() {
   throw new Error('Plan drafts are read-only in mock mode — run the server to edit them')
 }
 
+// HZ-988: mock mode records no Plan revisions.
+export async function getPlanRevisions() {
+  return []
+}
+
+export async function createPlanRevision() {
+  throw new Error('Plan revisions are read-only in mock mode — run the server to record one')
+}
+
 // HZ-509: mock mode has no published screenshots, so no panel shows.
 export function pinSessionLikelyVerified() {
   return true

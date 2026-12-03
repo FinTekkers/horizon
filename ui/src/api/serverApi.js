@@ -440,6 +440,30 @@ export async function savePlanDraft(id, baseVersion, doc) {
   return data
 }
 
+// HZ-988: a Plan's revisions, newest first.
+export async function getPlanRevisions(id) {
+  const res = await fetch(`${API_BASE}/items/${encodeURIComponent(id)}/plan-revisions`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+  return data.revisions
+}
+
+// HZ-988: records the Plan's next revision — `fields` overrides the Plan's
+// current values, so {} snapshots it as it stands. Resolves { created,
+// revision }; created is false when nothing changed. PIN-protected, like
+// savePlanDraft.
+export async function createPlanRevision(id, fields = {}) {
+  const res = await pinSend(`/items/${encodeURIComponent(id)}/plan-revisions`, 'POST', fields).catch(networkOrPin)
+  if (!res) throw new Error('network')
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`)
+    err.status = res.status
+    throw err
+  }
+  return data
+}
+
 // pinFetch's rejection, for a caller that reports a lost answer as
 // Error('network'): Error('pin_needed') is passed on, anything else is null.
 function networkOrPin(err) {

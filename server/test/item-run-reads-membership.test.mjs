@@ -65,6 +65,7 @@ const itemReads = (id) => [
   `/api/items/${id}/job`,
   `/api/items/${id}/job/log`,
   `/api/items/${id}/plan-draft`,
+  `/api/items/${id}/plan-revisions`,
   `/api/items/${id}/screenshots`,
   `/api/items/${id}/screenshots/home/new`,
 ]
@@ -142,6 +143,7 @@ test("the owner's responses are unchanged", async () => {
   await expectJson('/api/items/RDB-1/job', 404, { error: 'no_job' })
   await expectJson('/api/items/RDB-1/job/log', 404, { error: 'no_job' })
   await expectJson('/api/items/RDB-1/plan-draft', 404, { error: 'no_plan_draft' })
+  await expectJson('/api/items/RDB-1/plan-revisions', 422, { error: 'not_a_plan' })
   await expectJson('/api/items/RDB-1/screenshots', 200, { commit: null, shots: [] })
   await expectJson('/api/items/RDB-1/screenshots/home/new', 404, { error: 'unknown_screen' })
   await expectJson(`/api/runs/${runB}/log`, 503, { error: 'farm unavailable' })

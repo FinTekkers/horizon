@@ -348,6 +348,8 @@ test('the document is small enough that no internal surface slipped in', () => {
   // means routes or payload detail arrived that nobody decided to publish.
   // HZ-987 (3 Dec 2026): 149.9 KB on main, plus its three approved Plan
   // member routes (~4 KB), so the line moves to 160 KB.
+  // HZ-988 (3 Dec 2026): 149.9 KB on main left no room for any new route; its
+  // two approved plan-revisions routes add 2.5 KB, so the line is 160 KB.
   const bytes = Buffer.byteLength(JSON.stringify(spec))
   assert.ok(bytes > 5_000, `the document is only ${bytes} bytes — it is probably empty`)
   assert.ok(bytes < 160_000, `the document is ${bytes} bytes; check what was added`)

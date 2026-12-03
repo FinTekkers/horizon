@@ -63,6 +63,7 @@ import TaskBadge from './TaskBadge'
 import PlanItemsTable from './PlanItemsTable'
 import PlanMembers from './PlanMembers'
 import ParentCriteria from './ParentCriteria'
+import PlanRevisions from './PlanRevisions'
 import FiledAutopilotSelect from './FiledAutopilotSelect'
 import ScreenshotPanel from './ScreenshotPanel'
 import StepActionMenu from './StepActionMenu'
@@ -393,6 +394,8 @@ function ForwardToAcceptButton({ item, onForwardToAccept, disabled }) {
   )
 }
 
+const isPlanItem = (item) => itemKindOf(item) === 'plan'
+
 // HZ-546: Markdown's link context for this item at one step run's recorded
 // shas. With none (`sourceShas` null) item ids still link and code references
 // stay plain. A Plan gets no default repo unless one is named (an Inventory
@@ -403,7 +406,7 @@ function itemLinkContext(item, projects, knownItemIds, sourceShas = null, defaul
   return buildLinkContext({
     projectRepos: project?.repos ?? [],
     itemRepo: item.repo,
-    isPlan: itemKindOf(item) === 'plan',
+    isPlan: isPlanItem(item),
     defaultRepo,
     sourceShas,
     knownIds: knownItemIds,
@@ -1789,6 +1792,9 @@ export default function Tracker({ item, projects, knownItemIds = null, deployBlo
 
       {/* HZ-987: every member of the Plan, with its state, and Link item. */}
       {itemKindOf(item) === 'plan' && <PlanMembers key={`plan-members-${item.id}`} item={item} planProgress={planProgress} />}
+
+      {/* HZ-988: a Plan's revisions, at every step, so the history is always there. */}
+      {isPlanItem(item) && <PlanRevisions key={`revisions-${item.id}`} item={item} />}
 
       {/* HZ-921: what the item took — at its last step and once it is done. */}
       {statsVisible(item) && <EffortCostCard key={`effort-${item.id}`} item={item} />}
