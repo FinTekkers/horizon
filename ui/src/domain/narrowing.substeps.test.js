@@ -1,4 +1,4 @@
-// HZ-540: the board's "At a sub-step" filter. Off by default, so an item at
+// HZ-540: the board's sub-step filter (HZ-984: "Only at a sub-step"). Off by default, so an item at
 // no sub-step — and every board before sub-steps — is narrowed exactly as
 // before; on, it keeps only items at a sub-step. Its chip in the filter bar
 // shows only while it is on.
@@ -27,7 +27,7 @@ test('on, it keeps the items at a sub-step, with a removable chip', () => {
   const view = validView({ substep: true })
   expect(isNarrowing(view)).toBe(true)
   expect(narrowItems([AT, PLAIN, SNAPSHOT_ONLY], view)).toEqual([AT])
-  expect(activeChips(view, [])).toContainEqual({ key: 'substep', label: 'At a sub-step' })
+  expect(activeChips(view, [])).toContainEqual({ key: 'substep', label: 'Only at a sub-step' })
   expect(chipPatch('substep')).toEqual({ view: { substep: false } })
 })
 

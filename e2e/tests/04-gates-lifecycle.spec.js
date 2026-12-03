@@ -9,6 +9,7 @@ import { test, expect } from '../fixtures/test-base.js'
 import { openDb, insertItem } from '../fixtures/seed.js'
 // Derived, not hardcoded — see global-setup.js's E2E-4 fixture for the same pattern.
 import { endIndex } from '../../domain/js/lifecycle.js'
+import { toggleShow } from '../fixtures/board-filters.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 
@@ -104,10 +105,10 @@ test('one item travels every gate from creation to closed: approve, approve with
   // rather than stranding them on a now-closed item page.
   await expect(page).toHaveURL(/\/$/, { timeout: 10_000 })
   // Closed items are hidden by default (HZ-143), so the item just finished is
-  // not on the board until its chip is toggled off. The chip, not
-  // `.board__show-all` — the latter clears every filter and would also drag in
-  // the stale and abandoned fixtures, muddying what this assertion proves.
-  await page.locator('.board__filter-chip', { hasText: 'Closed' }).click()
+  // not on the board until the Filters popover's Closed row is ticked. Only
+  // that row — showing everything would also drag in the stale and abandoned
+  // fixtures, muddying what this assertion proves.
+  await toggleShow(page, 'Closed')
   await expect(card.locator('.status-pill')).toContainText('Closed')
 })
 
@@ -130,9 +131,9 @@ test('approving the closing gate with comments also returns to the board', async
   await page.locator('.composer__submit').click()
 
   await expect(page).toHaveURL(/\/$/, { timeout: 10_000 })
-  // Its own reveal — each test gets a fresh browser context, so the chip
-  // toggled off in the test above does not carry over (HZ-143).
-  await page.locator('.board__filter-chip', { hasText: 'Closed' }).click()
+  // Its own reveal — each test gets a fresh browser context, so the row
+  // ticked in the test above does not carry over (HZ-143).
+  await toggleShow(page, 'Closed')
   const card = page.locator('.card').filter({ has: page.locator('.card__id', { hasText: id }) })
   await expect(card.locator('.status-pill')).toContainText('Closed')
 })

@@ -6,6 +6,7 @@
 
 import { test, expect, waitForFonts } from '../fixtures/test-base.js'
 import { openDb, insertItem, insertDependency } from '../fixtures/seed.js'
+import { filtersDialog, openFilters, showRow, toggleShow } from '../fixtures/board-filters.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 
@@ -64,7 +65,6 @@ test("board: the Blocked by dependencies filter, and a planning item's open bloc
   // counts them, survives a reload, and its chip turns it back off.
   await test.step('the Blocked by dependencies filter hides blocked cards, stays on after a reload, and its chip turns it off', async () => {
     await page.goto('/')
-    const toggle = page.getByRole('button', { name: /^Blocked by dependencies \(\d+\)$/ })
     const bar = page.getByRole('group', { name: 'Active filters' })
     const hidingChip = bar.locator('.board__chip-label', { hasText: /^Hiding blocked$/ })
     await expect(card(page, 'DEP-2')).toBeVisible()
@@ -73,15 +73,17 @@ test("board: the Blocked by dependencies filter, and a planning item's open bloc
     async function expectFilterOn() {
       await expect(card(page, 'DEP-2')).toHaveCount(0)
       await expect(card(page, 'DEPPLAN-2')).toBeVisible()
-      // Other specs seed blocked items too, so the note counts what the toggle counts.
-      const held = Number((await toggle.textContent()).match(/\((\d+)\)$/)[1])
-      expect(held).toBeGreaterThanOrEqual(1)
-      await expect(page.locator('.board__hidden-note')).toContainText(new RegExp(`\\b${held} blocked`))
+      // Other specs seed blocked items too; the row counts at least DEP-2.
+      await openFilters(page)
+      await expect(showRow(page, 'Blocked by a dependency')).not.toBeChecked()
+      await expect(showRow(page, 'Blocked by a dependency')).toHaveAccessibleName(/^Blocked by a dependency [1-9]\d*$/)
+      await filtersDialog(page).getByRole('button', { name: 'Done' }).click()
       await expect(hidingChip).toHaveCount(1)
     }
 
     try {
-      await toggle.click()
+      // HZ-984: on means show, so unticking the row hides blocked cards.
+      await toggleShow(page, 'Blocked by a dependency')
       await expectFilterOn()
 
       await page.reload()

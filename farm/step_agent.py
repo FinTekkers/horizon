@@ -59,6 +59,7 @@ from . import (
     check_record,
     design_backend,
     design_canvas,
+    design_guidelines,
     design_review,
     handoff,
     login_env,
@@ -645,6 +646,9 @@ def build_prompt(task: dict) -> str:
     if rules_section:
         lines.append("")
         lines.append(rules_section)
+    guidelines = design_guidelines_section(task)
+    if guidelines:
+        lines += ["", guidelines]
     golden = golden_cases_section(task)
     if golden:
         lines += ["", golden]
@@ -733,6 +737,23 @@ def design_review_section(task: dict) -> str | None:
     if not isinstance(task.get("design_canvas"), dict) or task["step"].get("label") != REVIEW_LABEL:
         return None
     return (ROLES / DESIGN_REVIEW_ADDENDUM).read_text().rstrip("\n")
+
+
+# ---- design guidelines (HZ-980) ----
+# A project may keep its UI conventions in farm/projects/<slug>/design.md
+# (farm/design_guidelines.py). Implement gets them; both review passes get
+# them plus a line to check the change against their Principles. The design
+# sub-step gets them through _design_brief_lines. A project without the file
+# gets nothing, so every prompt is byte-identical.
+DESIGN_GUIDELINES_REVIEW = {IMPLEMENT_LABEL: False, REVIEW_LABEL: True}
+
+
+def design_guidelines_section(task: dict) -> str | None:
+    """The project's design guidelines block for Implement and Review, or None."""
+    label = task["step"].get("label")
+    if label not in DESIGN_GUIDELINES_REVIEW:
+        return None
+    return design_guidelines.section(task.get("project"), review=DESIGN_GUIDELINES_REVIEW[label]) or None
 
 
 # ---- web-page visuals (HO-862) ----
@@ -3166,6 +3187,12 @@ def design_prompt(task: dict, rules: str, material: str | None) -> str:
     feedback, Studio's build rules and, on a later round, the canvas as it is."""
     lines = _design_brief_lines(task)
     lines += ["", f"## Studio build rules ({design_canvas.DESIGN_SYSTEM})", "", rules]
+    if design_guidelines.text(task.get("project")):
+        lines += [
+            "",
+            "Where these build rules and the project's design guidelines above differ, the guidelines win on "
+            "layout, actions and menus; these rules still govern how you build the canvas.",
+        ]
     if material:
         lines += [
             "",
@@ -3197,6 +3224,9 @@ def _design_brief_lines(task: dict) -> list[str]:
     feedback = task.get("feedback") or []
     if feedback:
         lines += ["", "Human feedback to address:", *(f"- {fb.get('message', '')}" for fb in feedback)]
+    guidelines = design_guidelines.section(task.get("project"), review=False)
+    if guidelines:
+        lines += ["", guidelines]
     round_lines = design_round_lines(task)
     if round_lines:
         lines += ["", *round_lines]

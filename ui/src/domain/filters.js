@@ -74,6 +74,22 @@ export const FILTERS = [
   },
 ]
 
+// HZ-984: the Filters popover's "Show" checklist starts with Open work, so
+// unticking it hides every item that is neither closed nor abandoned. It is a
+// hide predicate like the four above, stored under the same v2 array as
+// 'open'; off by default, so an old saved array (which never holds 'open')
+// keeps open work shown with no migration. FILTERS itself stays at four.
+export const OPEN_WORK = {
+  key: 'open',
+  label: 'Open work',
+  noun: 'open work',
+  hides: (item) => !isClosed(item) && !isAbandoned(item),
+  offByDefault: true,
+}
+
+// The popover's row order: Open work, then the registry.
+export const SHOW_FILTERS = [OPEN_WORK, ...FILTERS]
+
 // Hidden-by-default: every predicate starts active unless it says
 // `offByDefault`, matching the success metric ("hides items with no progress
 // for 30+ days by default") plus the later scope additions to also hide

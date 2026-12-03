@@ -76,3 +76,62 @@ test('one browser narrowing its view has no shared/global state to leak — pers
   boardFilters._resetForTests()
   expect(boardFilters.getActiveFilters()).toEqual(DEFAULT_ACTIVE_FILTERS)
 })
+
+// ---- HZ-984: old saved choices load as the Filters popover's ticks ----
+//
+// Both stores keep their keys and shapes, so a browser's choices from the old
+// hide-chips read straight into showState — and reading never rewrites them.
+
+const DEFAULT_TICKS = { open: true, stale: false, blocked: true, closed: false, abandoned: false, substep: false }
+
+async function freshLoad(stored) {
+  for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value)
+  vi.resetModules()
+  const filters = await import('./boardFilters')
+  const narrowing = await import('./boardNarrowing')
+  const { showState } = await import('./domain/filterChips')
+  return { filters, narrowing, ticks: showState(filters.getActiveFilters(), narrowing.getBoardView()) }
+}
+
+test('saved old-chip choices load as the matching popover ticks, and the stored bytes are unchanged', async () => {
+  const stored = {
+    horizon_board_filters_v2: JSON.stringify(['stale', 'abandoned', 'blocked']),
+    'horizon.boardView': JSON.stringify({ substep: true, priorities: ['High'] }),
+  }
+  const { narrowing, ticks } = await freshLoad(stored)
+  expect(ticks).toEqual({ open: true, stale: false, blocked: false, closed: true, abandoned: false, substep: true })
+  expect(narrowing.getBoardView().priorities).toEqual(['High'])
+  for (const [key, value] of Object.entries(stored)) expect(localStorage.getItem(key)).toBe(value)
+})
+
+test('with nothing saved, the popover shows the default ticks', async () => {
+  const { ticks } = await freshLoad({})
+  expect(ticks).toEqual(DEFAULT_TICKS)
+  expect(localStorage.getItem('horizon_board_filters_v2')).toBeNull()
+})
+
+test('corrupt saved JSON reads as the default ticks and is left as it was', async () => {
+  const { ticks } = await freshLoad({ horizon_board_filters_v2: '{not json' })
+  expect(ticks).toEqual(DEFAULT_TICKS)
+  expect(localStorage.getItem('horizon_board_filters_v2')).toBe('{not json')
+})
+
+test('an empty array, saved by the old Show all, ticks every Show row', async () => {
+  const { ticks } = await freshLoad({ horizon_board_filters_v2: '[]' })
+  expect(ticks).toEqual({ open: true, stale: true, blocked: true, closed: true, abandoned: true, substep: false })
+})
+
+test('an unknown saved key is ignored by the ticks and the board, and kept in storage', async () => {
+  const saved = JSON.stringify(['stale', 'mystery'])
+  const { filters, ticks } = await freshLoad({ horizon_board_filters_v2: saved })
+  expect(ticks).toEqual({ open: true, stale: false, blocked: true, closed: true, abandoned: true, substep: false })
+  const { SHOW_FILTERS, visibleItems } = await import('./domain/filters')
+  const fresh = { id: 'A', last_activity_at: new Date().toISOString(), cursor: 0 }
+  expect(visibleItems([fresh], filters.getActiveFilters(), new Date(), SHOW_FILTERS)).toEqual([fresh])
+  expect(localStorage.getItem('horizon_board_filters_v2')).toBe(saved)
+})
+
+test("a saved 'open' key (as after a rollback and back) loads with Open work unticked", async () => {
+  const { ticks } = await freshLoad({ horizon_board_filters_v2: JSON.stringify(['stale', 'abandoned', 'closed', 'open']) })
+  expect(ticks).toEqual({ ...DEFAULT_TICKS, open: false })
+})

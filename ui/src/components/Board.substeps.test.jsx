@@ -16,6 +16,7 @@ import * as boardFilters from '../boardFilters'
 import * as boardNarrowing from '../boardNarrowing'
 import { PHASES, STEPS } from '../../../domain/js/lifecycle.js'
 import ITEM from './fixtures/substep-item.json'
+import { openFilters, toggleShow } from './boardTestUtils'
 
 // The labels the edited project file has and the snapshot does not.
 const FILE_ONLY_LABELS = ['Audit, renamed in the file', 'Only in the project file now']
@@ -56,12 +57,13 @@ test('an item at no sub-step shows no sub-step line, and the board offers no sub
   const { container, queryByText } = renderBoard([PLAIN])
   expect(container.querySelector('[data-testid="card-substep"]')).toBeNull()
   expect(queryByText('At a sub-step')).toBeNull()
+  expect(openFilters().queryByRole('checkbox', { name: /sub-step/ })).toBeNull()
   expect(container.querySelectorAll('.col')).toHaveLength(PHASES.length)
 })
 
-test('the At a sub-step filter narrows the board to items at one', () => {
-  const { container, getByRole } = renderBoard([ITEM, PLAIN])
+test('the Only at a sub-step filter narrows the board to items at one', () => {
+  const { container } = renderBoard([ITEM, PLAIN])
   expect(container.querySelectorAll('.card')).toHaveLength(2)
-  fireEvent.click(getByRole('button', { name: 'At a sub-step' }))
+  toggleShow('Only at a sub-step')
   expect([...container.querySelectorAll('.card__id')].map((n) => n.textContent)).toEqual([ITEM.id])
 })

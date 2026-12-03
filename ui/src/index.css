@@ -691,28 +691,50 @@ button { font-family: var(--font-sans); }
 .board__title { font: 700 22px var(--font-sans); letter-spacing: -0.4px; }
 .board__meta { font: 500 13px var(--font-sans); color: var(--muted); }
 .board__project { font: 700 13px var(--font-sans); color: var(--primary-ink); }
-/* HZ-80: which filters are currently narrowing the board, always visible in
-   the header — never behind a menu — so nothing looks silently lost. */
-.board__hidden-note {
-  display: flex; align-items: center; gap: 6px;
-  font: 500 13px var(--font-sans); color: var(--muted);
-}
 .board__show-all {
   border: none; background: none; cursor: pointer; padding: 0;
   font: 700 13px var(--font-sans); color: var(--primary-ink); text-decoration: underline;
 }
-.board__filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.board__filter-chip, .board__narrow-chip {
+.board__narrow-chip {
   border: 1.5px solid var(--border-strong); cursor: pointer; border-radius: 20px; padding: 6px 12px;
   font: 700 12px var(--font-sans); background: var(--surface); color: var(--muted);
 }
-.board__filter-chip--active, .board__narrow-chip--active { background: var(--primary-bg); color: var(--primary-ink); border-color: var(--primary-bg); }
-/* HZ-443: the narrowing controls, on their own row so the header never crowds;
-   every group wraps on a narrow screen. Same chip look as the hide filters. */
-.board__narrow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; margin: -6px 0 18px; }
-.board__narrow-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.board__narrow-label { font: 600 12px var(--font-sans); color: var(--muted); }
-.board__sort-toggle { border-style: dashed; }
+.board__narrow-chip--active { background: var(--primary-bg); color: var(--primary-ink); border-color: var(--primary-bg); }
+.board__narrow-chip:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* HZ-984: the header's only controls — Waiting on me, Filters, Sort and New;
+   they wrap as one group on a narrow screen. */
+.board__controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.board__sort-btn { border-style: dashed; }
+/* The Filters popover: a Show checklist beside Priority, Kind and Plan, under
+   its button; a full-width sheet on a phone. */
+.filters-pop__anchor { position: relative; }
+.filters-pop__scrim { position: fixed; inset: 0; z-index: 30; }
+.filters-pop {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 31;
+  width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 640px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 14px; padding: 16px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 18px 40px rgba(var(--shadow-rgb), 0.18);
+}
+.filters-pop__body { display: flex; flex-wrap: wrap; gap: 16px 24px; }
+.filters-pop__show { flex: 1 1 200px; min-width: 0; margin: 0; padding: 0; border: none; display: flex; flex-direction: column; gap: 2px; }
+.filters-pop__legend { padding: 0; margin-bottom: 6px; font: 600 12px var(--font-sans); color: var(--muted); }
+.filters-pop__row {
+  display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer;
+  font: 600 13px var(--font-sans); color: var(--ink);
+}
+.filters-pop__row input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+.filters-pop__row-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.filters-pop__count { flex: none; font: 700 12px var(--font-sans); color: var(--muted); }
+.filters-pop__side { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.filters-pop__group { display: flex; flex-direction: column; min-width: 0; }
+.filters-pop__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.filters-pop__foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.filters-pop__reset {
+  border: none; background: none; cursor: pointer; padding: 0;
+  font: 700 13px var(--font-sans); color: var(--primary-ink); text-decoration: underline;
+}
+.filters-pop__reset:focus-visible, .filters-pop__done:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* HZ-547: the Plan group — a picker until a Plan is chosen, then one chip with
    a clear button. A long Plan title is cut off, never widening the strip.
    HZ-934: capped by the viewport, not a percentage (ignored when the row is
@@ -735,7 +757,6 @@ button { font-family: var(--font-sans); }
   display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
   overflow-x: auto; min-width: 0; max-width: 100%; margin: -6px 0 14px; padding-bottom: 2px;
 }
-.board__filterbar-count { flex: none; font: 700 12px var(--font-sans); color: var(--muted-strong); }
 .board__chip {
   flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 280px; min-width: 0;
   border: 1.5px solid var(--primary-ink); border-radius: 20px; padding: 3px 4px 3px 12px;
@@ -2114,6 +2135,11 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   /* The elements that overflowed a 375px screen. */
   .board, .tracker { padding-left: 12px; padding-right: 12px; }
   .board__head { flex-wrap: wrap; }
+  /* HZ-984: the Filters popover becomes a full-width sheet at the bottom. */
+  .filters-pop {
+    position: fixed; left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 85vh;
+    border-radius: 14px 14px 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
   /* HZ-586: one lifecycle column at a time, full width, picked from these
      tabs; card headers wrap rather than run past the card edge, with the
      project and repo shown whole instead of cut off. */

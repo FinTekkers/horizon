@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/test-base.js'
 import { itemKindInfo, phasesFor } from '../../domain/js/lifecycle.js'
 import { openDb } from '../fixtures/seed.js'
+import { filtersDialog, openFilters, popoverChip } from '../fixtures/board-filters.js'
 
 // HZ-446 metrics 4 and 5, end to end: New item offers Plan; picking it stores
 // `kind: plan` and shows the Plan badge and a Plan phase name on the board
@@ -39,7 +40,8 @@ test.afterAll(() => {
   }
 })
 
-const kindChip = (page, name) => page.getByRole('group', { name: 'Kind' }).getByRole('button', { name, exact: true })
+// HZ-984: the Kind chips live in the Filters popover.
+const kindChip = (page, name) => popoverChip(page, 'Kind', name)
 
 async function storedItem(request, title) {
   const res = await request.get('/api/items')
@@ -74,7 +76,9 @@ test('creating a Plan shows the Plan badge and a Plan phase on its card, and the
 
   await expect.poll(async () => (await storedItem(request, title))?.kind).toBe('plan')
 
+  await openFilters(page)
   await kindChip(page, PLAN_LABEL).click()
+  await filtersDialog(page).getByRole('button', { name: 'Done' }).click()
   await expect(reloaded).toHaveCount(1)
   // Only Plans: every card left on the board carries the Plan badge.
   const cards = page.locator('.card')
