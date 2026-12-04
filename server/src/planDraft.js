@@ -15,7 +15,7 @@
 // any draft is filed the draft is never editable again.
 
 import { db } from './db.js'
-import { spawnFields } from './store.js'
+import { PLAN_FILE_KEY, spawnFields } from './store.js'
 import { validatePlanDraft } from '../../domain/js/planDraft.js'
 import { REASON } from '../../domain/js/reasons.js'
 import { APPROVE_FILE_GATE_INDEX, PLAN_DRAFT_STEP_INDEX, isAbandoned, isClosed } from '../../domain/js/lifecycle.js'
@@ -31,16 +31,16 @@ const liveMemberIds = (planId) =>
   new Set(spawnFields(planId).spawned.filter((m) => m.memberState !== 'unlinked' && !m.abandoned).map((m) => m.id))
 
 // The server's context for the real-key, repo and member rules. A Plan may
-// file in any repo its project connects, plus its own; a real key counts in
-// free text only if its prefix is a connected repo's. HZ-463's review reads
-// the same context (server/src/planReview.js).
+// name any connected repo, plus its own; a real key counts in free text only
+// if its prefix is a connected repo's. HZ-991: a draft in another project's
+// repo is kept, not refused — filing holds it for that project and never
+// files it here (planFiling.js). HZ-463's review reads the same context
+// (server/src/planReview.js).
 export function draftKeyContext(item) {
-  const projectRepos = item.project_id
-    ? db.prepare('SELECT repo FROM project_repo WHERE project_id = ?').all(item.project_id).map((r) => r.repo)
-    : []
+  const connected = db.prepare('SELECT repo FROM project_repo').all().map((r) => r.repo)
   const exists = db.prepare('SELECT 1 FROM work_item WHERE id = ?')
   return {
-    knownRepos: [...projectRepos, ...(item.repo ? [item.repo] : [])],
+    knownRepos: [...connected, ...(item.repo ? [item.repo] : [])],
     keyPrefixes: db.prepare('SELECT prefix FROM project_repo').all().map((r) => r.prefix),
     keyExists: (key) => !!exists.get(key),
     memberIds: liveMemberIds(item.id),
@@ -56,8 +56,9 @@ function insertVersion(itemId, doc, source, stepRunId, createdBy) {
 }
 
 // HZ-449: the request key a Plan's filing rows carry in item_spawn
-// (server/src/planFiling.js).
-export const PLAN_FILE_KEY = 'plan-file'
+// (server/src/planFiling.js). HZ-991: declared in store.js, whose hold reads
+// join it.
+export { PLAN_FILE_KEY }
 
 // Why an owner may not edit the item's draft now, or null. The window runs
 // from just after Draft items up to and including the Approve & file gate,
@@ -69,8 +70,13 @@ function editBlock(item) {
   if (db.prepare("SELECT 1 FROM item_spawn WHERE parent_id = ? AND request_key = ? AND status = 'filed'").get(item.id, PLAN_FILE_KEY)) {
     return 'not_editable'
   }
-  if (db.prepare("SELECT 1 FROM step_run WHERE item_id = ? AND status = 'active'").get(item.id)) return 'run_active'
+  if (isRunActive(item.id)) return 'run_active'
   return null
+}
+
+// Whether a step run is active on the item. HZ-991: File held waits for it.
+export function isRunActive(itemId) {
+  return !!db.prepare("SELECT 1 FROM step_run WHERE item_id = ? AND status = 'active'").get(itemId)
 }
 
 // The current draft: { version, source, createdBy, createdAt, doc }, or null

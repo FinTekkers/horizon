@@ -8,9 +8,15 @@
 // Link item and Unlink go through the gate PIN (linkPlanMember /
 // unlinkPlanMember). Neither changes anything here on success: the board feed
 // brings the new list and total.
+//
+// HZ-991: `item.heldDrafts` are listed after the members as `held` rows, keyed
+// `#n` with no link and never counted. Ticked in-scope rows are filed with
+// "File held" (one gate PIN, fileHeldDrafts); a row held for another project
+// can't be ticked and offers "Hand off" (handOffHeld), which lists it for that
+// project's agent and files nothing there.
 
 import { useState } from 'react'
-import { getItems, linkPlanMember, unlinkPlanMember } from '../api'
+import { fileHeldDrafts, getItems, handOffHeld, linkPlanMember, unlinkPlanMember } from '../api'
 import { itemHref } from './DependencyBadge'
 
 export const MEMBER_STATES = {
@@ -40,6 +46,115 @@ export function memberError(err, { planId, itemId }) {
     default:
       return `Couldn't change the member: ${err?.message ?? 'unknown error'}`
   }
+}
+
+// The words for a File held or Hand off refusal.
+export function heldError(err) {
+  switch (err?.message) {
+    case 'not_held':
+      return `${err.draft ?? 'That draft'} is no longer held. Reload to see the list.`
+    case 'other_project':
+      return `${err.draft ?? 'That draft'} is held for another project and is never filed here.`
+    case 'subset_needs_dependency':
+      return err.serverMessage ?? `${err.draft} needs ${(err.needs ?? []).join(', ')}, which is still held. File it too.`
+    case 'not_a_project_member':
+      return 'You are not a member of that project, so you cannot hand the draft to it.'
+    case 'run_active':
+      return 'A step is running on this Plan. Try again when it finishes.'
+    case 'pin_needed':
+    case 'human_gate_key_required':
+      return 'The gate PIN was not accepted, so nothing was filed.'
+    case 'network':
+      return 'The server did not answer.'
+    case 'filing_failed':
+      return `Filing failed: ${err.serverMessage ?? 'unknown error'}. The drafts stay held.`
+    default:
+      return `Couldn't file the held drafts: ${err?.message ?? 'unknown error'}`
+  }
+}
+
+// What a File held answer says: each draft's new key, and any filed before.
+function filedNote({ filed = [], alreadyFiled = [] }) {
+  const parts = []
+  if (filed.length) parts.push(`${filed.map((f) => `${f.draft} is ${f.key}`).join(' and ')}.`)
+  if (alreadyFiled.length) {
+    parts.push(`An earlier run had already filed ${alreadyFiled.join(' and ')}, so no new item was created for ${alreadyFiled.length === 1 ? 'it' : 'them'}.`)
+  }
+  return parts.join(' ')
+}
+
+const offeredDate = (at) => {
+  const date = at ? new Date(`${at.replace(' ', 'T')}Z`) : null
+  return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : null
+}
+
+function HeldRow({ plan, held, checked, onCheck, busy }) {
+  const [handing, setHanding] = useState(false)
+  const [error, setError] = useState(null)
+  const other = held.reason === 'other_project'
+  const away = other || held.reason === 'out_of_scope'
+  const handOff = async () => {
+    setHanding(true)
+    setError(null)
+    try {
+      await handOffHeld(plan.id, held.seq)
+    } catch (err) {
+      setError(heldError(err))
+    } finally {
+      setHanding(false)
+    }
+  }
+  const sub = other
+    ? held.state === 'handed_off'
+      ? `Offered to ${held.projectName ?? 'that project'}’s agent${offeredDate(held.handedOffAt) ? ` · ${offeredDate(held.handedOffAt)}` : ''}`
+      : `Held for ${held.projectName ?? 'another project'}`
+    : held.dependsOn.length
+      ? `Depends on ${held.dependsOn.join(', ')}`
+      : null
+  return (
+    <tr className="plan-members__row plan-members__row--held">
+      <td>
+        <label className="plan-members__held-key">
+          {!away && (
+            <input type="checkbox" aria-label={`File ${held.draft}`} checked={checked} disabled={busy} onChange={(e) => onCheck(e.target.checked)} />
+          )}
+          <code>{held.draft}</code>
+        </label>
+      </td>
+      <td className="plan-members__row-title">
+        {held.title}
+        {sub && <div className="plan-members__sub">{sub}</div>}
+        {error && (
+          <span className="dep-detail__error" role="alert">
+            {error}
+          </span>
+        )}
+      </td>
+      <td>
+        <StateChip state="held" />
+        {other && held.projectName && <span className="plan-members__muted"> · {held.projectName}</span>}
+      </td>
+      <td>Not filed</td>
+      <td className="plan-members__muted">Not counted</td>
+      <td>
+        {other &&
+          (held.state === 'handed_off' ? (
+            <span className="plan-members__muted">Handed off</span>
+          ) : (
+            <button
+              type="button"
+              className="btn-outline plan-members__action"
+              disabled={handing}
+              aria-busy={handing || undefined}
+              aria-label={`Hand off ${held.draft}`}
+              onClick={handOff}
+            >
+              Hand off
+            </button>
+          ))}
+      </td>
+    </tr>
+  )
 }
 
 function statusOf(child) {
@@ -175,6 +290,7 @@ function UnlinkDialog({ plan, child, total, onClose }) {
 
 export default function PlanMembers({ item, planProgress = [] }) {
   const members = item.spawned || []
+  const held = item.heldDrafts || []
   const progress = planProgress.find((p) => p.id === item.id)
   const total = progress?.total ?? 0
   const done = progress?.done ?? 0
@@ -182,6 +298,34 @@ export default function PlanMembers({ item, planProgress = [] }) {
   const [dialog, setDialog] = useState(null)
   const [relinkError, setRelinkError] = useState(null)
   const [relinking, setRelinking] = useState(null)
+  const [chosen, setChosen] = useState(() => new Set())
+  const [filing, setFiling] = useState(false)
+  const [heldNote, setHeldNote] = useState(null)
+  // Only rows still held count as chosen: a row filed meanwhile drops out.
+  const fileable = held.filter((h) => h.reason !== 'other_project' && h.reason !== 'out_of_scope')
+  const picked = fileable.filter((h) => chosen.has(h.seq))
+
+  const fileHeld = async () => {
+    if (filing || picked.length === 0) return
+    setFiling(true)
+    setHeldNote(null)
+    try {
+      const res = await fileHeldDrafts(item.id, picked.map((h) => h.seq))
+      setChosen(new Set())
+      setHeldNote({ kind: 'status', text: filedNote(res) })
+    } catch (err) {
+      setHeldNote({ kind: 'alert', text: heldError(err) })
+    } finally {
+      setFiling(false)
+    }
+  }
+  const check = (seq, on) =>
+    setChosen((cur) => {
+      const next = new Set(cur)
+      if (on) next.add(seq)
+      else next.delete(seq)
+      return next
+    })
 
   const relink = async (child) => {
     setRelinking(child.id)
@@ -195,7 +339,10 @@ export default function PlanMembers({ item, planProgress = [] }) {
     }
   }
 
-  const counts = members.length === 0 ? 'No members yet' : [`${members.length} listed`, `${total} counted`, unlinked > 0 && `${unlinked} unlinked`].filter(Boolean).join(' · ')
+  const counts =
+    members.length === 0 && held.length === 0
+      ? 'No members yet'
+      : [`${members.length} listed`, `${total} counted`, unlinked > 0 && `${unlinked} unlinked`, held.length > 0 && `${held.length} held`].filter(Boolean).join(' · ')
 
   return (
     <section className="panel plan-members" aria-labelledby={`plan-members-${item.id}`}>
@@ -206,13 +353,13 @@ export default function PlanMembers({ item, planProgress = [] }) {
           </h2>
           <div className="plan-members__counts">{counts}</div>
         </div>
-        {members.length > 0 && (
+        {(members.length > 0 || held.length > 0) && (
           <button type="button" className="composer__submit composer__submit--primary plan-members__link" onClick={() => setDialog({ kind: 'link' })}>
             Link item
           </button>
         )}
       </div>
-      {members.length === 0 ? (
+      {members.length === 0 && held.length === 0 ? (
         <div className="plan-members__empty">
           <div className="plan-members__empty-title">Nothing belongs to this Plan yet</div>
           <p>Link hand-filed items to {item.id} to list and count them here.</p>
@@ -293,9 +440,34 @@ export default function PlanMembers({ item, planProgress = [] }) {
                     </tr>
                   )
                 })}
+                {held.map((h) => (
+                  <HeldRow key={h.draft} plan={item} held={h} checked={chosen.has(h.seq)} onCheck={(on) => check(h.seq, on)} busy={filing} />
+                ))}
               </tbody>
             </table>
           </div>
+          {fileable.length > 0 && (
+            <div className="plan-members__file-held">
+              <span className="plan-members__muted">
+                {picked.length} held draft{picked.length === 1 ? '' : 's'} chosen
+              </span>
+              <button
+                type="button"
+                className="btn-approve plan-members__action"
+                disabled={filing || picked.length === 0}
+                aria-busy={filing || undefined}
+                onClick={fileHeld}
+              >
+                File held{picked.length ? ` (${picked.length})` : ''}
+              </button>
+              <span className="plan-members__muted">File held asks for your gate PIN once, like Approve &amp; file.</span>
+            </div>
+          )}
+          {heldNote && (
+            <span className={heldNote.kind === 'alert' ? 'dep-detail__error' : 'plan-members__note'} role={heldNote.kind}>
+              {heldNote.text}
+            </span>
+          )}
           {relinkError && (
             <span className="dep-detail__error" role="alert">
               {relinkError}

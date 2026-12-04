@@ -66,8 +66,9 @@ test.afterAll(() => {
 })
 
 const itemsTable = (page) => page.getByRole('table', { name: 'Plan items' })
-const row = (page, id) => itemsTable(page).getByRole('row', { name: new RegExp(`^${id} `) })
-const dependsOn = (page, id) => row(page, id).getByRole('cell').nth(3)
+// HZ-991: at the gate each row starts with its File box ("File #n").
+const row = (page, id) => itemsTable(page).getByRole('row', { name: new RegExp(`^(File ${id} )?${id} `) })
+const dependsOn = (page, id) => row(page, id).getByRole('cell').nth(4)
 
 async function openTable(page) {
   await page.goto(`/${ID.toLowerCase()}`)
@@ -89,7 +90,7 @@ test('edit, drop and a refused cycle survive a reload; a stale tab reloads; Appr
 }) => {
   test.setTimeout(60_000)
   await openTable(page)
-  await expect(itemsTable(page).getByRole('columnheader')).toHaveText(['#', 'Repo', 'Title', 'Depends on', 'Must also cover', 'Edit'])
+  await expect(itemsTable(page).getByRole('columnheader')).toHaveText(['File', '#', 'Repo', 'Title', 'Depends on', 'Must also cover', 'On approval', 'Edit'])
   await expect(itemsTable(page).getByRole('button', { name: /^Edit #/ })).toHaveCount(3)
 
   // A title edit is saved and survives a reload. The first save since

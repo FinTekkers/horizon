@@ -1081,6 +1081,13 @@ if (!db.prepare('PRAGMA table_info(gate_decision)').all().some((column) => colum
   db.exec('ALTER TABLE gate_decision ADD COLUMN filed_autopilot TEXT')
 }
 
+// HZ-991: the drafts an Approve & file decision chose to file now, as a JSON
+// array of seqs — an audit of the choice only: filing reads plan_hold. NULL
+// means every in-scope draft, on every row from before this column too.
+if (!db.prepare('PRAGMA table_info(gate_decision)').all().some((column) => column.name === 'filed_subset')) {
+  db.exec('ALTER TABLE gate_decision ADD COLUMN filed_subset TEXT')
+}
+
 // HZ-539: the sub-step a gate decision was made at, beside its step_index (the
 // anchor). NULL on every global decision and on every row from before this
 // column. gate_action gets none: a sub-step never gates (substeps.js), and a
@@ -2138,6 +2145,39 @@ db.exec(`
   CREATE TRIGGER IF NOT EXISTS plan_change_set_no_delete BEFORE DELETE ON plan_change_set
     WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = OLD.item_id)
     BEGIN SELECT RAISE(ABORT, 'plan_change_set is append-only'); END;
+`)
+
+// HZ-991: a Plan's held drafts (server/src/planFiling.js) — drafts the newest
+// Approve & file approval (approval_id, a gate_decision id) did not file now:
+// not chosen, in another project's repo (project_id names it), outside the
+// Plan's scope, or needing a held draft. The text is not copied: the draft is
+// frozen once filing starts, so seq at draft_version is the full text. The
+// newest row per (approval_id, seq) is the hold's state; a hand-off appends a
+// `handed_off` row. A seq with a filed item_spawn row is filed, whatever this
+// table says. project_id is soft (no FK), so purging that project never
+// reaches another project's Plan. Append-only, with the account-purge
+// exemption of plan_revision.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS plan_hold (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id       TEXT    NOT NULL REFERENCES work_item(id),
+    approval_id   INTEGER,
+    seq           INTEGER NOT NULL CHECK (seq >= 1),
+    draft_version INTEGER NOT NULL,
+    repo          TEXT    NOT NULL,
+    project_id    INTEGER,
+    reason        TEXT    NOT NULL CHECK (reason IN ('not_chosen','other_project','out_of_scope','needs_held')),
+    state         TEXT    NOT NULL CHECK (state IN ('held','handed_off')),
+    created_by    TEXT    NOT NULL,
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_plan_hold_plan ON plan_hold(plan_id, approval_id, seq, id);
+  CREATE INDEX IF NOT EXISTS idx_plan_hold_project ON plan_hold(project_id, state) WHERE project_id IS NOT NULL;
+  CREATE TRIGGER IF NOT EXISTS plan_hold_no_update BEFORE UPDATE ON plan_hold
+    BEGIN SELECT RAISE(ABORT, 'plan_hold is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS plan_hold_no_delete BEFORE DELETE ON plan_hold
+    WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = OLD.plan_id)
+    BEGIN SELECT RAISE(ABORT, 'plan_hold is append-only'); END;
 `)
 
 // HZ-990: the owner's one-PIN approval of a change set

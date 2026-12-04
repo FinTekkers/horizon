@@ -2259,19 +2259,24 @@ const selectSpawned = db.prepare(`
 // by hand stays `filed`), `linked` (added by hand) or `unlinked` (left the
 // Plan; the item itself is unchanged). `held` is the design's fourth state, a
 // draft held back at filing with no key yet; no item row carries it, so it is
-// never derived here.
+// never derived here — HZ-991 lists held drafts apart, as `heldDrafts`.
 function memberStateOf(row) {
   if (row.member_state === 'unlinked') return 'unlinked'
   return row.member_state === 'linked' && row.spawn_ord == null ? 'linked' : 'filed'
 }
 
+// HZ-991: `heldDrafts` (heldDrafts below) only on a Plan with held drafts, so
+// every other item's view is unchanged. `spawned` stays real keys only, so
+// planProgress never counts a held draft.
 export function spawnFields(id) {
   const parent = selectSpawnedBy.get(id, id)
+  const held = heldDrafts(id)
   return {
     spawnedBy: parent ? { id: parent.id, title: parent.title } : null,
     spawned: selectSpawned
       .all(id, id)
       .map((c) => ({ id: c.id, title: c.title, closed: isClosed(c), abandoned: isAbandoned(c), memberState: memberStateOf(c) })),
+    ...(held.length ? { heldDrafts: held } : {}),
   }
 }
 
@@ -2360,6 +2365,152 @@ export function unlinkPlanMember(planId, itemId, actor) {
     addEvent(planId, { who: actor, text: `unlinked ${itemId} from this Plan (the item is unchanged)`, color: '#8C8C8E', initials: 'HZ' })
     return { ok: true, member: memberView(planId, itemId, 'unlinked') }
   })()
+}
+
+// ---- HZ-991: held drafts ----
+// A Plan's drafts that its newest Approve & file approval did not file now
+// (plan_hold, db.js). planFiling.js decides which drafts are held and why;
+// this module stores and reads the rows, so the item view can list them.
+
+// The request key of a Plan's filing rows in item_spawn: one row per draft,
+// seq = n. Declared here, where the hold reads join it; planDraft.js
+// re-exports it for planFiling.js and spawn.js's caller.
+export const PLAN_FILE_KEY = 'plan-file'
+
+const selectFileApprovalId = db.prepare(
+  "SELECT id FROM gate_decision WHERE item_id = ? AND step_index = ? AND decision = 'approved' ORDER BY id DESC LIMIT 1",
+)
+// The id of the Plan's newest Approve & file approval (gate_decision), or null.
+export function fileApprovalId(planId) {
+  return selectFileApprovalId.get(planId, APPROVE_FILE_GATE_INDEX)?.id ?? null
+}
+
+const insertHoldRow = db.prepare(`
+  INSERT INTO plan_hold (plan_id, approval_id, seq, draft_version, repo, project_id, reason, state, created_by)
+  VALUES (@planId, @approvalId, @seq, @draftVersion, @repo, @projectId, @reason, @state, @actor)`)
+// Appends one `held` row per hold ({ seq, draftVersion, repo, projectId,
+// reason }) under `approvalId`.
+export function insertPlanHolds(planId, approvalId, holds, actor) {
+  for (const hold of holds) {
+    insertHoldRow.run({ planId, approvalId, actor, state: 'held', ...hold, projectId: hold.projectId ?? null })
+  }
+}
+
+const selectHasHold = db.prepare('SELECT 1 FROM plan_hold WHERE plan_id = ? LIMIT 1')
+const selectDraftHead = db.prepare('SELECT version, doc_json FROM plan_draft WHERE item_id = ? ORDER BY version DESC LIMIT 1')
+const selectHoldsAt = db.prepare(`
+  SELECT h.*, EXISTS (SELECT 1 FROM item_spawn s WHERE s.parent_id = h.plan_id AND s.request_key = @key AND s.seq = h.seq AND s.status = 'filed') AS filed
+    FROM plan_hold h
+   WHERE h.plan_id = @planId AND h.approval_id IS @approvalId AND h.draft_version = @version
+     AND h.id = (SELECT MAX(x.id) FROM plan_hold x
+                  WHERE x.plan_id = h.plan_id AND x.approval_id IS h.approval_id AND x.draft_version = h.draft_version AND x.seq = h.seq)
+   ORDER BY h.seq`)
+
+// The Plan's holds as they stand: the newest row per seq under its newest
+// Approve & file approval and its current draft version — so a re-approval,
+// or a send-back that re-versions the draft, leaves older holds behind. Each
+// row carries `filed` (1 once a filing filed that seq); without
+// `includeFiled` those are left out, as a filed draft is held no more.
+export function currentHolds(planId, { includeFiled = false } = {}) {
+  if (!selectHasHold.get(planId)) return []
+  const head = selectDraftHead.get(planId)
+  if (!head) return []
+  const rows = selectHoldsAt.all({ planId, approvalId: fileApprovalId(planId), version: head.version, key: PLAN_FILE_KEY })
+  return includeFiled ? rows : rows.filter((row) => !row.filed)
+}
+
+const selectProjectName = db.prepare('SELECT name FROM project WHERE id = ?')
+// A project's name, or null.
+export function projectNameOf(projectId) {
+  return projectId == null ? null : (selectProjectName.get(projectId)?.name ?? null)
+}
+const selectPlanFiledKeys = db.prepare(
+  "SELECT seq, child_id FROM item_spawn WHERE parent_id = ? AND request_key = ? AND status = 'filed' AND child_id IS NOT NULL",
+)
+
+// The Plan's held drafts for its item list, in draft order: { draft ('#4'),
+// seq, title, repo, dependsOn (each `#n` already filed shown as its key),
+// reason, state ('held' | 'handed_off'), handedOffAt, projectId,
+// projectName }. projectId names the other project an other-project draft is
+// held for. [] for any item without holds.
+export function heldDrafts(planId) {
+  const holds = currentHolds(planId)
+  if (holds.length === 0) return []
+  const head = selectDraftHead.get(planId)
+  const drafts = new Map(JSON.parse(head.doc_json).items.map((d) => [d.id, d]))
+  const keys = new Map(selectPlanFiledKeys.all(planId, PLAN_FILE_KEY).map((row) => [`#${row.seq}`, row.child_id]))
+  return holds.map((hold) => {
+    const draft = drafts.get(`#${hold.seq}`)
+    return {
+      draft: `#${hold.seq}`,
+      seq: hold.seq,
+      title: draft?.title ?? '',
+      repo: hold.repo,
+      dependsOn: (draft?.depends_on ?? []).map((dep) => (keys.has(dep) ? `${dep} → ${keys.get(dep)}` : dep)),
+      reason: hold.reason,
+      state: hold.state,
+      handedOffAt: hold.state === 'handed_off' ? hold.created_at : null,
+      projectId: hold.project_id ?? null,
+      projectName: projectNameOf(hold.project_id),
+    }
+  })
+}
+
+// Hands an other-project held draft on to that project: appends a
+// `handed_off` row, and its Plans' agents are offered it (handedOffTo). Never
+// files anything there. `mayReach(projectId)` says whether the actor may see
+// that project: a draft's text is never offered into a project its sender
+// can't see. { ok, draft, projectId } (alreadyHandedOff on a repeat) or
+// { error: 'not_held' | 'not_other_project' | 'not_a_project_member' }.
+export function handOffHeld(planId, seq, actor, { mayReach = () => true } = {}) {
+  return db.transaction(() => {
+    const hold = currentHolds(planId).find((row) => row.seq === seq)
+    if (!hold) return { error: 'not_held' }
+    if (hold.reason !== 'other_project' || hold.project_id == null) return { error: 'not_other_project' }
+    if (!mayReach(hold.project_id)) return { error: 'not_a_project_member' }
+    const result = { ok: true, draft: `#${seq}`, projectId: hold.project_id }
+    if (hold.state === 'handed_off') return { ...result, alreadyHandedOff: true }
+    insertHoldRow.run({
+      planId,
+      approvalId: hold.approval_id,
+      seq,
+      draftVersion: hold.draft_version,
+      repo: hold.repo,
+      projectId: hold.project_id,
+      reason: hold.reason,
+      state: 'handed_off',
+      actor,
+    })
+    const project = selectProjectName.get(hold.project_id)?.name ?? `project ${hold.project_id}`
+    addEvent(planId, { who: actor, text: `handed off held draft #${seq} to ${project} — nothing was filed there`, color: '#2E6CB2', initials: 'HZ' })
+    return result
+  })()
+}
+
+// The most drafts handed off to one project that a Plan agent is offered.
+export const HANDED_OFF_CAP = 20
+const selectHandedOff = db.prepare(
+  "SELECT DISTINCT plan_id FROM plan_hold WHERE project_id = ? AND state = 'handed_off' ORDER BY plan_id",
+)
+const selectDraftAt = db.prepare('SELECT doc_json FROM plan_draft WHERE item_id = ? AND version = ?')
+
+// Every draft other Plans hold for `projectId` and handed off, still held:
+// [{ plan, draft, title, outcome, repo }], at most HANDED_OFF_CAP — what that
+// project's Plan agents are offered (orchestrator.planScopeField). Title,
+// outcome and repo only.
+export function handedOffTo(projectId) {
+  if (projectId == null) return []
+  const out = []
+  for (const { plan_id: plan } of selectHandedOff.all(projectId)) {
+    for (const hold of currentHolds(plan)) {
+      if (hold.state !== 'handed_off' || hold.project_id !== projectId) continue
+      const row = selectDraftAt.get(plan, hold.draft_version)
+      const draft = row ? JSON.parse(row.doc_json).items.find((d) => d.id === `#${hold.seq}`) : null
+      out.push({ plan, draft: `#${hold.seq}`, title: draft?.title ?? '', outcome: draft?.outcome ?? '', repo: hold.repo })
+      if (out.length >= HANDED_OFF_CAP) return out
+    }
+  }
+  return out
 }
 
 // Wakes every item that names `id` as a blocker — called once `id` has
@@ -3423,6 +3574,10 @@ export function noteGoldenWaiver(id) {
 // HZ-446: the PIN applies to every humanOnly gate; the run plan checks only to
 // Approve the run, the one gate that approves a run plan.
 //
+// HZ-991: `filedSubset` (the seqs chosen to file now, or null for all) is
+// stored on that decision's row as an audit; `holds` (planFiling.holdPlan)
+// are written under it, in the same transaction. Both at Approve & file only.
+//
 // HZ-642: `filedAutopilot` ('default' | 'off') is the Approve & file card's
 // Autopilot choice for the items the Plan files, stored on that decision's
 // row. Off is kept only while the project's Autopilot is on — the only mode
@@ -3443,6 +3598,8 @@ export function approveGate(
     commandHash = null,
     designSkipReason = null,
     designRunId = null,
+    filedSubset = null,
+    holds = null,
   } = {},
 ) {
   const it = getItem(id)
@@ -3653,9 +3810,22 @@ export function approveGate(
     if (move.error) return move
     const decision = db
       .prepare(
-        'INSERT INTO gate_decision (item_id, step_index, decision, notes, decided_by, plan_hash, filed_autopilot, command_index, command_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO gate_decision (item_id, step_index, decision, notes, decided_by, plan_hash, filed_autopilot, filed_subset, command_index, command_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(id, stepIndex, 'approved', trimmed, actor, approvedHash, filed, approvedCommand?.index ?? null, approvedCommand?.hash ?? null)
+      .run(
+        id,
+        stepIndex,
+        'approved',
+        trimmed,
+        actor,
+        approvedHash,
+        filed,
+        filed && Array.isArray(filedSubset) ? JSON.stringify(filedSubset) : null,
+        approvedCommand?.index ?? null,
+        approvedCommand?.hash ?? null,
+      )
+    // HZ-991: the drafts this approval holds (planFiling.holdPlan), under it.
+    if (filed && holds?.length) insertPlanHolds(id, Number(decision.lastInsertRowid), holds, actor)
     if (excepted) insertExceptions(id, Number(decision.lastInsertRowid), excepted, actor)
     if (golden?.set) approveGoldenCases(id, golden.set, actor)
     if (goldenWaived) noteGoldenWaiver(id)

@@ -495,3 +495,23 @@ test('a failing user rolls back alone, is logged by id and error code, and is pu
   assert.deepEqual(retry.purged.map((p) => p.userId), [a.u.id])
   assert.equal(db.prepare('SELECT 1 FROM user WHERE id = ?').get(a.u.id), undefined)
 })
+
+// ---- HZ-991: a held draft points at another project without belonging to it ----
+
+test('purging a project keeps another project’s Plan hold that names it; purging the Plan’s own project removes the hold', () => {
+  const held = seedCustomer() // u's sole project p1 is the one a draft is held for
+  const owner = seedCustomer() // the Plan lives in this customer's sole project
+  const plan = owner.p1.item.id
+  const hold = (projectId) =>
+    db
+      .prepare(
+        "INSERT INTO plan_hold (plan_id, approval_id, seq, draft_version, repo, project_id, reason, state, created_by) VALUES (?, NULL, 9, 1, 'acme/fx', ?, 'other_project', 'held', 'test') RETURNING id",
+      )
+      .get(plan, projectId).id
+  const id = hold(held.p1.project.id)
+  assert.equal(purge.purgeUser(held.u.id).ok, true)
+  assert.equal(db.prepare('SELECT 1 FROM project WHERE id = ?').get(held.p1.project.id), undefined)
+  assert.deepEqual(db.prepare('SELECT plan_id, project_id FROM plan_hold WHERE id = ?').get(id), { plan_id: plan, project_id: held.p1.project.id })
+  assert.equal(purge.purgeUser(owner.u.id).ok, true)
+  assert.equal(db.prepare('SELECT 1 FROM plan_hold WHERE id = ?').get(id), undefined)
+})

@@ -1095,6 +1095,15 @@ export async function unlinkPlanMember(planId, itemId) {
   return { ok: true, member: { planId, itemId, state: 'unlinked' } }
 }
 
+// HZ-991: the demo holds no drafts, so there is nothing to file or hand off.
+export async function fileHeldDrafts() {
+  throw Object.assign(new Error('not_held'), { status: 400 })
+}
+
+export async function handOffHeld() {
+  throw Object.assign(new Error('not_held'), { status: 400 })
+}
+
 export async function getParentCriteria(id) {
   const parentId = items.find((x) => x.id === id)?.spawnedBy?.id
   const parent = items.find((x) => x.id === parentId)

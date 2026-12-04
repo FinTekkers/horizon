@@ -7,7 +7,8 @@
 // Four kinds of finding, each naming the offending draft's `#n`:
 // - uncovered_gap: an Inventory gap no draft covers and none marked out of
 //   scope. It has no offending draft, so its `draft` is null and it names the
-//   gap's `repo` and text instead.
+//   gap's `repo` and text instead. HZ-991: a gap in another project's repo,
+//   marked `held: true`, is covered — held for that project, never filed here.
 // - overlap: a draft that duplicates an open item in one of the Plan's repos —
 //   an agent's claim against such an item, or an exactly equal title.
 // - size: a draft outside 3–5 metric lines or 3–4 guardrails, the bounds of
@@ -31,6 +32,7 @@ const TYPE_CHECKS = {
   array: Array.isArray,
   string: (v) => typeof v === 'string',
   null: (v) => v === null,
+  boolean: (v) => typeof v === 'boolean',
 }
 
 // The first way `value` breaks `node`, as [path, detail], or null. Only the
@@ -62,6 +64,14 @@ function shape(node, value, path) {
   return null
 }
 
+// HZ-991: a coverage entry takes exactly one form: a draft; null with an
+// out_of_scope_reason; or null with `held: true` (a gap in another project's
+// repo). domain/py/plan_review.py words the rule the same.
+export const COVERAGE_RULE =
+  'must name a draft, be null with an out_of_scope_reason, or be null with held: true — exactly one: never both, never neither'
+const coverageForms = (entry) =>
+  [entry.draft !== null, Object.hasOwn(entry, 'out_of_scope_reason'), Object.hasOwn(entry, 'held')].filter(Boolean).length
+
 // Whether the coverage step's `plan_review` reply satisfies the contract:
 // { ok: true }, or { ok: false, errors: [{ path, code, message }] } naming the
 // first rule it breaks.
@@ -72,9 +82,9 @@ export function validatePlanReview(reply) {
     return { ok: false, errors: [{ path, code: 'invalid_shape', message: `invalid_shape: ${path} ${detail}` }] }
   }
   for (const [i, entry] of reply.coverage.entries()) {
-    if ((entry.draft === null) !== Object.hasOwn(entry, 'out_of_scope_reason')) {
+    if (coverageForms(entry) !== 1 || entry.held === false) {
       const path = `plan_review.coverage[${i}]`
-      const message = 'invalid_shape: a gap names a draft, or is null with an out_of_scope_reason — never both, never neither'
+      const message = `invalid_shape: a gap ${COVERAGE_RULE}`
       return { ok: false, errors: [{ path, code: 'invalid_shape', message }] }
     }
   }
@@ -100,11 +110,20 @@ const normalTitle = (title) =>
 
 const lines = (value) => (Array.isArray(value) ? value.length : 0)
 
-function uncoveredGaps(gaps, coverage, ids) {
-  const covers = (entry, { repo, gap }) =>
-    entry.repo === repo &&
-    entry.gap.trim() === gap.trim() &&
-    (entry.draft === null ? Object.hasOwn(entry, 'out_of_scope_reason') : ids.has(entry.draft))
+// HZ-991: true when `repo` belongs to a connected project other than the
+// Plan's. A repo no project owns is never another project's.
+const otherProject = (repo, projectOfRepo, planProjectId) => {
+  const owner = projectOfRepo(repo)
+  return owner != null && owner !== planProjectId
+}
+
+function uncoveredGaps(gaps, coverage, ids, projectOfRepo, planProjectId) {
+  const coveredBy = (entry, repo) => {
+    if (entry.draft !== null) return ids.has(entry.draft)
+    if (entry.held === true) return otherProject(repo, projectOfRepo, planProjectId)
+    return Object.hasOwn(entry, 'out_of_scope_reason')
+  }
+  const covers = (entry, { repo, gap }) => entry.repo === repo && entry.gap.trim() === gap.trim() && coveredBy(entry, repo)
   return gaps
     .filter((g) => !coverage.some((entry) => covers(entry, g)))
     .map(({ repo, gap }) => ({
@@ -189,16 +208,38 @@ function unknownKeys(doc, keyExists, keyPrefixes) {
 // - `coverage`, `overlaps`: the coverage step's checked `plan_review`;
 // - `openItems`: [{ key, title, repo }], every open item in the Plan's repos;
 // - `keyExists(key)`, `keyPrefixes`: the server's real-key context, as
-//   validatePlanDraft takes it.
+//   validatePlanDraft takes it;
+// - HZ-991: `projectOfRepo(repo)` (the owning project's id, or null) and
+//   `planProjectId`: a `held` gap is covered only in another project's repo.
 // A pure function: HZ-449 can call it again before filing.
-export function reviewPlanDraft({ doc, gaps = [], coverage = [], overlaps = [], openItems = [], keyExists = () => false, keyPrefixes = [] }) {
+export function reviewPlanDraft({
+  doc,
+  gaps = [],
+  coverage = [],
+  overlaps = [],
+  openItems = [],
+  keyExists = () => false,
+  keyPrefixes = [],
+  projectOfRepo = () => null,
+  planProjectId = null,
+}) {
   const items = doc.items
   return [
-    ...uncoveredGaps(gaps, coverage, new Set(items.map((item) => item.id))),
+    ...uncoveredGaps(gaps, coverage, new Set(items.map((item) => item.id)), projectOfRepo, planProjectId),
     ...overlapsWith(items, overlaps, openItems),
     ...sizes(items),
     ...unknownKeys(doc, keyExists, keyPrefixes),
   ]
+}
+
+// HZ-991: the coverage entries that hold a gap for another project, as
+// [{ repo, gap, projectId }] — what the review lists as "held for" that
+// project. A `held` entry in the Plan's own project is an uncovered gap, so
+// it is never listed here.
+export function heldGaps(coverage, projectOfRepo, planProjectId) {
+  return coverage
+    .filter((entry) => entry.draft === null && entry.held === true && otherProject(entry.repo, projectOfRepo, planProjectId))
+    .map(({ repo, gap }) => ({ repo, gap, projectId: projectOfRepo(repo) }))
 }
 
 // The `## Review findings` section a review step appends to its artifact:
