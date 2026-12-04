@@ -117,19 +117,30 @@ def run(t, state, stub, text):
 # ---- metric 1: one session, each answer from its own project ----
 
 
-def test_us_12_and_hz_12_are_each_answered_from_their_own_project_in_one_session(monkeypatch, stub, serve):
+def test_us_12_and_hz_12_are_each_answered_from_their_own_project_in_its_own_session(monkeypatch, stub, serve):
+    # HZ-992: each project has its own session again; the shared one is not
+    # resumed for a message that names a project.
     serve(FIXTURE)
     model = Model(monkeypatch)
     t = FakeTransport()
     state = ca.ConciergeState(ca.CONCIERGE_KEY, t)
-    state.save_session("sess-shared")
+    us_id, hz_id = PROJECT_IDS["FinTekkers"], PROJECT_IDS["Horizon"]
+    paths = [state.project_session_path(pid) for pid in (us_id, hz_id)]
+    try:
+        state.save_session("sess-shared")
+        state.save_session("sess-us", us_id)
+        state.save_session("sess-hz", hz_id)
 
-    run(t, state, stub, "what's the status of US-12?")
-    run(t, state, stub, "and HZ-12?")
+        run(t, state, stub, "what's the status of US-12?")
+        run(t, state, stub, "and HZ-12?")
 
-    assert len(model.calls) == 2
-    assert [c["session_id"] for c in model.calls] == ["sess-shared", "sess-shared"]
-    assert state.session_path.name == "concierge-session-_shared.txt"
+        assert len(model.calls) == 2
+        assert [c["session_id"] for c in model.calls] == ["sess-us", "sess-hz"]
+        assert [p.name for p in paths] == [f"concierge-session-_p{us_id}.txt", f"concierge-session-_p{hz_id}.txt"]
+        assert state.session_id() == "sess-shared"
+    finally:
+        for path in paths:
+            path.unlink(missing_ok=True)
     us, hz = (c["prompt"] for c in model.calls)
     assert "US-12" in us and TITLES["US-12"] in us
     assert "HZ-12" not in us and TITLES["HZ-12"] not in us

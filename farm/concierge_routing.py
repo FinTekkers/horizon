@@ -8,13 +8,18 @@ prompt. A message that names none, with two or more projects enabled, gets a
 question back; the concierge never guesses and never falls back to the active
 project. A disabled project is never read or acted on.
 
-The model shares one session across every project, so this is prompt scoping
-plus action filtering, not data isolation: earlier turns about another
-project stay in the session's history. filter_to_items is the enforcement —
-whatever the model emits, only actions on the scoped items run.
+filter_to_items is the enforcement — whatever the model emits, only actions
+on the scoped items run.
 
 With one enabled project and none disabled, plan() changes nothing: the
 prompt, the actions and the gate choices are exactly today's.
+
+HZ-992: each project has its own Claude session again — only the session.
+The one process, cursor and WhatsApp channel HZ-209 merged stay one, so
+this is not a revert of HZ-209. A message that names one project runs in
+that project's session (session_project_id); one that names two gets
+render_pick_one back, so no session holds a second project's turn. A
+message about unowned items only keeps the shared session.
 """
 
 import re
@@ -46,6 +51,9 @@ class Plan:
     snapshot: dict = field(default_factory=dict)
     item_ids: set[str] | None = None
     note: str | None = None
+    # HZ-992: the project whose session answers; None for today's path,
+    # where session_project_id decides.
+    project_id: int | None = None
 
 
 def listed_projects(snapshot: dict) -> list[dict]:
@@ -111,6 +119,37 @@ def resolve(text: str, snapshot: dict) -> Resolution:
     return res
 
 
+def owner_of(key: str, snapshot: dict) -> int | None:
+    """The project id an item key (by its repo prefix, else the item's stored
+    project) or an `owner/repo` belongs to, enabled or not; None when no
+    listed project owns it."""
+    if "/" in key:
+        wanted = key.lower()
+        for project in listed_projects(snapshot):
+            if any(str(r.get("repo") or "").lower() == wanted for r in project.get("repos") or []):
+                return project.get("id")
+        return None
+    match = KEY_RE.fullmatch(key)
+    if not match:
+        return None
+    project = prefix_map(snapshot).get(match.group(1).upper())
+    if project is not None:
+        return project.get("id")
+    for item in snapshot.get("items") or []:
+        if str(item.get("id", "")).upper() == key.upper():
+            return item.get("project_id")
+    return None
+
+
+def session_project_id(route: "Plan", snapshot: dict) -> int | None:
+    """Whose session answers a routed message: the project plan() picked,
+    else the one enabled project, else None (the shared session)."""
+    if route.project_id is not None:
+        return route.project_id
+    enabled = enabled_projects(snapshot)
+    return enabled[0]["id"] if len(enabled) == 1 else None
+
+
 def scope_snapshot(snapshot: dict, project_ids: set[int]) -> dict:
     """The snapshot with only those projects' items. Items with no project are
     kept: HZ-207 counts them as always on, in every project's view."""
@@ -147,6 +186,10 @@ def render_ask(projects: list[dict]) -> str:
     return f"Which project do you mean? Enabled: {names}. Name one, or {example}."
 
 
+def render_pick_one(names: list[str]) -> str:
+    return f"That names {' and '.join(names)}. Each project has its own agent — ask about one project at a time."
+
+
 def render_disabled(names: list[str]) -> str:
     joined = " and ".join(names)
     if len(names) == 1:
@@ -169,8 +212,12 @@ def plan(text: str, snapshot: dict) -> Plan:
             return Plan(reply=render_ask(enabled))
         return Plan(snapshot=snapshot)  # one enabled project: today's path
     if len(enabled) >= 2:
+        if len(res.targets) >= 2:
+            names = [p.get("name", "?") for p in enabled if p["id"] in res.targets]
+            return Plan(reply=render_pick_one(names))
         scoped = scope_snapshot(snapshot, res.targets)
-        return Plan(snapshot=scoped, item_ids={it["id"] for it in scoped["items"]}, note=note)
+        project_id = next(iter(res.targets), None)
+        return Plan(snapshot=scoped, item_ids={it["id"] for it in scoped["items"]}, note=note, project_id=project_id)
     # One enabled project, and the message also named a disabled one: keep
     # today's prompt, but nothing outside the snapshot may be acted on.
     item_ids = {it["id"] for it in snapshot.get("items") or []} if note else None

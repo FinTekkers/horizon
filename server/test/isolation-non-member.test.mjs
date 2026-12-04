@@ -277,6 +277,12 @@ const READ_CASES = {
   'GET /api/farm/knowledge/sources': { expect: 'exempt', url: '/api/farm/knowledge/sources', own: { headers: FARM, status: 200 } },
   'GET /api/farm/rules': { expect: 'exempt', url: `/api/farm/rules?project=ISO%20Alpha`, own: { headers: FARM, status: 200 } },
   'GET /api/farm/snapshot': { expect: 'exempt', url: '/api/farm/snapshot?scope=enabled', own: { headers: FARM, status: 200 } },
+  // HZ-992: a project agent's scoped reads. ISOA-1 is no Plan: 422 not_a_plan.
+  'GET /api/farm/projects/:id/items/:itemId/plan': { expect: 'exempt', url: `/api/farm/projects/${A}/items/ISOA-1/plan`, own: { headers: FARM, status: 422 } },
+  'GET /api/farm/projects/:id/held-pieces': { expect: 'exempt', url: `/api/farm/projects/${A}/held-pieces`, own: { headers: FARM, status: 200 } },
+  // HZ-992: owner:strict, as /api/project-imports — every non-owner gets 403.
+  // The owner's read reaches the stubbed farm, which answers 200.
+  'GET /api/project-agents/:id/messages/:turnId': { expect: 'self', url: `/api/project-agents/${A}/messages/t_iso001`, self: { session: 403, token: 403 }, owner: 200 },
 }
 
 // Writes, in the order the owner runs them: anything that ends a row's use
@@ -311,6 +317,8 @@ const WRITE_CASES = {
   // names no project, so nothing is revealed); the owner's same-project body
   // is refused 400 bad_projects, so nothing is imported.
   'POST /api/project-imports': { expect: 'self', url: '/api/project-imports', body: { sourceProjectId: A, targetProjectId: A }, self: { session: 403, token: 403 }, owner: 400 },
+  // HZ-992: owner:strict too; the owner's message is relayed to the stubbed farm.
+  'POST /api/project-agents/:id/messages': { expect: 'self', url: `/api/project-agents/${B}/messages`, body: { text: 'iso hello' }, self: { session: 403, token: 403 }, owner: 200 },
   'POST /api/sync/token': { expect: '404', url: '/api/sync/token', body: { token: 'iso-not-a-real-token' }, owner: 400 }, // GitHub is unreachable here
   // member:*
   'POST /api/items': { expect: '404', url: '/api/items', body: { title: 'Iso new item', outcome: 'An outcome', metric: 'A metric', repo: REPO_A }, owner: 502 }, // GitHub is unreachable: no issue is created
@@ -415,6 +423,8 @@ const WRITE_CASES = {
   'POST /api/farm/deploy-drain/interrupt': { expect: 'exempt', url: '/api/farm/deploy-drain/interrupt', body: { runs: [] }, own: { headers: FARM, status: 200 } },
   'DELETE /api/farm/deploy-drain': { expect: 'exempt', url: '/api/farm/deploy-drain', own: { headers: FARM, status: 200 } },
   'POST /api/farm/items/finished': { expect: 'exempt', url: '/api/farm/items/finished', body: { ids: ['ISOA-1'] }, own: { headers: FARM, status: 200 } },
+  // HZ-992: ISOA-1 is no Plan, so nothing is recorded or built: 422 not_a_plan.
+  'POST /api/farm/projects/:id/change-sets': { expect: 'exempt', url: `/api/farm/projects/${B}/change-sets`, body: { plan: 'ISOB-1', source: { kind: 'project-agent' } }, own: { headers: FARM, status: 422 } },
   'PUT /api/farm/knowledge/docs/:projectId/:slug': {
     expect: 'exempt',
     url: `/api/farm/knowledge/docs/${A}/iso-doc`,

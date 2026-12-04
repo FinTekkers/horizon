@@ -1,0 +1,148 @@
+"""HZ-992: the project agents' turn inbox — turns that do not come from WhatsApp.
+
+Two sources queue a turn for one project's agent session:
+  web      the owner's message from the Agent screen. farmd's
+           POST /agent/projects/{pid}/messages queues it; the server's
+           /api/project-agents routes read its reply back.
+  handoff  a change-set piece another project's agent proposed for this
+           project. It is stored `held` by the change-set builder; the turn
+           only tells this project's session about it, and runs no action.
+
+The concierge process drains the inbox on every poll tick
+(config.FARM_WA_POLL_S), after the WhatsApp messages. One file per turn, at
+STATE_DIR/project-agent/<pid>/<turnId>.json, so a turn is only ever found
+under its own project: status() for a turn id of another project is None.
+
+A turn is claimed before any action runs, so a crash never replays one. A
+turn with no reply PENDING_LIMIT_S after it was queued — the concierge is
+not running, or died mid-turn — reads as failed, never pending forever.
+"""
+
+import json
+import re
+import secrets
+import time
+from pathlib import Path
+
+from .config import STATE_DIR
+
+INBOX_DIR = STATE_DIR / "project-agent"
+SOURCES = ("web", "handoff")
+PENDING_LIMIT_S = 600
+KEEP_PER_PROJECT = 200
+TEXT_MAX = 2000
+TURN_ID_SHAPE = re.compile(r"^t_[a-z0-9]{6,32}$")
+NO_REPLY_ERROR = f"no reply within {PENDING_LIMIT_S}s — the project agent is not running"
+
+
+def _dir(project_id: int) -> Path:
+    return INBOX_DIR / str(int(project_id))
+
+
+def _path(project_id: int, turn_id: str) -> Path | None:
+    if not isinstance(turn_id, str) or not TURN_ID_SHAPE.fullmatch(turn_id):
+        return None
+    return _dir(project_id) / f"{turn_id}.json"
+
+
+def _read(path: Path | None) -> dict | None:
+    if path is None:
+        return None
+    try:
+        turn = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return turn if isinstance(turn, dict) else None
+
+
+def _write(path: Path, turn: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(turn))
+    tmp.replace(path)
+
+
+def _update(project_id: int, turn_id: str, **fields) -> None:
+    path = _path(project_id, turn_id)
+    turn = _read(path)
+    if turn is None:
+        return
+    turn.update(fields)
+    _write(path, turn)
+
+
+def _prune(project_id: int) -> None:
+    files = sorted(_dir(project_id).glob("t_*.json"), key=lambda p: p.stat().st_mtime)
+    for old in files[:-KEEP_PER_PROJECT]:
+        old.unlink(missing_ok=True)
+
+
+def enqueue(project_id: int, text: str, source: str) -> str:
+    """Queues one turn for the project's session; returns its turn id."""
+    if source not in SOURCES:
+        raise ValueError(f"unknown turn source {source!r}")
+    turn_id = f"t_{secrets.token_hex(6)}"
+    _dir(project_id).mkdir(parents=True, exist_ok=True)
+    turn = {
+        "turnId": turn_id,
+        "projectId": int(project_id),
+        "source": source,
+        "text": text[:TEXT_MAX] if source == "web" else text,
+        "status": "pending",
+        "queuedAt": time.time(),
+        "reply": None,
+        "notes": [],
+        "changeSetId": None,
+        "error": None,
+    }
+    _write(_dir(project_id) / f"{turn_id}.json", turn)
+    _prune(project_id)
+    return turn_id
+
+
+def _expired(turn: dict) -> bool:
+    return time.time() - float(turn.get("queuedAt") or 0) > PENDING_LIMIT_S
+
+
+def pending() -> list[dict]:
+    """Every unclaimed turn still inside its limit, oldest first."""
+    turns = []
+    for path in INBOX_DIR.glob("*/t_*.json"):
+        turn = _read(path)
+        if turn and turn.get("status") == "pending" and not _expired(turn):
+            turns.append(turn)
+    return sorted(turns, key=lambda t: float(t.get("queuedAt") or 0))
+
+
+def claim(project_id: int, turn_id: str) -> None:
+    """Persist BEFORE any action runs: a claimed turn is never run again."""
+    _update(project_id, turn_id, status="claimed", claimedAt=time.time())
+
+
+def finish(project_id: int, turn_id: str, reply: str, notes: list[str], change_set_id: int | None) -> None:
+    _update(project_id, turn_id, status="done", reply=reply, notes=list(notes), changeSetId=change_set_id)
+
+
+def fail(project_id: int, turn_id: str, error: str) -> None:
+    _update(project_id, turn_id, status="failed", error=error)
+
+
+def status(project_id: int, turn_id: str) -> dict | None:
+    """The turn as the owner sees it, or None for a turn not in this
+    project's inbox. A claimed turn reads as pending; one past its limit
+    with no reply reads as failed."""
+    turn = _read(_path(project_id, turn_id))
+    if turn is None or turn.get("projectId") != int(project_id):
+        return None
+    state = turn.get("status")
+    error = turn.get("error")
+    if state in ("pending", "claimed"):
+        state, error = ("failed", NO_REPLY_ERROR) if _expired(turn) else ("pending", None)
+    return {
+        "turnId": turn["turnId"],
+        "projectId": turn["projectId"],
+        "status": state,
+        "reply": turn.get("reply"),
+        "notes": turn.get("notes") or [],
+        "changeSetId": turn.get("changeSetId"),
+        "error": error,
+    }

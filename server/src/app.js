@@ -92,6 +92,7 @@ import * as planDraft from './planDraft.js'
 import * as planRevision from './planRevision.js'
 import * as planChangeSet from './planChangeSet.js'
 import * as changeSetApproval from './changeSetApproval.js'
+import * as projectAgent from './projectAgent.js'
 import { applyChangeSet, checkSet, previewChangeSet } from './changeSetApply.js'
 import * as screenshots from './screenshots.js'
 import { fileHeld, filedMap, holdPlan, outsideScope } from './planFiling.js'
@@ -1669,6 +1670,71 @@ export function buildApp({
       )
       if (result.error) return changeSetError(reply, result.error)
       return reply.code(result.done ? 200 : 502).send(result)
+    },
+  )
+
+  // HZ-992: the owner's conversation with one project's agent session
+  // (server/src/projectAgent.js). farmd queues the turn for the concierge
+  // process and keeps its reply; these routes pass farmd's status through.
+  // owner:strict, so any non-owner gets 403 owner_required before the body is
+  // read. Not under /api/projects/:id/, whose routes answer a non-member 404
+  // by design (as /api/project-imports). A browser session only: a token
+  // caller gets 403 session_required, and the POST must be same-origin.
+  const agentParams = { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } }
+  const AGENT_STATUS = { project_not_found: 404, project_disabled: 409 }
+  async function relayTurn(reply, call) {
+    if (!FARM_URL) return reply.code(503).send({ error: 'farm unavailable' })
+    try {
+      const { status, data } = await call()
+      return reply.code(status).send(data)
+    } catch {
+      return reply.code(503).send({ error: 'farm unavailable' })
+    }
+  }
+  fastify.post(
+    '/api/project-agents/:id/messages',
+    {
+      config: { scope: 'owner:strict' },
+      schema: {
+        params: agentParams,
+        body: {
+          type: 'object',
+          required: ['text'],
+          additionalProperties: false,
+          properties: { text: { type: 'string', minLength: 1, maxLength: 2000 } },
+        },
+        response: { 202: OK_OBJECT, 400: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 503: ERROR_OBJECT },
+        security: SESSION_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!requireSession(request, reply)) return
+      if (sameOrigin(request) !== 'ok') return reply.code(403).send({ error: 'cross_site_refused' })
+      const blocked = projectAgent.projectBlock(request.params.id)
+      if (blocked) return reply.code(AGENT_STATUS[blocked]).send({ error: blocked })
+      if (!request.body.text.trim()) return reply.code(400).send({ error: 'invalid_body' })
+      return relayTurn(reply, () => projectAgent.forwardTurn(request.params.id, request.body.text))
+    },
+  )
+  fastify.get(
+    '/api/project-agents/:id/messages/:turnId',
+    {
+      config: { scope: 'owner:strict' },
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id', 'turnId'],
+          properties: { id: { type: 'integer', minimum: 1 }, turnId: { type: 'string', pattern: '^t_[a-z0-9]{6,32}$' } },
+        },
+        response: { 200: OK_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 503: ERROR_OBJECT },
+        security: SESSION_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!requireSession(request, reply)) return
+      return relayTurn(reply, () => projectAgent.fetchTurn(request.params.id, request.params.turnId))
     },
   )
 
@@ -6338,6 +6404,80 @@ export function buildApp({
     (request, reply) => {
       if (!farmAuthorized(request, reply)) return
       return snapshot({ scope: request.query.scope, estimates: false, checks: false, plans: false })
+    },
+  )
+
+  // HZ-992: a project agent's reads and its one write (projectAgent.js),
+  // called by farmd for the concierge process. Each is scoped by the URL's
+  // project: an item of another project is the same 404 not_found as an
+  // item that does not exist. The change-set POST only proposes — it records
+  // a revision and builds its set, and never files, edits or applies.
+  const farmProjectParams = { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } }
+  const PROJECT_AGENT_STATUS = { not_found: 404, project_not_found: 404, project_disabled: 409, not_a_plan: 422, [REASON.INVALID_PLAN_DRAFT]: 422 }
+  const projectAgentError = (reply, error) => reply.code(PROJECT_AGENT_STATUS[error] ?? 500).send({ error })
+  fastify.get(
+    '/api/farm/projects/:id/items/:itemId/plan',
+    {
+      config: { scope: 'farm' },
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id', 'itemId'],
+          properties: { id: { type: 'integer', minimum: 1 }, itemId: { type: 'string', minLength: 1, maxLength: 40 } },
+        },
+      },
+    },
+    (request, reply) => {
+      if (!farmAuthorized(request, reply)) return
+      const result = projectAgent.planFor(request.params.id, request.params.itemId)
+      if (result.error) return projectAgentError(reply, result.error)
+      return result
+    },
+  )
+  fastify.post(
+    '/api/farm/projects/:id/change-sets',
+    {
+      config: { scope: 'farm' },
+      schema: {
+        params: farmProjectParams,
+        body: {
+          type: 'object',
+          required: ['plan', 'source'],
+          additionalProperties: false,
+          properties: {
+            plan: { type: 'string', minLength: 1, maxLength: 40 },
+            outcome: revisionText('outcome'),
+            metric: revisionText('metric'),
+            guardrails: revisionText('guardrails'),
+            source: {
+              type: 'object',
+              required: ['kind'],
+              additionalProperties: false,
+              properties: {
+                kind: { type: 'string', enum: [projectAgent.PROJECT_AGENT_SOURCE] },
+                turnId: { type: 'string', maxLength: 80 },
+              },
+            },
+          },
+        },
+      },
+    },
+    (request, reply) => {
+      if (!farmAuthorized(request, reply)) return
+      const { source, ...proposal } = request.body
+      const result = projectAgent.proposeChangeSet(request.params.id, proposal, { turnId: source.turnId })
+      if (result.error) return projectAgentError(reply, result.error)
+      return reply.code(result.created ? 201 : 200).send(result)
+    },
+  )
+  fastify.get(
+    '/api/farm/projects/:id/held-pieces',
+    { config: { scope: 'farm' }, schema: { params: farmProjectParams } },
+    (request, reply) => {
+      if (!farmAuthorized(request, reply)) return
+      const blocked = projectAgent.projectBlock(request.params.id)
+      if (blocked === 'project_not_found') return projectAgentError(reply, blocked)
+      return { pieces: projectAgent.heldPiecesFor(request.params.id) }
     },
   )
 

@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, Request
@@ -29,7 +30,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 # tags this daemon relays are the ones the server classifies, by construction.
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
-from . import design_backend, task_driver
+from . import design_backend, project_agent_inbox, task_driver
 from . import config as farm_config
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
 from .task_files import read_launchable_task
@@ -3321,6 +3322,79 @@ def internal_snapshot():
     except Exception as exc:
         print(f"farmd: snapshot fetch failed: {exc}", flush=True)
         return JSONResponse({"error": "could not reach horizon server"}, status_code=502)
+
+
+# ---- HZ-992: the project agents ----
+# The concierge process runs one agent session per project. Its project-
+# scoped reads and its one write go through farmd, which holds the farm
+# secret, to the server's /api/farm/projects/:id/* routes; the server refuses
+# another project's item with the same 404 as a missing one. Status and body
+# pass through.
+#
+# The read is unauthenticated on loopback, like /internal/snapshot, and
+# narrower than it. The write is not: a stored change set does nothing
+# without the owner's PIN, but no other local process may propose one, so it
+# must carry the concierge's own approval credential (WA_APPROVAL_SECRET —
+# farmd and the concierge session hold it; tmux_mgr keeps it from every
+# step agent).
+#
+# The server's /api/project-agents routes reach the owner's conversation
+# through /agent/projects/*, which need x-farm-secret, so no agent can queue
+# a turn. With WhatsApp off the concierge process does not run, so a message
+# is refused 503 agent_unavailable rather than left pending.
+
+
+def _relay_to_server(method: str, path: str, body: dict | None = None):
+    try:
+        res = httpx.request(method, f"{HORIZON_URL}{path}", json=body, headers={"x-farm-secret": SHARED_SECRET}, timeout=30)
+    except Exception as exc:
+        print(f"farmd: project agent relay {path} failed: {exc}", flush=True)
+        return JSONResponse({"error": "could not reach horizon server"}, status_code=502)
+    try:
+        data = res.json()
+    except ValueError:
+        data = {"error": f"horizon server answered {res.status_code}"}
+    return JSONResponse(data, status_code=res.status_code)
+
+
+def _secret_matches(supplied: str, expected: str) -> bool:
+    return bool(expected) and hmac.compare_digest(supplied.encode(), expected.encode())
+
+
+@app.get("/internal/projects/{project_id}/items/{item_id}/plan")
+def internal_project_plan(project_id: int, item_id: str):
+    return _relay_to_server("GET", f"/api/farm/projects/{project_id}/items/{quote(item_id, safe='')}/plan")
+
+
+@app.post("/internal/projects/{project_id}/change-sets")
+async def internal_project_change_set(project_id: int, request: Request):
+    if not _secret_matches(request.headers.get("x-wa-approval-secret", ""), farm_config.WA_APPROVAL_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    body = await _tasks_body(request)
+    return await asyncio.to_thread(_relay_to_server, "POST", f"/api/farm/projects/{project_id}/change-sets", body)
+
+
+@app.post("/agent/projects/{project_id}/messages")
+async def agent_project_message(project_id: int, request: Request):
+    if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if not farm_config.FARM_WA_ENABLED:
+        return JSONResponse({"error": "agent_unavailable"}, status_code=503)
+    text = (await _tasks_body(request)).get("text")
+    if not _non_empty_str(text) or len(text) > project_agent_inbox.TEXT_MAX:
+        return JSONResponse({"error": "invalid_body"}, status_code=400)
+    turn_id = project_agent_inbox.enqueue(project_id, text, "web")
+    return JSONResponse({"turnId": turn_id, "projectId": project_id, "status": "pending"}, status_code=202)
+
+
+@app.get("/agent/projects/{project_id}/messages/{turn_id}")
+def agent_project_turn(project_id: int, turn_id: str, request: Request):
+    if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    turn = project_agent_inbox.status(project_id, turn_id)
+    if turn is None:
+        return JSONResponse({"error": "turn_not_found"}, status_code=404)
+    return turn
 
 
 def _notify_checks(run_id, phase: str) -> None:

@@ -30,10 +30,21 @@ so equal-timestamp messages can't be skipped or double-read. wizard.py's
 state machines follow the identical claim-before-side-effect ordering so a
 crash can never create a duplicate work item or gate approval either.
 
-HZ-209: one concierge, one session, serves every enabled project.
+HZ-209: one concierge serves every enabled project.
 concierge_routing.py decides — in code, before any model call — which
 project a message is about; a message that names none, with two or more
 enabled, gets a question back instead of a guess.
+
+HZ-992: each project has its own agent session (concierge-session-_p<id>),
+in this same process. A turn sees only its project: the snapshot is scoped
+to it, a read of another project's item, Plan or repo is refused before the
+model runs (scoped_context), and the model's tools are fenced to the
+project's own repo worktrees (tool_fence). Its one write is
+propose_change_set, which only stores a change set for the owner to apply
+with a PIN (HZ-990); a piece for another project is stored held and handed
+to that project's session through project_agent_inbox. The inbox also
+carries the owner's Agent-screen messages, drained after WhatsApp on every
+poll tick.
 """
 
 import argparse
@@ -54,8 +65,10 @@ from . import autopilot_command
 from . import concierge_routing
 from . import config
 from . import credentials
+from . import project_agent_inbox
 from . import wizard
-from .agent_runner import REPAIR_NOTES, AgentError, parse_agent_reply, run_agent
+from . import workspaces
+from .agent_runner import REPAIR_NOTES, AgentError, enforces_deny_rules, parse_agent_reply, run_agent
 from .config import FARM_PORT, HORIZON_URL, STATE_DIR, ensure_dirs, slugify
 from .whatsapp.transport import Inbound, Transport, TransportError
 
@@ -68,7 +81,21 @@ ROLE_PROMPT = (Path(__file__).parent / "roles" / "concierge.md").read_text()
 # hand-typed copy that had to agree with the API enum it POSTs into — and with
 # wizard.py's, one file over.
 PRIORITIES = priorities.PRIORITIES
-ALLOWED_ACTIONS = ("set_priority", "feedback")
+# HZ-992: propose_change_set is the project agent's one write. It only
+# proposes: a stored set does nothing until the owner applies it with a PIN.
+ALLOWED_ACTIONS = ("set_priority", "feedback", "propose_change_set")
+CHANGE_SET_FIELDS = ("outcome", "metric", "guardrails")
+CHANGE_SET_FIELD_MAX = 20000
+# How much of each Plan field a project turn's prompt shows.
+PLAN_PROMPT_CHARS = 2000
+# The WhatsApp-only actions: each needs the sender's approver jid, which a
+# web or hand-off turn does not have.
+WHATSAPP_ACTIONS = ("set_priority", "feedback")
+# Tools a project turn may never use. With no Bash the model cannot reach
+# farmd's all-projects snapshot; with no write tool it cannot change a repo.
+FENCE_DENIED_TOOLS = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch")
+FENCE_READ_TOOLS = ("Read", "Grep", "Glob")
+REPO_RE = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]*/[\w.-]+)")
 PROCESSED_KEEP = 500  # msg_id dedupe window persisted across restarts
 MAX_ACTIONS = 3
 MAX_GATE_OPTIONS = 9
@@ -150,12 +177,18 @@ class ConciergeState:
         self.cursor = max(self.cursor, msg.cursor)
         self.cursor_path.write_text(str(self.cursor))
 
-    def session_id(self) -> str | None:
-        return self.session_path.read_text().strip() if self.session_path.exists() else None
+    def project_session_path(self, project_id: int | None) -> Path:
+        """HZ-992: a project's own session file; None is the shared one. A
+        leading "_" keeps `_p<id>` clear of every project slug."""
+        return self.session_path if project_id is None else STATE_DIR / f"concierge-session-_p{int(project_id)}.txt"
 
-    def save_session(self, session_id: str | None) -> None:
+    def session_id(self, project_id: int | None = None) -> str | None:
+        path = self.project_session_path(project_id)
+        return path.read_text().strip() if path.exists() else None
+
+    def save_session(self, session_id: str | None, project_id: int | None = None) -> None:
         if session_id:
-            self.session_path.write_text(session_id)
+            self.project_session_path(project_id).write_text(session_id)
 
 
 def migrate_legacy_state(legacy_slug: str | None) -> list[Path]:
@@ -222,18 +255,33 @@ def _item_line(item: dict) -> str:
     return f"- {item['id']} [{item.get('priority')}] {item.get('title')} — {status}"
 
 
-def build_prompt(msg: Inbound, snapshot: dict) -> str:
-    items = snapshot.get("items") or []
+def build_prompt(msg: Inbound, snapshot: dict, extra: list[str] | None = None) -> str:
     sender = f"{wizard.sender_label(msg.sender_jid)} ({msg.sender_jid})"
+    return _prompt(f'WhatsApp message from {sender}: "{msg.text}"', msg.text, snapshot, extra)
+
+
+def build_turn_prompt(turn: dict, project: dict, snapshot: dict, extra: list[str] | None = None) -> str:
+    """HZ-992: the prompt for an inbox turn — the owner's Agent-screen
+    message, or a hand-off from another project's agent."""
+    name = project.get("name", "?")
+    if turn["source"] == "handoff":
+        header = f"Hand-off for project {name} from another project's agent (acknowledge it; no action runs this turn): {turn['text']}"
+    else:
+        header = f'Message from the owner on the Agent screen for project {name}: "{turn["text"]}"'
+    return _prompt(header, turn["text"], snapshot, extra)
+
+
+def _prompt(header: str, text: str, snapshot: dict, extra: list[str] | None) -> str:
+    items = snapshot.get("items") or []
     lines = [
-        f'WhatsApp message from {sender}: "{msg.text}"',
+        header,
         "",
         "Current work items:",
     ]
     lines += [_item_line(it) for it in items] or ["(none)"]
     # Detail (outcome, progress, artifacts) only for items the message
     # names — the full snapshot would drown the model.
-    named = [it for it in items if it["id"].lower() in msg.text.lower()]
+    named = [it for it in items if it["id"].lower() in text.lower()]
     for it in named[:3]:
         lines += [
             "",
@@ -257,8 +305,117 @@ def build_prompt(msg: Inbound, snapshot: dict) -> str:
                 name = out.get("label") or f"step {step_index}"
                 lines.append(f'  artifact from step {step_index} "{name}":')
                 lines.append("    " + out["artifact"][:4000].replace("\n", "\n    "))
+    if extra:
+        lines += ["", *extra]
     lines += ["", "Respond with ONLY the JSON object described in your role instructions."]
     return "\n".join(lines)
+
+
+def _project_name(snapshot: dict, project_id: int | None) -> str:
+    for project in concierge_routing.listed_projects(snapshot):
+        if project.get("id") == project_id:
+            return str(project.get("name") or "?")
+    return "?"
+
+
+def tool_fence(project_id: int | None, snapshot: dict) -> dict:
+    """HZ-992: the run_agent tool kwargs for a turn. A project turn reads its
+    own project's repo worktrees only (cwd plus add_dirs, read-only tools),
+    with every other project's worktrees and the farm's state dir denied —
+    deny rules win in the provider, and run_agent refuses a provider that
+    cannot enforce them. A project with no worktree on this host gets no
+    file tool at all.
+
+    The shared session (None) answers only about unowned items from its
+    prompt: it gets no worktree and no file, shell or web tool, so it cannot
+    read any project's worktree or curl the all-projects snapshot. On a
+    provider that cannot enforce deny rules it runs as before, with no
+    worktree, rather than refusing every WhatsApp turn about those items."""
+    if project_id is None:
+        if not enforces_deny_rules(None):
+            return {}
+        return {"disallowed_tools": ",".join(FENCE_DENIED_TOOLS + FENCE_READ_TOOLS)}
+    own: list[str] = []
+    other: list[str] = []
+    for project in concierge_routing.listed_projects(snapshot):
+        hubs = [str(workspaces.hub_path(r["repo"])) for r in project.get("repos") or [] if r.get("repo")]
+        (own if project.get("id") == project_id else other).extend(hubs)
+    readable = [h for h in own if Path(h).is_dir()]
+    denied = list(FENCE_DENIED_TOOLS)
+    if not readable:
+        return {"disallowed_tools": ",".join(denied + list(FENCE_READ_TOOLS))}
+    for path in [*other, str(STATE_DIR)]:
+        denied += [f"{tool}({path}/**)" for tool in FENCE_READ_TOOLS]
+    return {
+        "cwd": readable[0],
+        "add_dirs": readable[1:],
+        "allowed_tools": ",".join(FENCE_READ_TOOLS),
+        "disallowed_tools": ",".join(denied),
+    }
+
+
+def _fetch_plan(farmd_url: str, project_id: int, item_id: str) -> dict | None:
+    """A Plan of the project through farmd; None when the server refuses it
+    (another project's item, no such item, or not a Plan) or is down."""
+    try:
+        res = httpx.get(f"{farmd_url}/internal/projects/{project_id}/items/{item_id}/plan", timeout=15)
+    except httpx.HTTPError as exc:
+        log(f"plan read for {item_id} errored: {exc}")
+        return None
+    return res.json() if res.status_code == 200 else None
+
+
+def _plan_lines(found: dict) -> list[str]:
+    plan = found.get("plan") or {}
+    draft = (found.get("draft") or {}).get("doc") or {}
+    lines = [
+        f"Plan {found['itemId']} as it stands:",
+        f"  outcome: {(plan.get('outcome') or '(empty)')[:PLAN_PROMPT_CHARS]}",
+        f"  success metric: {(plan.get('metric') or '(empty)')[:PLAN_PROMPT_CHARS]}",
+        f"  guardrails: {(plan.get('guardrails') or '(empty)')[:PLAN_PROMPT_CHARS]}",
+    ]
+    for d in (draft.get("items") or [])[:20]:
+        revises = f" (revises {d['revises']})" if d.get("revises") else ""
+        lines.append(f"  draft {d.get('id')}: {d.get('title')} — repo {d.get('repo')}{revises}")
+    return lines
+
+
+def scoped_context(project_id: int | None, text: str, snapshot: dict, farmd_url: str = FARMD) -> tuple[list[str], list[str]]:
+    """HZ-992: (extra prompt lines, refusal notes) for a turn in a project's
+    session. An item key or `owner/repo` the text names that belongs to
+    another project is refused by name — no title, Plan or path of it is
+    read. A named item of this project gets its Plan, read through farmd's
+    project-scoped route, when it is one."""
+    if project_id is None:
+        return [], []
+    own_name = _project_name(snapshot, project_id)
+    lines: list[str] = []
+    refusals: list[str] = []
+    seen: set[str] = set()
+    plans = 0
+    for match in concierge_routing.KEY_RE.finditer(text):
+        key = f"{match.group(1).upper()}-{match.group(2)}"
+        if key in seen:
+            continue
+        seen.add(key)
+        owner = concierge_routing.owner_of(key, snapshot)
+        if owner is not None and owner != project_id:
+            refusals.append(f"{key} belongs to another project; I can only read {own_name}.")
+            continue
+        if owner == project_id and plans < 2:
+            found = _fetch_plan(farmd_url, project_id, key)
+            if found:
+                plans += 1
+                lines += _plan_lines(found)
+    for match in REPO_RE.finditer(text):
+        repo = match.group(1).rstrip(".")
+        owner = concierge_routing.owner_of(repo, snapshot)
+        if owner is not None and owner != project_id and repo.lower() not in seen:
+            seen.add(repo.lower())
+            refusals.append(f"{repo} belongs to another project; I can only read {own_name}.")
+    if refusals:
+        lines += ["Refused before your turn (another project's — do not answer about them):", *(f"  {r}" for r in refusals)]
+    return lines, refusals
 
 
 # ---- reply validation & action execution ----
@@ -277,6 +434,7 @@ def validate_reply(parsed: dict) -> tuple[str, list[dict], list[str], list[dict]
         raise AgentError("concierge reply missing 'reply'")
     actions: list[dict] = []
     notes: list[str] = []
+    proposed = False
     raw = parsed.get("actions")
     for action in (raw if isinstance(raw, list) else [])[:MAX_ACTIONS]:
         if not isinstance(action, dict):
@@ -297,6 +455,17 @@ def validate_reply(parsed: dict) -> tuple[str, list[dict], list[str], list[dict]
                 notes.append(f"(dropped set_priority for {item_id}: '{priority}' is not one of {'/'.join(PRIORITIES)})")
                 continue
             actions.append({"type": a_type, "item_id": item_id, "priority": priority})
+        elif a_type == "propose_change_set":
+            # HZ-992: at most one set per turn, so a turn stores one row.
+            if proposed:
+                notes.append(f"(dropped a second propose_change_set for {item_id} — one change set per turn)")
+                continue
+            fields = {name: action[name] for name in CHANGE_SET_FIELDS if name in action}
+            if any(not isinstance(v, str) or not v.strip() or len(v) > CHANGE_SET_FIELD_MAX for v in fields.values()):
+                notes.append(f"(dropped propose_change_set for {item_id}: outcome, metric and guardrails must be non-empty text)")
+                continue
+            proposed = True
+            actions.append({"type": a_type, "item_id": item_id, **fields})
         else:
             message = str(action.get("message", "")).strip()[:2000]
             if not message:
@@ -436,6 +605,84 @@ def _priority_via_whatsapp(base_url: str, item_id: str, priority: str, sender: s
     return f"✗ priority change for {item_id} failed ({_error_of(res)})"
 
 
+def _propose_change_set(
+    farmd_url: str, project_id: int, action: dict, turn_id: str, snapshot: dict
+) -> tuple[list[str], int | None]:
+    """HZ-992: stores one change set for a Plan of the project, through
+    farmd, and hands each held piece to its project's session. Returns the
+    reply lines and the set's id. It never applies the set: the owner does,
+    with a PIN. The write proves itself with the concierge's approval
+    credential, which farmd checks, so no other local process can propose."""
+    plan = action["item_id"]
+    if not config.WA_APPROVAL_SECRET:
+        return [f"✗ change set for {plan} not proposed (the agent credential isn't configured on this host)"], None
+    body = {name: action[name] for name in CHANGE_SET_FIELDS if name in action}
+    body.update(plan=plan, source={"kind": "project-agent", "turnId": turn_id[:80]})
+    try:
+        res = httpx.post(
+            f"{farmd_url}/internal/projects/{project_id}/change-sets",
+            json=body,
+            headers={"x-wa-approval-secret": config.WA_APPROVAL_SECRET},
+            timeout=30,
+        )
+    except httpx.HTTPError as exc:
+        log(f"propose_change_set for {plan} errored: {exc}")
+        return [f"✗ change set for {plan} failed (Horizon unreachable)"], None
+    if res.status_code == 404:
+        return [f"✗ couldn't find {plan} in {_project_name(snapshot, project_id)}"], None
+    if res.status_code not in (200, 201):
+        return [f"✗ change set for {plan} failed ({_error_of(res)})"], None
+    result = res.json()
+    set_id = result.get("changeSetId")
+    verb = "proposed" if result.get("created") else "already proposed (nothing changed since)"
+    lines = [f"✓ change set #{set_id} for {plan} {verb} — waiting for your PIN"]
+    by_project: dict[int, list[dict]] = {}
+    for piece in result.get("held") or []:
+        if isinstance(piece, dict) and isinstance(piece.get("project"), int) and piece["project"] != project_id:
+            by_project.setdefault(piece["project"], []).append(piece)
+    for other, pieces in by_project.items():
+        drafts = ", ".join(f"draft {p.get('draft')} (repo {p.get('repo')})" for p in pieces)
+        project_agent_inbox.enqueue(
+            other,
+            f"Project {_project_name(snapshot, project_id)}'s change set #{set_id} for Plan {plan} holds {drafts} "
+            "for your project. It is held: nothing in your project was filed or changed.",
+            "handoff",
+        )
+        lines.append(f"↪ {len(pieces)} piece(s) held for {_project_name(snapshot, other)} and handed to its agent")
+    return lines, set_id
+
+
+def _run_actions(
+    actions: list[dict],
+    base_url: str,
+    farmd_url: str,
+    *,
+    snapshot: dict,
+    project_id: int | None,
+    turn_id: str,
+    sender: str = "",
+    sender_jid: str = "",
+) -> tuple[list[str], int | None]:
+    """execute_actions for the WhatsApp actions, then the turn's one
+    propose_change_set. Returns the reply lines and the stored set's id."""
+    proposals = [a for a in actions if a["type"] == "propose_change_set"]
+    notes = execute_actions(
+        [a for a in actions if a["type"] != "propose_change_set"],
+        base_url,
+        items=snapshot.get("items"),
+        sender=sender,
+        sender_jid=sender_jid,
+    )
+    set_id = None
+    for action in proposals:
+        if project_id is None:
+            notes.append(f"✗ change set for {action['item_id']} not proposed — name the project it belongs to")
+            continue
+        lines, set_id = _propose_change_set(farmd_url, project_id, action, turn_id, snapshot)
+        notes += lines
+    return notes, set_id
+
+
 def execute_actions(
     actions: list[dict],
     base_url: str = HORIZON_URL,
@@ -507,6 +754,48 @@ def _fail(msg: Inbound, transport: Transport, state: ConciergeState, exc: Except
     _send_safely(transport, msg.chat_jid, "Sorry — I hit an error handling that message. Nothing was changed; please try again.")
 
 
+def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict):
+    """One resumed model call in the project's session (the shared one for
+    None), with one lossless retry. Returns ((reply, actions, notes,
+    gate_options), parse_notes); raises when no valid reply came back."""
+    reply_raw = run_agent(
+        prompt,
+        agent=CONCIERGE_MODEL_AGENT,
+        session_id=state.session_id(project_id),
+        append_system=ROLE_PROMPT,
+        cwd=fence.get("cwd"),
+        add_dirs=fence.get("add_dirs"),
+        allowed_tools=fence.get("allowed_tools"),
+        disallowed_tools=fence.get("disallowed_tools"),
+    )
+    state.save_session(reply_raw.get("session_id"), project_id)
+
+    # The session save stays inside the closure, where it was before the
+    # parse path moved into agent_runner — session continuity across the
+    # retry is unchanged. validate_reply is handed to the helper rather
+    # than called after it so a reply that parses but is missing 'reply'
+    # still takes the lossless retry, as it always has.
+    def retry_once(prompt: str) -> str:
+        log("invalid concierge reply; retrying once")
+        retry = run_agent(
+            prompt,
+            agent=CONCIERGE_MODEL_AGENT,
+            session_id=state.session_id(project_id),
+            append_system=ROLE_PROMPT,
+            cwd=fence.get("cwd"),
+            add_dirs=fence.get("add_dirs"),
+            allowed_tools=fence.get("allowed_tools"),
+            disallowed_tools=fence.get("disallowed_tools"),
+        )
+        state.save_session(retry.get("session_id"), project_id)
+        return retry["result"]
+
+    (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
+        reply_raw["result"], retry_once, validate=validate_reply
+    )
+    return (reply, actions, notes, gate_options), parse_notes
+
+
 def process_message(
     msg: Inbound,
     transport: Transport,
@@ -515,7 +804,8 @@ def process_message(
     farmd_url: str = FARMD,
 ) -> None:
     try:
-        route = concierge_routing.plan(msg.text, fetch_snapshot(farmd_url))
+        fetched = fetch_snapshot(farmd_url)
+        route = concierge_routing.plan(msg.text, fetched)
     except Exception as exc:
         _fail(msg, transport, state, exc)
         return
@@ -529,34 +819,14 @@ def process_message(
         return
 
     try:
-        prompt = build_prompt(msg, route.snapshot)
-        reply_raw = run_agent(
-            prompt, agent=CONCIERGE_MODEL_AGENT, session_id=state.session_id(), append_system=ROLE_PROMPT
-        )
-        state.save_session(reply_raw.get("session_id"))
-
-        # The session save stays inside the closure, where it was before the
-        # parse path moved into agent_runner — session continuity across the
-        # retry is unchanged. validate_reply is handed to the helper rather
-        # than called after it so a reply that parses but is missing 'reply'
-        # still takes the lossless retry, as it always has.
-        def retry_once(prompt: str) -> str:
-            log("invalid concierge reply; retrying once")
-            retry = run_agent(
-                prompt,
-                agent=CONCIERGE_MODEL_AGENT,
-                session_id=state.session_id(),
-                append_system=ROLE_PROMPT,
-            )
-            state.save_session(retry.get("session_id"))
-            return retry["result"]
-
-        (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
-            reply_raw["result"], retry_once, validate=validate_reply
-        )
+        project_id = concierge_routing.session_project_id(route, fetched)
+        extra, refusals = scoped_context(project_id, msg.text, fetched, farmd_url)
+        prompt = build_prompt(msg, route.snapshot, extra)
+        (reply, actions, notes, gate_options), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, fetched))
     except Exception as exc:
         _fail(msg, transport, state, exc)
         return
+    notes = refusals + notes
     if route.item_ids is not None:
         # The script picked the project; anything the model emits for an item
         # outside it is dropped, whatever the model inferred.
@@ -582,10 +852,13 @@ def process_message(
         what = "reply was repaired to parse" if note in REPAIR_NOTES else "parser note"
         log(f"message {msg.msg_id}: {what} — {note}")
     # Appended last, after the action results, and a no-op when empty.
-    results = execute_actions(
+    results, _set_id = _run_actions(
         actions,
         base_url,
-        items=route.snapshot.get("items"),
+        farmd_url,
+        snapshot=route.snapshot,
+        project_id=project_id,
+        turn_id=f"wa {msg.msg_id}",
         sender=wizard.sender_label(msg.sender_jid),
         sender_jid=msg.sender_jid,
     )
@@ -595,6 +868,53 @@ def process_message(
     wizard.offer_gate_choices(msg.chat_jid, msg.sender_jid, gate_options, state.choice_store)
     text = reply if not notes else reply + "\n" + "\n".join(notes)
     _send_safely(transport, msg.chat_jid, text)
+
+
+def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> None:
+    """HZ-992: one inbox turn in its project's session. A web turn may only
+    propose a change set — set_priority and feedback need a WhatsApp
+    approver. A hand-off turn runs no action at all: it only puts the held
+    piece in the receiving session's history."""
+    project_id, turn_id = turn["projectId"], turn["turnId"]
+    try:
+        snapshot = fetch_snapshot(farmd_url)
+        project = next((p for p in concierge_routing.enabled_projects(snapshot) if p.get("id") == project_id), None)
+        if project is None:
+            project_agent_inbox.fail(project_id, turn_id, "the project is not enabled, so its agent does not run")
+            return
+        scoped = concierge_routing.scope_snapshot(snapshot, {project_id})
+        # A hand-off's text is the script's own, naming the sending Plan; only
+        # the owner's text is checked for another project's item or repo.
+        extra, refusals = ([], []) if turn["source"] == "handoff" else scoped_context(project_id, turn["text"], snapshot, farmd_url)
+        prompt = build_turn_prompt(turn, project, scoped, extra)
+        (reply, actions, notes, _gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot))
+    except Exception as exc:
+        log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
+        project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
+        return
+    # Claim before executing: a crash from here on can not replay actions.
+    project_agent_inbox.claim(project_id, turn_id)
+    dropped: list[str] = []
+    if turn["source"] == "handoff":
+        dropped += [f"(dropped {a['type']} — a hand-off turn runs no action)" for a in actions]
+        actions = []
+    else:
+        dropped += [f"(dropped {a['type']} for {a['item_id']} — it needs WhatsApp)" for a in actions if a["type"] in WHATSAPP_ACTIONS]
+        actions = [a for a in actions if a["type"] not in WHATSAPP_ACTIONS]
+    actions, _, outside = concierge_routing.filter_to_items(actions, [], {it["id"] for it in scoped["items"]})
+    for note in parse_notes:
+        log(f"turn {turn_id}: parser note — {note}")
+    results, set_id = _run_actions(actions, base_url, farmd_url, snapshot=snapshot, project_id=project_id, turn_id=turn_id)
+    project_agent_inbox.finish(project_id, turn_id, reply, results + refusals + notes + dropped + outside + parse_notes, set_id)
+
+
+def poll_inbox_once(state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> int:
+    """Runs every pending inbox turn; returns how many."""
+    turns = project_agent_inbox.pending()
+    for turn in turns:
+        log(f"processing {turn['source']} turn {turn['turnId']} for project {turn['projectId']}")
+        process_turn(turn, state, base_url, farmd_url)
+    return len(turns)
 
 
 def _send_safely(transport: Transport, chat_jid: str, text: str) -> None:
@@ -639,7 +959,7 @@ def poll_messages_once(
         log(f"processing {msg.msg_id} from {normalize_jid(msg.sender_jid)}: {msg.text[:80]!r}")
         process_message(msg, transport, state, base_url, farmd_url)
         handled += 1
-    return handled
+    return handled + poll_inbox_once(state, base_url, farmd_url)
 
 
 def make_transport() -> Transport:
@@ -695,6 +1015,11 @@ def main() -> None:
             poll_messages_once(transport, state)
         except TransportError as exc:
             log(f"transport error (bridge down or re-pair needed?): {exc}")
+            # HZ-992: the Agent screen's turns do not wait on the bridge.
+            try:
+                poll_inbox_once(state)
+            except Exception as inbox_exc:
+                log(f"project agent inbox error: {inbox_exc}")
         except Exception as exc:
             log(f"poll error: {exc}")
         if args.once:
