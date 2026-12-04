@@ -139,6 +139,7 @@ import {
   GUARDED_STEP_INDEXES,
   NOT_APPROVED_TEXT,
   approvedGoldenCases,
+  citableDocsField,
   goldenCasesInput,
   goldenCasesRequired,
   goldenCasesStranded,
@@ -2906,6 +2907,9 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
     // HO-850: a sub-step run names its sub-step (id, label, output). Absent on
     // every global run, so their bodies are unchanged.
     ...(substep ? { substep } : {}),
+    // HZ-1002: a golden_cases sub-step run in a registry project lists the
+    // documents its cases may cite. Absent on every other run.
+    ...citableDocsField(item, substep),
     // HO-851: only for an item with a design sub-step (designTaskFields).
     ...designTaskFields(item, stepIndex, runSubstepId),
     // HZ-801: where this step's own artifact will be served.

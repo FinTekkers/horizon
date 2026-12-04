@@ -1,0 +1,184 @@
+{
+  "citable_docs": [
+    {
+      "id": "fk-bond-maths",
+      "short_name": "bond-maths",
+      "sections": [
+        {
+          "id": "scope",
+          "title": "1 Scope"
+        },
+        {
+          "id": "coupon-schedule",
+          "title": "2 Coupon schedule and the period fraction"
+        },
+        {
+          "id": "accrued",
+          "title": "3 Accrued interest"
+        },
+        {
+          "id": "first-period-stub",
+          "title": "4 The fractional first period"
+        },
+        {
+          "id": "price",
+          "title": "5 Dirty and clean price"
+        },
+        {
+          "id": "yield",
+          "title": "6 Yield to maturity"
+        },
+        {
+          "id": "macaulay-duration",
+          "title": "7 Macaulay duration"
+        },
+        {
+          "id": "modified-duration",
+          "title": "8 Modified duration"
+        },
+        {
+          "id": "convexity",
+          "title": "9 Convexity and DV01"
+        },
+        {
+          "id": "worked-example",
+          "title": "10 Worked example"
+        }
+      ]
+    },
+    {
+      "id": "fk-day-counts",
+      "short_name": "day-counts",
+      "sections": [
+        {
+          "id": "terms",
+          "title": "1 Terms"
+        },
+        {
+          "id": "act-act-icma",
+          "title": "2 ACT/ACT ICMA"
+        },
+        {
+          "id": "thirty-360-us",
+          "title": "3 Thirty/360 US (30/360, bond basis)"
+        },
+        {
+          "id": "act-360",
+          "title": "4 ACT/360"
+        },
+        {
+          "id": "act-365f",
+          "title": "5 ACT/365 Fixed"
+        },
+        {
+          "id": "month-end",
+          "title": "6 Month ends"
+        },
+        {
+          "id": "edge-cases",
+          "title": "7 Leap years and negative rates"
+        },
+        {
+          "id": "product-defaults",
+          "title": "8 Product defaults"
+        }
+      ]
+    },
+    {
+      "id": "fk-settlement",
+      "short_name": "settlement",
+      "sections": [
+        {
+          "id": "scope",
+          "title": "1 Scope"
+        },
+        {
+          "id": "t-plus-1",
+          "title": "2 T+1"
+        },
+        {
+          "id": "sifma-calendar",
+          "title": "3 The SIFMA calendar"
+        },
+        {
+          "id": "holidays",
+          "title": "4 Holidays"
+        },
+        {
+          "id": "business-day-adjustment",
+          "title": "5 Business-day adjustment"
+        },
+        {
+          "id": "settlement-examples",
+          "title": "6 Worked examples"
+        }
+      ]
+    },
+    {
+      "id": "fk-tips",
+      "short_name": "tips",
+      "sections": [
+        {
+          "id": "scope",
+          "title": "1 Scope"
+        },
+        {
+          "id": "reference-cpi",
+          "title": "2 Reference CPI"
+        },
+        {
+          "id": "index-ratio",
+          "title": "3 Index ratio"
+        },
+        {
+          "id": "adjusted-principal",
+          "title": "4 Adjusted principal, coupon, price and accrued"
+        },
+        {
+          "id": "deflation-floor",
+          "title": "5 Deflation floor"
+        },
+        {
+          "id": "fallback-index",
+          "title": "6 Fallback index"
+        },
+        {
+          "id": "real-yield",
+          "title": "7 Real yield"
+        },
+        {
+          "id": "tips-example",
+          "title": "8 Worked example"
+        }
+      ]
+    },
+    {
+      "id": "paper-nelson-1987-parsimonious-yield-curves",
+      "short_name": "nelson-1987-parsimonious-yield-curves",
+      "sections": [
+        {
+          "id": "introduction",
+          "title": "1 Introduction"
+        },
+        {
+          "id": "the-model",
+          "title": "2 The model"
+        }
+      ]
+    },
+    {
+      "id": "paper-isda-2026-simm-v2-9-methodology",
+      "short_name": "isda-2026-simm-v2-9-methodology",
+      "sections": [
+        {
+          "id": "general-provisions",
+          "title": "A General provisions"
+        },
+        {
+          "id": "delta-margin",
+          "title": "B Delta margin"
+        }
+      ]
+    }
+  ]
+}

@@ -64,3 +64,25 @@ ids as an artifact, and the three cases' inputs (instrument, settlement,
 price) with no expected values. `golden-cases-vs164.test.mjs` checks the block
 against the schema, the indexed sections and the hand-computed reference
 values.
+
+## hz-1002-vs186.md
+
+HZ-1002: the artifact of VS-186's "Quant golden cases" sub-step run that was
+refused at its first gate on 4 Dec 2026 (`case "tbill-ratable-26wk-day91":
+source day-counts#terms is not in quant_resources.json`), kept verbatim. It
+is the `artifact` of that done step_run (attempt 2 of the sub-step), copied
+from the live Horizon database. Its eleven cases cite FinTekkers documents by
+short name (`day-counts#terms`, `day-counts#edge-cases`,
+`settlement#settlement-examples`). `golden-cases-citations.test.mjs` replays
+it at the gate and checks it now passes and is stored as full slugs.
+
+## hz-1002-citable-docs.json
+
+HZ-1002: the `citable_docs` field of a FinTekkers golden_cases sub-step's
+`/steps/run` body. The four FinTekkers documents carry the section ids and
+titles the real extract job indexes from their committed PDFs; the two papers
+carry made-up sections, since their PDFs live outside this repo.
+`golden-cases-citable-docs-farm.test.mjs` indexes exactly these documents and
+checks the server sends this body byte-for-byte;
+`farm/tests/test_golden_cases_prompt.py` renders it into the prompt. One file,
+so a key mismatch between the two sides fails a test.
