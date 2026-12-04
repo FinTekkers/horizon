@@ -119,10 +119,12 @@ const APP_SOURCE = readFileSync(join(REPO_ROOT, 'server/src/app.js'), 'utf8')
 // Anchored on the CALL form. A bare count of "humanAuthorized(request, reply)"
 // returns one more than the number of gates, because the function's own
 // declaration matches the same text. HZ-384: the approve route keeps the
-// proof it returns, then makes the same check on it.
+// proof it returns, then makes the same check on it. HZ-990: setPinAuthorized
+// (a change set's approve) is a gate on the same core that refuses a verified
+// session without the PIN, so its call sites count as gates too.
 const HUMAN_GATE_CALL_SITES =
   APP_SOURCE.match(
-    /if \(!humanAuthorized\(request, reply\)\) return|const proof = humanAuthorized\(request, reply\)\n\s*if \(!proof\) return/g,
+    /if \(!(?:humanAuthorized|setPinAuthorized)\(request, reply\)\) return|const proof = humanAuthorized\(request, reply\)\n\s*if \(!proof\) return/g,
   ) || []
 
 // HZ-713: the one conditional gate. /pause asks for the PIN only on a resume
@@ -137,10 +139,11 @@ test('the call-site count is a real count, and excludes the declaration', () => 
   assert.ok(HUMAN_GATE_CALL_SITES.length >= 3, `found ${HUMAN_GATE_CALL_SITES.length} humanAuthorized call sites`)
   assert.equal(CONDITIONAL_GATE_CALL_SITES.length, 1, 'the /pause rule-block check moved — re-anchor this scan')
   assert.match(APP_SOURCE, /function humanAuthorized\(request, reply\) \{/, 'the declaration moved — re-anchor this scan')
+  assert.match(APP_SOURCE, /function setPinAuthorized\(request, reply\) \{/, 'the declaration moved — re-anchor this scan')
   assert.equal(
-    (APP_SOURCE.match(/humanAuthorized\(request, reply\)/g) || []).length,
-    HUMAN_GATE_CALL_SITES.length + CONDITIONAL_GATE_CALL_SITES.length + 1,
-    'the call form and the bare form should differ by exactly the one declaration',
+    (APP_SOURCE.match(/\b(?:humanAuthorized|setPinAuthorized)\(request, reply\)/g) || []).length,
+    HUMAN_GATE_CALL_SITES.length + CONDITIONAL_GATE_CALL_SITES.length + 2,
+    'the call form and the bare form should differ by exactly the two declarations',
   )
 })
 
