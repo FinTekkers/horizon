@@ -39,7 +39,7 @@ print(json.dumps({"workflow_runs": runs}))
 EOF
 }
 
-REQUIRED="cargo-publish.yml pypi-publish.yml npm-publish.yml npmjs-publish.yml maven-publish.yml"
+REQUIRED="cargo-publish.yml pypi-publish.yml npmjs-publish.yml maven-publish.yml"
 all_required() { for w in $REQUIRED; do printf '%s:completed:success ' "$w"; done; }
 
 setup_repo() {
@@ -147,6 +147,17 @@ upstream_tag() { git -C "$1/upstream.git" rev-parse -q --verify "refs/tags/$2^{c
   code=$?
   expect "started-workflow failure: exits non-zero" test "$code" -ne 0
   expect "started-workflow failure: names maven-central.yml" grep -q "maven-central.yml concluded failure" "$base/state/self-deploy.log"
+}
+
+# ---- 4a. ledger-models: the GitHub Packages JS copy no longer gates (LM-540) ----
+{
+  base="$(new_base)"
+  # shellcheck disable=SC2046
+  runs_json $(all_required) npm-publish.yml:in_progress: maven-central.yml:in_progress: >"$base/runs.json"
+  run_deploy "$base" deploy-lm-1
+  code=$?
+  expect "npm-publish.yml still running: ledger-models exits 0" test "$code" -eq 0
+  expect "npm-publish.yml still running: logs DEPLOY OK" grep -q "DEPLOY OK tag=refs/tags/deploy-lm-1" "$base/state/self-deploy.log"
 }
 
 # ---- 4b. ledger-models: a failed Maven Central no longer fails the deploy ----
