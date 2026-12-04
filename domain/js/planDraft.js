@@ -301,6 +301,21 @@ export function filingOrder(doc) {
   return order
 }
 
+// HZ-991: the chosen drafts that name a draft neither chosen nor already
+// filed, as [{ id, needs: ['#n', …] }] in document order. It reads
+// filingEdges, so a `#n` in a draft's text counts as a depends_on does: a
+// draft filed now could not have that `#n` rewritten to a real key.
+export function unmetRefs(doc, chosenIds, filedIds = new Set()) {
+  const edges = filingEdges(doc.items)
+  const out = []
+  for (const [i, item] of doc.items.entries()) {
+    if (!chosenIds.has(item.id)) continue
+    const needs = edges[i].map(({ to }) => to).filter((to) => !chosenIds.has(to) && !filedIds.has(to))
+    if (needs.length) out.push({ id: item.id, needs })
+  }
+  return out
+}
+
 // HZ-989: every `revises` and `unlink` key with its path, in document order.
 function targetsOf(doc) {
   const targets = []

@@ -75,6 +75,7 @@ import {
   getRepoTestEnvFile,
   getRepoConfig,
   getPlanScope,
+  handedOffTo,
   listRepos,
   implementStartedBefore,
   CHECKS_WAIVER,
@@ -2995,10 +2996,14 @@ export function webGuidanceField(item, stepIndex, projectName) {
 // HZ-447: a Plan's farm steps carry its repo scope — the repos Inventory and
 // Design may read, each with its latest check, and every other connected
 // repo, which the farm only masks. Absent for every other kind.
+// HZ-991: plus `handed_off`, the drafts other Plans held for this Plan's
+// project and handed off (title, outcome and repo, capped) — offered to its
+// agent, never filed. Absent when there are none, so the body is unchanged.
 export function planScopeField(item) {
   if (itemKindOf(item) !== 'plan') return {}
   const { repos, outOfScope } = getPlanScope(item.id)
-  return { plan_scope: { repos, out_of_scope: outOfScope } }
+  const handedOff = handedOffTo(item.project_id ?? null).filter((d) => d.plan !== item.id)
+  return { plan_scope: { repos, out_of_scope: outOfScope, ...(handedOff.length ? { handed_off: handedOff } : {}) } }
 }
 
 // ---- repo readiness (HZ-304) ----

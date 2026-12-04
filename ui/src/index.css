@@ -1311,9 +1311,20 @@ button { font-family: var(--font-sans); }
 }
 .plan-members__preview { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface-alt); font: 600 13px var(--font-sans); color: var(--deep); }
 .plan-members__note { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--subtle); font: 500 13px var(--font-sans); color: var(--deep); }
+/* HZ-991: held drafts on the Plan's list, and File now / Hold at the gate. */
+.plan-members__sub, .plan-items__sub { font: 500 12px var(--font-sans); color: var(--muted); margin-top: 2px; }
+.plan-members__held-key { display: inline-flex; align-items: center; gap: 8px; font: 600 12px var(--font-mono); color: var(--deep); }
+.plan-members__file-held { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.plan-items__row--held td { color: var(--text-secondary); }
+.plan-items__choice { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; font: 500 13px var(--font-sans); color: var(--deep); }
+.plan-items__choice-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.confirm-gate__choice { display: flex; flex-direction: column; gap: 6px; font: 500 13px var(--font-sans); color: var(--deep); }
+.confirm-gate__drafts { margin: 0; padding-left: 18px; }
 @media (max-width: 760px) {
   .plan-members { padding: 18px 16px; }
   .plan-members__action { min-height: 44px; }
+  .plan-members__held-key, .plan-items__choice-actions .btn-outline { min-height: 44px; }
+  .plan-items__file { width: 22px; height: 22px; }
 }
 
 /* ===== Markdown (HZ-153) ===== */

@@ -176,6 +176,9 @@ const MEMBER_ITEM_ROUTES = {
   // HZ-987: link and unlink a Plan member.
   'POST /api/items/:id/members': { payload: { itemId: 'HZ-1' } },
   'DELETE /api/items/:id/members/:itemId': {},
+  // HZ-991: file held drafts, and hand one off.
+  'POST /api/items/:id/held/file': { payload: { seqs: [1] } },
+  'POST /api/items/:id/held/:seq/hand-off': { payload: {} },
   // HZ-712: the retired move routes are 410 stubs, still member:item, so a
   // non-member gets the guard's 404 before the stub answers.
   ...Object.fromEntries(RETIRED_MOVE_ROUTES.map(({ method, url }) => [`${method} ${url}`, { payload: {} }])),
@@ -189,6 +192,7 @@ const fillUrl = (url, id) =>
     .replace(':askId', '1')
     .replace(':substepId', 'design-screens')
     .replace(':itemId', 'HZ-1')
+    .replace(':seq', '1')
     .replace(':hash', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
 
 // An approve at the gate the item is at, through POST /move (HZ-712).
@@ -215,7 +219,7 @@ test('metric 1: a non-member gets exactly 404 on every member:item route; nothin
     .filter((r) => r.scope === 'member:item' && r.method !== 'GET' && r.method !== 'HEAD')
     .map((r) => `${r.method} ${r.url}`)
   assert.deepEqual(routes.sort(), Object.keys(MEMBER_ITEM_ROUTES).sort())
-  assert.equal(routes.length, 30) // HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members; HZ-988: + POST /api/items/:id/plan-revisions; HZ-990: + POST /api/items/:id/plan-change-sets/:hash/approve and /apply
+  assert.equal(routes.length, 32) // HZ-991: + POST /api/items/:id/held/file and /held/:seq/hand-off; HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members; HZ-988: + POST /api/items/:id/plan-revisions; HZ-990: + POST /api/items/:id/plan-change-sets/:hash/approve and /apply
 
   const overlapBefore = overlapCalls
   const before = snapshot()

@@ -325,6 +325,9 @@ const WRITE_CASES = {
   // HZ-987: 422 not_a_plan — ISOA-1 is a Change, so it has no members to link or unlink.
   'POST /api/items/:id/members': { expect: '404', url: `${ITEM}/members`, body: { itemId: 'ISOA-2' }, owner: 422 },
   'DELETE /api/items/:id/members/:itemId': { expect: '404', url: `${ITEM}/members/ISOA-2`, owner: 422 },
+  // HZ-991: 422 not_a_plan — ISOA-1 is a Change, so it holds no drafts.
+  'POST /api/items/:id/held/file': { expect: '404', url: `${ITEM}/held/file`, body: { seqs: [1] }, owner: 422 },
+  'POST /api/items/:id/held/:seq/hand-off': { expect: '404', url: `${ITEM}/held/1/hand-off`, body: {}, owner: 422 },
   'POST /api/items/:id/pause': { expect: '404', url: `${ITEM}/pause`, body: { paused: false }, owner: 200 },
   // HZ-713: 409 not_waiting — the seeded item has no usage wait to release.
   'POST /api/items/:id/usage-wait/release': { expect: '404', url: `${ITEM}/usage-wait/release`, body: {}, owner: 409 },

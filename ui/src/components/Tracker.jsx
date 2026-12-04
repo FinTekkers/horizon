@@ -61,6 +61,7 @@ import GoldenCasesTable from './GoldenCasesTable'
 import ProjectBadge from './ProjectBadge'
 import TaskBadge from './TaskBadge'
 import PlanItemsTable from './PlanItemsTable'
+import { filedChoiceLabel } from './ConfirmGateDialog'
 import PlanMembers from './PlanMembers'
 import ParentCriteria from './ParentCriteria'
 import PlanRevisions from './PlanRevisions'
@@ -567,7 +568,7 @@ function VisualPageLink({ itemId, visualPage }) {
   )
 }
 
-function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerName, restartSent, linkContextFor, selected, onStepClick, onApprove, onApproveWithComments, onMove, onResolveConflicts, resolving, gateBusy, onForwardToAccept, onAcceptWithExceptions, onRequestDesignChanges, onApproveWithoutDesign, onSetPersona, onSetStepProvider, filedAutopilot, onSetFiledAutopilot, runTimeZone }) {
+function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerName, restartSent, linkContextFor, selected, onStepClick, onApprove, onApproveWithComments, onMove, onResolveConflicts, resolving, gateBusy, onForwardToAccept, onAcceptWithExceptions, onRequestDesignChanges, onApproveWithoutDesign, onSetPersona, onSetStepProvider, filedAutopilot, onSetFiledAutopilot, filedChoice = null, onSetFiledChoice = null, runTimeZone }) {
   const st = STEPS[index]
   const status = stepStatus(item, index)
   const isGate = st.kind === 'gate'
@@ -623,6 +624,10 @@ function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerNam
   const media = status !== 'pending' && TASK_MEDIA_STEP_INDEXES.has(index) ? stepOutputs?.[EXECUTE_STEP_INDEX]?.job?.media : null
   // HO-837: Approve the run waits for a passing Preflight for this plan.
   const preflightBlocks = index === APPROVE_RUN_GATE_INDEX && !!item.runPlan && !preflightPassed(item)
+  // HZ-991: Approve & file with drafts held — the button names the count,
+  // and a chosen draft that needs a held one keeps it disabled.
+  const fileChoice = index === APPROVE_FILE_GATE_INDEX && filedChoice ? filedChoice : null
+  const choiceBlocks = !!fileChoice?.blocked
   // HO-839: once it passed, Approve is hidden — not just disabled — until the
   // plan rehearsed clean. Send back and Abandon stay.
   const rehearsalBlocks = index === APPROVE_RUN_GATE_INDEX && !!item.runPlan && preflightPassed(item) && !rehearsalClean(item)
@@ -891,8 +896,16 @@ function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerNam
               </div>
             ))}
           {/* HZ-449: the Plan's one items table — editable at the gate, then
-              read-only with what each draft was filed as. */}
-          {index === APPROVE_FILE_GATE_INDEX && item.cursor > PLAN_DRAFT_STEP_INDEX && <PlanItemsTable item={item} />}
+              read-only with what each draft was filed as. HZ-991: at the gate
+              each row is ticked to file now or unticked to hold. */}
+          {index === APPROVE_FILE_GATE_INDEX && item.cursor > PLAN_DRAFT_STEP_INDEX && (
+            <PlanItemsTable
+              item={item}
+              choosing={status === 'awaiting'}
+              choice={filedChoice}
+              onChoice={onSetFiledChoice ? (choice) => onSetFiledChoice(item.id, choice) : undefined}
+            />
+          )}
           {/* HZ-642: one Autopilot choice for every item the Plan files. */}
           {index === APPROVE_FILE_GATE_INDEX && status === 'awaiting' && (
             <FiledAutopilotSelect item={item} value={filedAutopilot} onChange={onSetFiledAutopilot} />
@@ -970,17 +983,17 @@ function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerNam
                   {!goldenPending && !designMissing && !rehearsalBlocks && !commandChecksBlock && (
                     <button
                       className="btn-gate-approve"
-                      disabled={gateBusy || preflightBlocks}
+                      disabled={gateBusy || preflightBlocks || choiceBlocks}
                       aria-busy={gateBusy || undefined}
                       onClick={() => onApprove(item.id, st.label)}
                     >
-                      {humanOnly ? st.label : 'Approve'}
+                      {(fileChoice && filedChoiceLabel(filedChoice)) || (humanOnly ? st.label : 'Approve')}
                     </button>
                   )}
                   {!designMissing && !rehearsalBlocks && !commandChecksBlock && (
                     <button
                       className="btn-gate-feedback"
-                      disabled={gateBusy || preflightBlocks}
+                      disabled={gateBusy || preflightBlocks || choiceBlocks}
                       aria-busy={gateBusy || undefined}
                       onClick={() => onApproveWithComments(item.id, st.label)}
                     >
@@ -1553,7 +1566,7 @@ function FarmUnreachableBanner({ onOpenFarmHealth }) {
   )
 }
 
-export default function Tracker({ item, projects, knownItemIds = null, deployBlock = null, viewerName = null, restartSent = null, planProgress = [], onOpenPlan, onBack, onApprove, onApproveWithComments, onMove, onResolveConflicts, resolving, gateBusy, onForwardToAccept, onAcceptWithExceptions = null, onForceSubstep = null, onRequestDesignChanges = null, onApproveWithoutDesign = null, onTogglePause, onSetPersona, onSetStepProvider, filedAutopilot = 'default', onSetFiledAutopilot, onAbandon, onRemoveDependency, onAddDependency, onAmendRule, onReleaseRuleBlock, onReleaseUsageWait, onRecheckRun = null, onOpenProjectSettings, onOpenItem, farmUnreachable = false, onOpenFarmHealth = null, runTimeZone }) {
+export default function Tracker({ item, projects, knownItemIds = null, deployBlock = null, viewerName = null, restartSent = null, planProgress = [], onOpenPlan, onBack, onApprove, onApproveWithComments, onMove, onResolveConflicts, resolving, gateBusy, onForwardToAccept, onAcceptWithExceptions = null, onForceSubstep = null, onRequestDesignChanges = null, onApproveWithoutDesign = null, onTogglePause, onSetPersona, onSetStepProvider, filedAutopilot = 'default', onSetFiledAutopilot, filedChoice = null, onSetFiledChoice = null, onAbandon, onRemoveDependency, onAddDependency, onAmendRule, onReleaseRuleBlock, onReleaseUsageWait, onRecheckRun = null, onOpenProjectSettings, onOpenItem, farmUnreachable = false, onOpenFarmHealth = null, runTimeZone }) {
   const status = itemStatus(item, true, { deployBlock })
   const activity = buildActivity(item)
   const [activityMin, setActivityMin] = useState(readActivityMin)
@@ -1856,6 +1869,8 @@ export default function Tracker({ item, projects, knownItemIds = null, deployBlo
                       onSetStepProvider={onSetStepProvider}
                       filedAutopilot={filedAutopilot}
                       onSetFiledAutopilot={onSetFiledAutopilot}
+                      filedChoice={filedChoice}
+                      onSetFiledChoice={onSetFiledChoice}
                       runTimeZone={runTimeZone}
                     />
                     {substepsAt(item, i).map((sub) => (

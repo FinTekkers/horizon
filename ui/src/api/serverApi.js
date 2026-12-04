@@ -1145,8 +1145,10 @@ function designApproval(item, designSkipReason) {
 
 // HZ-642: `filedAutopilot` ('default' | 'off') is Approve & file's Autopilot
 // choice for the items the Plan files; it is sent at that gate only.
+// HZ-991: so is `filedSubset`, the drafts (seqs) to file now — the rest are
+// held; null (the default) files every in-scope draft.
 // HO-853: `designSkipReason` is "Approve without design"'s reason (HO-852).
-export async function approveGate(id, notes, { filedAutopilot = 'default', designSkipReason = null } = {}) {
+export async function approveGate(id, notes, { filedAutopilot = 'default', filedSubset = null, designSkipReason = null } = {}) {
   const item = items.find((it) => it.id === id)
   if (!item) return { ok: false }
   // Approving "Accept the code" merges the PR server-side. If GitHub refuses
@@ -1165,6 +1167,7 @@ export async function approveGate(id, notes, { filedAutopilot = 'default', desig
     // HZ-541: the golden-cases set this tab showed at the first gate.
     ...(item.goldenCases?.hash && !item.goldenCases.approved && item.cursor === item.goldenCases.gateIndex ? { goldenHash: item.goldenCases.hash } : {}),
     ...(item.cursor === APPROVE_FILE_GATE_INDEX ? { filedAutopilot } : {}),
+    ...(item.cursor === APPROVE_FILE_GATE_INDEX && Array.isArray(filedSubset) ? { filedSubset } : {}),
     // HO-852/HO-853: at the first gate of an item with a design, the canvas
     // run this tab showed, or why it approves without design.
     ...designApproval(item, designSkipReason),
@@ -1425,6 +1428,30 @@ export async function linkPlanMember(planId, itemId) {
 
 export function unlinkPlanMember(planId, itemId) {
   return gateAction(`/items/${encodeURIComponent(planId)}/members/${encodeURIComponent(itemId)}`, undefined, 'DELETE')
+}
+
+// HZ-991: file chosen held drafts (seqs) — { ok, filed: [{ draft, key }],
+// alreadyFiled: ['#n'] } — and hand an other-project held draft on to its
+// project. Both need the gate PIN and reject like gateAction; a refusal
+// also carries the `draft` (and `needs`) it names. The Plan's list comes back
+// on the board feed.
+export async function fileHeldDrafts(planId, seqs) {
+  const res = await pinSend(`/items/${encodeURIComponent(planId)}/held/file`, 'POST', { seqs }).catch(networkOrPin)
+  if (!res) throw new Error('network')
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw Object.assign(new Error(data.error || `HTTP ${res.status}`), {
+      status: res.status,
+      draft: data.draft ?? null,
+      needs: data.needs ?? null,
+      serverMessage: data.message ?? null,
+    })
+  }
+  return data
+}
+
+export function handOffHeld(planId, seq) {
+  return gateAction(`/items/${encodeURIComponent(planId)}/held/${seq}/hand-off`, {})
 }
 
 // HZ-987: { parentCriteria } — the item's live parent Plan's current metric

@@ -276,6 +276,18 @@ function AuthenticatedApp({ user, onLogout }) {
       return rest
     })
   const filedAutopilotOf = (itemId) => (Object.hasOwn(filedAutopilot, itemId) ? filedAutopilot[itemId] : 'default')
+  // HZ-991: Approve & file's chosen drafts per Plan (PlanItemsTable's
+  // `choice`), absent — every in-scope draft — until the owner unticks one;
+  // cleared with the Autopilot choice.
+  const [filedChoice, setFiledChoice] = useState({})
+  const filedChoiceOf = (itemId) => (Object.hasOwn(filedChoice, itemId) ? filedChoice[itemId] : null)
+  const setFiledChoiceOf = (itemId, choice) =>
+    setFiledChoice((m) => {
+      if (choice) return { ...m, [itemId]: choice }
+      if (!Object.hasOwn(m, itemId)) return m
+      const { [itemId]: _cleared, ...rest } = m
+      return rest
+    })
   // HZ-563: admins only. Polled every 10 s wherever the user is, so the
   // account menu's dot is always the page's state; Refresh reads it now.
   // The ref keeps a click and a poll tick from sending two requests at once.
@@ -426,8 +438,10 @@ function AuthenticatedApp({ user, onLogout }) {
       // HZ-642: only Approve & file takes the Autopilot choice; every other
       // gate is approved exactly as before.
       const atFileGate = items.find((it) => it.id === itemId)?.cursor === APPROVE_FILE_GATE_INDEX
+      // HZ-991: and the drafts chosen to file now, once the owner held one.
+      const choice = filedChoiceOf(itemId)
       result = atFileGate
-        ? await api.approveGate(itemId, notes, { filedAutopilot: filedAutopilotOf(itemId) })
+        ? await api.approveGate(itemId, notes, { filedAutopilot: filedAutopilotOf(itemId), ...(choice ? { filedSubset: choice.subset } : {}) })
         : designSkipReason != null
           ? await api.approveGate(itemId, notes, { designSkipReason })
           : await api.approveGate(itemId, notes)
@@ -435,7 +449,10 @@ function AuthenticatedApp({ user, onLogout }) {
       approveInFlight.current.delete(itemId)
       setApprovePending(new Set(approveInFlight.current))
     }
-    if (result?.ok) clearFiledAutopilot(itemId)
+    if (result?.ok) {
+      clearFiledAutopilot(itemId)
+      setFiledChoiceOf(itemId, null)
+    }
     // HZ-805: a refusal says why and leaves the item as the stream shows it.
     // A cancelled PIN dialog stays silent, as it always has.
     if (!result?.ok && typeof result?.error === 'string' && result.error !== 'human_gate_key_required') {
@@ -559,6 +576,7 @@ function AuthenticatedApp({ user, onLogout }) {
     api.moveItem(d.itemId, { stepKey: key, note }).then(
       () => {
         clearFiledAutopilot(d.itemId)
+        setFiledChoiceOf(d.itemId, null)
         setMoveDialog((cur) => (same(cur) ? null : cur))
       },
       (err) => setMoveDialog((cur) => (same(cur) ? { ...cur, busy: false, error: sendBackError(err) } : cur)),
@@ -746,6 +764,8 @@ function AuthenticatedApp({ user, onLogout }) {
           onSetStepProvider={api.setStepProvider}
           filedAutopilot={filedAutopilotOf(selected.id)}
           onSetFiledAutopilot={(id, value) => setFiledAutopilot((m) => ({ ...m, [id]: value }))}
+          filedChoice={filedChoiceOf(selected.id)}
+          onSetFiledChoice={setFiledChoiceOf}
           onRemoveDependency={(id, dependsOnId) => api.removeDependency(id, dependsOnId)}
           onAbandon={(id) => openComposer('abandon', id)}
           onAddDependency={(id) => setAddDependency({ itemId: id, fileNew: false })}
@@ -802,6 +822,7 @@ function AuthenticatedApp({ user, onLogout }) {
         <ConfirmGateDialog
           itemId={confirmApprove.itemId}
           gateLabel={confirmApprove.gateLabel}
+          filedChoice={filedChoiceOf(confirmApprove.itemId)}
           onConfirm={() => {
             approveAndMaybeClose(confirmApprove.itemId)
             setConfirmApprove(null)

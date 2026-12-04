@@ -57,6 +57,7 @@ import { googleAuth } from './googleAuth.js'
 import { approvalSecretConfigured, approvalSecretOk, isAllowedApprover, isOwner, normalizeJid } from './waApprovers.js'
 import * as waPollVotes from './waPollVotes.js'
 import {
+  APPROVE_FILE_GATE_INDEX,
   STEPS,
   endIndex,
   isAbandoned,
@@ -93,7 +94,7 @@ import * as planChangeSet from './planChangeSet.js'
 import * as changeSetApproval from './changeSetApproval.js'
 import { applyChangeSet, checkSet, previewChangeSet } from './changeSetApply.js'
 import * as screenshots from './screenshots.js'
-import { filedMap } from './planFiling.js'
+import { fileHeld, filedMap, holdPlan, outsideScope } from './planFiling.js'
 import { planProgress } from './planProgress.js'
 import { PLAN_DRAFT_SCHEMA } from '../../domain/js/planDraft.js'
 import { buildLinkContext, codeRefUrl, parseCodeRef, splitItemIds } from '../../domain/js/codeRefs.js'
@@ -1471,7 +1472,19 @@ export function buildApp({
       const current = planDraft.currentDraft(item.id)
       if (!current) return reply.code(404).send({ error: 'no_plan_draft' })
       // HZ-449: `filed` maps each draft a filing reached to its real key.
-      return { ...current, editable: planDraft.isEditable(item), filed: filedMap(item.id) }
+      // HZ-991: `outside` maps each draft outside the Plan's scope to
+      // { reason, projectId, projectName } — it is held, never filed here —
+      // and `held` each held draft to { reason, state, projectId,
+      // projectName }.
+      const outside = {}
+      for (const [draftId, entry] of outsideScope(item, current.doc)) {
+        outside[draftId] = { ...entry, projectName: store.projectNameOf(entry.projectId) }
+      }
+      const held = {}
+      for (const h of store.heldDrafts(item.id)) {
+        held[h.draft] = { reason: h.reason, state: h.state, projectId: h.projectId, projectName: h.projectName }
+      }
+      return { ...current, editable: planDraft.isEditable(item), filed: filedMap(item.id), outside, held }
     },
   )
 
@@ -2296,12 +2309,15 @@ export function buildApp({
   // tells the UI the failure is the pre-merge check's — the reason is in the
   // activity log, so it must not open the PR on GitHub as if GitHub refused.
   // HZ-685: `narrowing` marks a refusal for an unfiled follow-up.
+  // HZ-991: a refused Approve & file subset names its draft and what it needs.
   const gateFailureBody = (result) =>
     result.premerge
       ? { error: result.error, premerge: true }
       : result.narrowing
         ? { error: result.error, narrowing: true }
-        : { error: result.error }
+        : result.subset
+          ? { error: result.error, draft: result.draft, ...(result.needs ? { needs: result.needs } : {}), message: result.message }
+          : { error: result.error }
 
   // HZ-822: a PR merged on GitHub ends its item's pre-merge check. The row is
   // marked superseded first (its token rotated, so the run's late writes match
@@ -2588,6 +2604,7 @@ export function buildApp({
   // other approver (store.approveGate). HZ-642: and filedAutopilot, Approve &
   // file's Autopilot choice for the items it files. HO-852: and designRunId or
   // designSkipReason, the first gate's design canvas or why there is none.
+  // HZ-991: and filedSubset, the drafts Approve & file files now.
   //
   // HZ-822: { ok: true, superseded: true } when the PR was merged on GitHub
   // while its pre-merge check was queued or running: the code was accepted
@@ -2616,6 +2633,16 @@ export function buildApp({
         store.notifyChange()
         return { error: narrowing.reason, status: 409, narrowing: true }
       }
+    }
+    // HZ-991: Approve & file's chosen subset. The drafts it holds are worked
+    // out now, so a refused subset writes nothing, and stored with the
+    // approval. `filedSubset` comes from the browser route only; without it
+    // every in-scope draft files.
+    if (item && item.cursor === stepIndex && stepIndex === APPROVE_FILE_GATE_INDEX) {
+      const filedSubset = Array.isArray(human.filedSubset) ? human.filedSubset : null
+      const planned = holdPlan(item, filedSubset)
+      if (planned.error) return { ...planned, status: 400, subset: true }
+      human = { ...human, filedSubset, holds: planned.holds }
     }
     // HO-877: an sl item's Accept lands its pinned diff (work_item.diff_id)
     // through farmd — forRepo(item.repo).vcs.land, backends/sl/vcs.js — inside
@@ -3409,6 +3436,84 @@ export function buildApp({
     },
   )
 
+  // HZ-991: file chosen held drafts, and hand an other-project held draft on
+  // to that project. Both need a browser session and the gate PIN, like
+  // Approve & file: no agent or automation files a draft. File held goes
+  // through planFiling.fileHeld -> fileDrafts -> spawnItems, so item_spawn
+  // keeps a repeat from filing twice. Hand off only appends a plan_hold row:
+  // nothing is ever filed in the other project.
+  // Only the statuses a caller acts on are documented, as HZ-990's routes.
+  const HELD_RESPONSES = { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 409: ERROR_OBJECT }
+  // The Plan, or null with 404 not_found / 422 not_a_plan sent, as the
+  // members routes answer.
+  const planOf = (reply, id) => {
+    const item = store.getItem(id)
+    if (!item) reply.code(404).send({ error: 'not_found' })
+    else if (itemKindOf(item) !== 'plan') reply.code(422).send({ error: 'not_a_plan' })
+    else return item
+    return null
+  }
+  fastify.post(
+    '/api/items/:id/held/file',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: idParam,
+        body: {
+          type: 'object',
+          required: ['seqs'],
+          properties: { seqs: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 1, uniqueItems: true, maxItems: 100 } },
+        },
+        response: { ...HELD_RESPONSES, 502: ERROR_OBJECT },
+        security: HUMAN_GATE_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!humanAuthorized(request, reply)) return
+      const item = planOf(reply, request.params.id)
+      if (!item) return
+      if (isAbandoned(item)) return reply.code(409).send({ error: 'plan_abandoned' })
+      if (planDraft.isRunActive(item.id)) return reply.code(409).send({ error: 'run_active' })
+      const { status, ...result } = await fileHeld(item, request.body.seqs)
+      if (result.error) return reply.code(status).send(result)
+      if (result.filed.length) {
+        store.addEvent(item.id, {
+          who: actorOf(request),
+          text: `filed held draft${result.filed.length === 1 ? '' : 's'} ${result.filed.map((f) => `${f.draft} → ${f.key}`).join(', ')}`,
+          color: '#5E4380',
+          initials: '✓',
+        })
+        store.notifyChange()
+      }
+      return result
+    },
+  )
+
+  fastify.post(
+    '/api/items/:id/held/:seq/hand-off',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id', 'seq'],
+          properties: { id: { type: 'string', minLength: 1 }, seq: { type: 'integer', minimum: 1 } },
+        },
+        response: HELD_RESPONSES,
+        security: HUMAN_GATE_SECURITY,
+      },
+    },
+    (request, reply) => {
+      if (!humanAuthorized(request, reply)) return
+      const item = planOf(reply, request.params.id)
+      if (!item) return
+      const result = store.handOffHeld(item.id, request.params.seq, actorOf(request))
+      if (result.error) return reply.code(400).send(result)
+      if (!result.alreadyHandedOff) store.notifyChange()
+      return result
+    },
+  )
+
   // HZ-987: the item page's Plan column — the live parent's current metric
   // and guardrails, or null. A member gets null for a parent outside their
   // view, as boardView.js drops spawnedBy.
@@ -3700,6 +3805,8 @@ export function buildApp({
             runner: { type: 'string', enum: ['container', 'host'] },
             goldenHash: { type: 'string', maxLength: 128 },
             filedAutopilot: { type: 'string', enum: ['default', 'off'] },
+            // HZ-991: the drafts (seqs) Approve & file files now; the rest are held.
+            filedSubset: { type: 'array', items: { type: 'integer', minimum: 1 }, uniqueItems: true, maxItems: 100 },
             // HO-843: the one patched command a per-command re-approval of
             // Approve the run approves, and the hash its card showed.
             commandIndex: { type: 'integer', minimum: 0 },
@@ -3759,6 +3866,7 @@ export function buildApp({
           runner: body.runner || null,
           goldenHash: body.goldenHash || null,
           filedAutopilot: body.filedAutopilot || null,
+          filedSubset: Array.isArray(body.filedSubset) ? body.filedSubset : null,
           commandIndex: Number.isInteger(body.commandIndex) ? body.commandIndex : null,
           commandHash: body.commandHash || null,
           // A blank reason is passed on, so approveGate refuses it.

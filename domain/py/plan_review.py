@@ -2,7 +2,8 @@
 
 The `Review drafts: coverage & overlap` step's reply carries a `plan_review`
 object: each Inventory gap mapped to the draft (#n) that covers it, or to
-null with an out-of-scope reason, and the drafts the agent says duplicate an
+null with an out-of-scope reason, or (HZ-991) to null with `held: true` for a
+gap in another project's repo, and the drafts the agent says duplicate an
 existing item. farm/step_agent.py validates it inside the reply's retry
 envelope, so a malformed one takes the one retry and then fails the step.
 The server checks it again through domain/js/planReview.js and decides every
@@ -10,8 +11,8 @@ finding itself.
 
 The contract is domain/planReview.schema.json, read here at import and walked
 by _check(), so no field is restated. The rule the schema's subset cannot
-express — a gap's draft is null exactly when it gives a reason — lives in
-validate().
+express — a gap takes exactly one of a draft, a reason or `held: true` —
+lives in validate(), worded as domain/js/planReview.js's COVERAGE_RULE.
 """
 
 import json
@@ -21,7 +22,11 @@ from pathlib import Path
 _SCHEMA_PATH = Path(__file__).resolve().parent.parent / "planReview.schema.json"
 _SCHEMA: dict = json.loads(_SCHEMA_PATH.read_text())
 
-_TYPES = {"object": dict, "array": list, "string": str, "null": type(None)}
+_TYPES = {"object": dict, "array": list, "string": str, "null": type(None), "boolean": bool}
+
+COVERAGE_RULE = (
+    "must name a draft, be null with an out_of_scope_reason, or be null with held: true — exactly one: never both, never neither"
+)
 
 
 def _check(schema: dict, value: object, at: str) -> None:
@@ -56,8 +61,7 @@ def validate(block: object) -> dict:
     naming what is wrong."""
     _check(_SCHEMA, block, "plan_review")
     for i, entry in enumerate(block["coverage"]):
-        if (entry["draft"] is None) != ("out_of_scope_reason" in entry):
-            raise ValueError(
-                f"plan_review.coverage[{i}] must name a draft, or be null with an out_of_scope_reason — never both, never neither"
-            )
+        forms = [entry["draft"] is not None, "out_of_scope_reason" in entry, "held" in entry].count(True)
+        if forms != 1 or entry.get("held") is False:
+            raise ValueError(f"plan_review.coverage[{i}] {COVERAGE_RULE}")
     return block

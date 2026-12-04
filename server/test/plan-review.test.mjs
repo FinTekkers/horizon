@@ -34,7 +34,7 @@ const store = await import('../src/store.js')
 const orchestrator = await import('../src/orchestrator.js')
 const { ingestDraft } = await import('../src/planDraft.js')
 const { planReviewInput } = await import('../src/planReview.js')
-const { inventoryGaps, reviewPlanDraft } = await import('../../domain/js/planReview.js')
+const { COVERAGE_RULE, heldGaps, inventoryGaps, reviewPlanDraft, validatePlanReview } = await import('../../domain/js/planReview.js')
 const { STEPS, APPROVE_FILE_GATE_INDEX, PLAN_COVERAGE_REVIEW_STEP_INDEX, PLAN_INVENTORY_STEP_INDEX, PLAN_METRICS_REVIEW_STEP_INDEX, endIndex } =
   await import('../../domain/js/lifecycle.js')
 
@@ -94,6 +94,45 @@ test('metric 2: a clean set — one gap out of scope, a closed-key and a #n depe
     ['HZ-1', 'HZ-20'],
   )
   assert.deepEqual(reviewPlanDraft(args), [])
+})
+
+// ---- HZ-991 metric 4: a gap in another project's repo is held for it ----
+
+// acme/web belongs to project 2; the Plan is in project 1.
+const projectOfRepo = (repo) => ({ 'acme/api': 1, 'acme/web': 2 })[repo] ?? null
+const heldWeb = { repo: 'acme/web', gap: 'No export button', draft: null, held: true }
+const withHeldWeb = (extra = {}) => ({ ...reviewArgs({ 'coverage.2': heldWeb }), projectOfRepo, planProjectId: 1, ...extra })
+
+test('HZ-991 metric 4: an other-project gap held with held: true is valid, covered and listed as held for that project — no out_of_scope_reason', () => {
+  const args = withHeldWeb()
+  assert.equal(Object.hasOwn(args.coverage[2], 'out_of_scope_reason'), false)
+  assert.deepEqual(validatePlanReview({ coverage: args.coverage, overlaps: args.overlaps }), { ok: true })
+  assert.deepEqual(reviewPlanDraft(args), [])
+  assert.deepEqual(heldGaps(args.coverage, projectOfRepo, 1), [{ repo: 'acme/web', gap: 'No export button', projectId: 2 }])
+})
+
+test('HZ-991 metric 4: a held gap in the Plan’s own project, or a repo no project owns, stays an uncovered gap', () => {
+  for (const planProjectId of [2, null]) {
+    const found = reviewPlanDraft(withHeldWeb({ planProjectId, projectOfRepo: planProjectId ? projectOfRepo : () => null }))
+    assert.deepEqual(
+      found.map((f) => [f.type, f.repo, f.gap]),
+      [['uncovered_gap', 'acme/web', 'No export button']],
+    )
+  }
+  assert.deepEqual(heldGaps([heldWeb], projectOfRepo, 2), [])
+})
+
+test('HZ-991 metric 4: held with a reason, held with a draft, or held: false is refused with the one coverage rule', () => {
+  for (const entry of [
+    { ...heldWeb, out_of_scope_reason: 'Later.' },
+    { ...heldWeb, draft: '#1' },
+    { ...heldWeb, held: false },
+  ]) {
+    const result = validatePlanReview({ coverage: [entry], overlaps: [] })
+    assert.equal(result.ok, false, JSON.stringify(entry))
+    assert.deepEqual(result.errors[0], { path: 'plan_review.coverage[0]', code: 'invalid_shape', message: `invalid_shape: a gap ${COVERAGE_RULE}` })
+  }
+  assert.equal(validatePlanReview({ coverage: [{ ...heldWeb, held: 'yes' }], overlaps: [] }).errors[0].message, 'invalid_shape: plan_review.coverage[0].held must be boolean')
 })
 
 // ---- guardrail 4: the Inventory format as it is ----
@@ -215,4 +254,34 @@ test('metric 3: completeFarmRun with an uncovered gap and an overlap claim write
   await until(() => cursorOf(id) === APPROVE_FILE_GATE_INDEX)
   assert.deepEqual(counts(), before)
   assert.deepEqual(githubWrites(), [])
+})
+
+test('HZ-991 metric 4: the coverage step records another project’s gaps as held for it — the input names them, the findings show none uncovered', async () => {
+  // A Plan in a project of its own: both Inventory repos are Roadmap's.
+  const ops = Number(db.prepare("INSERT INTO project (name, enabled) VALUES ('Ops', 1)").run().lastInsertRowid)
+  const id = seedReviewedPlan()
+  db.prepare('UPDATE work_item SET project_id = ?, repo = NULL WHERE id = ?').run(ops, id)
+  const content = JSON.parse(planReviewInput(store.getItem(id)).content)
+  assert.deepEqual(content.other_project_repos, [
+    { repo: 'acme/api', project: 'Roadmap' },
+    { repo: 'acme/web', project: 'Roadmap' },
+  ])
+  const runId = Number(
+    db
+      .prepare('INSERT INTO step_run (item_id, step_index, attempt, agent) VALUES (?, ?, 1, ?)')
+      .run(id, PLAN_COVERAGE_REVIEW_STEP_INDEX, STEPS[PLAN_COVERAGE_REVIEW_STEP_INDEX].agent).lastInsertRowid,
+  )
+  const res = await orchestrator.completeFarmRun(runId, {
+    summary: 'reviewed the drafts',
+    artifacts: {
+      artifact_md: '## Coverage\nbody',
+      plan_review: { coverage: BASE.gaps.map(({ repo, gap }) => ({ repo, gap, draft: null, held: true })), overlaps: [] },
+    },
+  })
+  assert.deepEqual(res, { ok: true })
+  const { artifact } = db.prepare('SELECT artifact FROM step_run WHERE id = ?').get(runId)
+  assert.match(artifact, /## Review findings\n- None: no uncovered_gap or overlap finding\./)
+  assert.match(artifact, /- Note: the acme\/web gap "No export button" is held for Roadmap/)
+  assert.doesNotMatch(artifact, /out_of_scope/)
+  orchestrator.cancel(id)
 })
