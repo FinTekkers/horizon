@@ -662,6 +662,14 @@ test('HZ-991 guardrail 2: an other-project draft is never filed through File hel
   const id = fxPlan
   const before = await fileHeldReq(id, [9])
   assert.deepEqual([before.statusCode, before.json().error], [400, 'other_project'])
+  // A Roadmap member outside Market Data can't hand its text over there.
+  const member = loginFixtureUser(auth, config, { email: 'roadmap-only@example.com', name: 'Roadmap Only', role: 'member' })
+  db.prepare('INSERT INTO project_member (project_id, user_id) VALUES (?, ?)').run(projectId, member.user.id)
+  const salt = crypto.randomBytes(16)
+  db.prepare('UPDATE user SET gate_pin_hash = ? WHERE id = ?').run(`${salt.toString('hex')}:${crypto.scryptSync(PIN, salt, 32).toString('hex')}`, member.user.id)
+  const refused = await handOff(id, 9, { cookie: member.cookie, 'x-human-key': PIN })
+  assert.deepEqual([refused.statusCode, refused.json().error], [403, 'not_a_project_member'])
+  assert.equal(store.spawnFields(id).heldDrafts[0].state, 'held')
   const off = await handOff(id, 9)
   assert.equal(off.statusCode, 200, off.body)
   assert.deepEqual(off.json(), { ok: true, draft: '#9', projectId: marketId })

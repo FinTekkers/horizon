@@ -2458,13 +2458,16 @@ export function heldDrafts(planId) {
 
 // Hands an other-project held draft on to that project: appends a
 // `handed_off` row, and its Plans' agents are offered it (handedOffTo). Never
-// files anything there. { ok, draft, projectId } (alreadyHandedOff on a
-// repeat) or { error: 'not_held' | 'not_other_project' }.
-export function handOffHeld(planId, seq, actor) {
+// files anything there. `mayReach(projectId)` says whether the actor may see
+// that project: a draft's text is never offered into a project its sender
+// can't see. { ok, draft, projectId } (alreadyHandedOff on a repeat) or
+// { error: 'not_held' | 'not_other_project' | 'not_a_project_member' }.
+export function handOffHeld(planId, seq, actor, { mayReach = () => true } = {}) {
   return db.transaction(() => {
     const hold = currentHolds(planId).find((row) => row.seq === seq)
     if (!hold) return { error: 'not_held' }
     if (hold.reason !== 'other_project' || hold.project_id == null) return { error: 'not_other_project' }
+    if (!mayReach(hold.project_id)) return { error: 'not_a_project_member' }
     const result = { ok: true, draft: `#${seq}`, projectId: hold.project_id }
     if (hold.state === 'handed_off') return { ...result, alreadyHandedOff: true }
     insertHoldRow.run({

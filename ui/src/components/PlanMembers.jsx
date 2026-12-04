@@ -57,6 +57,8 @@ export function heldError(err) {
       return `${err.draft ?? 'That draft'} is held for another project and is never filed here.`
     case 'subset_needs_dependency':
       return err.serverMessage ?? `${err.draft} needs ${(err.needs ?? []).join(', ')}, which is still held. File it too.`
+    case 'not_a_project_member':
+      return 'You are not a member of that project, so you cannot hand the draft to it.'
     case 'run_active':
       return 'A step is running on this Plan. Try again when it finishes.'
     case 'pin_needed':

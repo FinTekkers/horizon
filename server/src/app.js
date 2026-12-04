@@ -3499,7 +3499,7 @@ export function buildApp({
           required: ['id', 'seq'],
           properties: { id: { type: 'string', minLength: 1 }, seq: { type: 'integer', minimum: 1 } },
         },
-        response: HELD_RESPONSES,
+        response: { ...HELD_RESPONSES, 403: ERROR_OBJECT },
         security: HUMAN_GATE_SECURITY,
       },
     },
@@ -3507,8 +3507,11 @@ export function buildApp({
       if (!humanAuthorized(request, reply)) return
       const item = planOf(reply, request.params.id)
       if (!item) return
-      const result = store.handOffHeld(item.id, request.params.seq, actorOf(request))
-      if (result.error) return reply.code(400).send(result)
+      // 403 when the approver is not in the project the draft goes to.
+      const userId = request.user?.id
+      const mayReach = (projectId) => access.isOwner(userId) || lookupMembers(userId).has(projectId)
+      const result = store.handOffHeld(item.id, request.params.seq, actorOf(request), { mayReach })
+      if (result.error) return reply.code(result.error === 'not_a_project_member' ? 403 : 400).send(result)
       if (!result.alreadyHandedOff) store.notifyChange()
       return result
     },
