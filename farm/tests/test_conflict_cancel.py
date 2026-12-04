@@ -360,19 +360,33 @@ def test_a_push_waiting_on_hub_lock_when_the_cancel_lands_never_pushes(farm, mon
 
     checks_done = threading.Event()
     lock_taken = threading.Event()
+    at_push_lock = threading.Event()
+    real_hub_lock = workspaces.hub_lock
 
     def checks_pass(ws, log, **_kw):
         checks_done.set()
         assert lock_taken.wait(10)
         return "checks passed"
 
+    def hub_lock_after_checks(repo_full):
+        # The resolver's push-time hub_lock: say it got there, then block on
+        # the real lock the test holds.
+        if checks_done.is_set():
+            at_push_lock.set()
+        return real_hub_lock(repo_full)
+
     monkeypatch.setattr(conflict_resolver, "run_checks", checks_pass)
+    monkeypatch.setattr(conflict_resolver, "hub_lock", hub_lock_after_checks)
     run = farm(item)
     assert checks_done.wait(20)
 
     reply = {}
     with workspaces.hub_lock(REPO):
         lock_taken.set()
+        # Cancel only once the resolver is blocked on hub_lock: a cancel that
+        # lands earlier is caught by the pre-lock check and never reaches the
+        # push fence this test is about.
+        assert at_push_lock.wait(20), "the resolver never reached the push-time hub_lock"
         t = threading.Thread(target=lambda: reply.setdefault("res", cancel(item)), daemon=True)
         t.start()
         wait_until(lambda: _cancel_requested(item), what="the cancel event")

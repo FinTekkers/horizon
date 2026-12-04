@@ -21,7 +21,7 @@ import { hasNoProject } from './membership.js'
 import { substepsOf } from '../../domain/js/substeps.js'
 import { extractGoldenCases, metricLineFor, parseSource } from '../../domain/js/goldenCases.js'
 import { IMPLEMENT_STEP_INDEX, REVIEW_STEP_INDEX, kindStepIndex, requiredStepIndex } from '../../domain/js/lifecycle.js'
-import { REGISTRY_FILE, registryDocSlugs } from './quantResources.js'
+import { citableDocs, resolveCitation } from './quantResources.js'
 
 export const GOLDEN_CASES_OUTPUT = 'golden_cases'
 // The first gate of each item kind that has an opening sub-step.
@@ -99,13 +99,19 @@ export function goldenCasesEnforced(item) {
 export const WAIVER_PREFIX = 'Golden cases waived:'
 
 // The set the sub-step's newest done run wrote: { runId, cases, errors, hash },
-// or null when it has no done run.
+// or null when it has no done run. HZ-1002: in a project with a quant resource
+// registry each source that resolves is rewritten to its full slug before the
+// hash, so the table, the hash the approver sees and the stored row hold one
+// form. A full-slug source, and every source in a project with no registry,
+// is left as written, so its hash is unchanged.
 export function pendingGoldenCases(item) {
   const sub = goldenSubstep(item)
   const run = sub && selectSubstepRuns.all(item.id, sub.id).find((r) => r.step_index === sub.anchor)
   if (!run) return null
-  const { cases, errors } = extractGoldenCases(run.artifact || run.output)
-  return { runId: run.id, cases, errors, hash: cases.length ? hashOf(cases) : null }
+  const extracted = extractGoldenCases(run.artifact || run.output)
+  const docs = extracted.cases.length ? projectDocs(item.project_id) : null
+  const cases = docs ? extracted.cases.map((c) => ({ ...c, source: resolveCitation(docs, c.source).source ?? c.source })) : extracted.cases
+  return { runId: run.id, cases, errors: extracted.errors, hash: cases.length ? hashOf(cases) : null }
 }
 
 export function approvedGoldenCases(itemId) {
@@ -114,9 +120,8 @@ export function approvedGoldenCases(itemId) {
   return { cases: JSON.parse(row.cases_json), hash: row.hash, approvedBy: row.approved_by, approvedAt: row.approved_at }
 }
 
-// Every case's source against the project's knowledge index, in one query:
-// [{ indexed, url, title, page }] in case order.
-function resolveSources(projectId, cases) {
+// The project's knowledge index in one query: slug -> { repo, path, sections }.
+function indexedDocs(projectId) {
   const docs = new Map()
   for (const row of selectDocs.all(projectId)) {
     let sections = []
@@ -127,6 +132,19 @@ function resolveSources(projectId, cases) {
     }
     docs.set(row.slug, { repo: row.repo, path: row.path, sections: Array.isArray(sections) ? sections : [] })
   }
+  return docs
+}
+
+// HZ-1002: citableDocs() for the project, or null when it has no registry.
+function projectDocs(projectId) {
+  const indexed = [...indexedDocs(projectId)].map(([slug, doc]) => ({ slug, sections: doc.sections }))
+  return citableDocs(selectProjectName.get(projectId)?.name, indexed)
+}
+
+// Every case's source against the project's knowledge index:
+// [{ indexed, url, title, page }] in case order.
+function resolveSources(projectId, cases) {
+  const docs = indexedDocs(projectId)
   return cases.map((c) => {
     const ref = parseSource(c.source)
     const doc = ref && docs.get(ref.doc)
@@ -144,15 +162,34 @@ function resolveSources(projectId, cases) {
 }
 
 // One error per case whose source is not indexed, in case order. HZ-972: in a
-// project with a quant resource registry, a case whose doc is not a registry
-// entry's knowledge source is refused for that instead. One project lookup
-// per call; a project with no registry is unchanged.
+// project with a quant resource registry, a case whose citation does not
+// resolve to a registry entry's indexed section is refused with
+// resolveCitation()'s reason instead (HZ-1002). One project lookup per call;
+// a project with no registry is unchanged.
 function sourceErrors(projectId, cases, sources) {
-  const registered = registryDocSlugs(selectProjectName.get(projectId)?.name)
+  const docs = projectDocs(projectId)
   return cases.flatMap((c, i) => {
-    if (registered && !registered.has(parseSource(c.source)?.doc)) return [`case ${JSON.stringify(c.id)}: source ${c.source} is not in ${REGISTRY_FILE}`]
+    const refused = docs && resolveCitation(docs, c.source).error
+    if (refused) return [`case ${JSON.stringify(c.id)}: ${refused}`]
     return sources[i].indexed ? [] : [`case ${JSON.stringify(c.id)}: source ${c.source} is not in the knowledge index`]
   })
+}
+
+// HZ-1002: { citable_docs } for a golden_cases sub-step's /steps/run body —
+// each registry document that is indexed, with its id, short name and
+// sections — or {} for every other run and for a project with no registry
+// or nothing indexed, so their bodies are unchanged.
+export function citableDocsField(item, substep) {
+  if (substep?.output !== GOLDEN_CASES_OUTPUT || !item) return {}
+  const docs = (projectDocs(item.project_id) ?? []).filter((d) => d.sections)
+  if (!docs.length) return {}
+  return {
+    citable_docs: docs.map((d) => ({
+      id: d.id,
+      short_name: d.shortName,
+      sections: d.sections.filter((s) => typeof s?.id === 'string').map((s) => ({ id: s.id, title: typeof s.title === 'string' ? s.title : s.id })),
+    })),
+  }
 }
 
 // The approval check at a first gate, before anything is written. With an

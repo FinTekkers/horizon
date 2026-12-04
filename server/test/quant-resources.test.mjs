@@ -261,10 +261,12 @@ test('FinTekkers: a set citing only registry docs is approved', async () => {
   assert.equal(cursorOf('VS-9722'), GATE + 1)
 })
 
-test('FinTekkers: a registry doc whose section is not indexed is still refused by the index check', async () => {
+test('FinTekkers: a registry doc whose section is not indexed is refused, naming the doc and its indexed sections (HZ-1002)', async () => {
   seed('VS-9723', fintekkers, [{ ...CASE, source: `${BOND_MATHS}#missing` }])
   const { goldenCases } = await view('VS-9723')
-  assert.deepEqual(goldenCases.errors, [`case "md": source ${BOND_MATHS}#missing is not in the knowledge index`])
+  assert.deepEqual(goldenCases.errors, [
+    `case "md": source ${BOND_MATHS}#missing: fk-bond-maths (bond-maths) has no section "missing"; its sections: modified-duration, yield-to-maturity`,
+  ])
 })
 
 test('Horizon has no registry: the same indexed doc is approved, exactly as before', async () => {

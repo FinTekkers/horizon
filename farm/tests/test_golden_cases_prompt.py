@@ -4,6 +4,7 @@ get the addendum, whose metric-line token is the one the first-gate table
 links to. A task without the flag gets exactly the prompt it got before."""
 
 import copy
+import json
 import re
 from pathlib import Path
 
@@ -90,3 +91,46 @@ def test_a_substep_with_no_persona_gets_the_contract_byte_for_byte():
     for substep in ({"id": "golden-cases", "output": "golden_cases"}, {"id": "golden-cases", "output": "golden_cases", "persona": None}):
         task = _task("Define how we measure success", substep=substep)
         assert step_agent.golden_cases_section(task) == CONTRACT
+
+
+# HZ-1002: the citable_docs a FinTekkers golden_cases sub-step is dispatched
+# with, in the exact shape server/test/golden-cases-citable-docs-farm.test.mjs
+# captures from the /steps/run body.
+CITABLE_DOCS = json.loads((REPO / "server" / "test" / "fixtures" / "hz-1002-citable-docs.json").read_text())["citable_docs"]
+
+
+def test_a_golden_cases_substep_lists_every_citable_doc_with_its_id_short_name_and_sections():
+    task = _task(
+        "Define how we measure success",
+        substep={"id": "quant-golden-cases", "label": "Quant golden cases", "output": "golden_cases", "persona": "quant"},
+        citable_docs=CITABLE_DOCS,
+    )
+    section = step_agent.golden_cases_section(task)
+    table = step_agent.citable_docs_table(CITABLE_DOCS)
+    assert section == f"{CONTRACT}\n\n{table}\n\n## Your specialization\n{QUANT}"
+    assert step_agent.build_prompt(task).endswith(section)
+    assert "### Documents you can cite" in table
+    for doc in CITABLE_DOCS:
+        sections = ", ".join(f"`{s['id']}`" for s in doc["sections"])
+        assert f"| `{doc['id']}` | `{doc['short_name']}` | {sections} |" in table
+    assert "| `fk-day-counts` | `day-counts` | `terms`, " in table
+
+
+def test_without_citable_docs_the_contract_is_unchanged():
+    for docs in (None, []):
+        extra = {} if docs is None else {"citable_docs": docs}
+        task = _task("Define how we measure success", substep={"id": "golden-cases", "output": "golden_cases"}, **extra)
+        assert step_agent.golden_cases_section(task) == CONTRACT
+
+
+def test_citable_docs_only_reach_a_golden_cases_substep():
+    task = _task(step_agent.ENG_PLAN_LABEL, golden_cases=True, citable_docs=CITABLE_DOCS)
+    assert step_agent.golden_cases_section(task) == ADDENDUM
+
+
+def test_the_contract_tells_agents_to_cite_the_registry_id():
+    registry = json.loads((REPO / "farm" / "projects" / "fintekkers" / "quant_resources.json").read_text())
+    assert "fk-day-counts" in {r["id"] for r in registry["resources"]}
+    assert "`<registry id>#<section>`" in CONTRACT
+    assert '"source": "fk-day-counts#terms"' in CONTRACT
+    assert "bond-math#accrual" not in CONTRACT
