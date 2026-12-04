@@ -89,6 +89,7 @@ import { IMPORTED_ITEM_ERROR, isImportedItem } from './importedItem.js'
 import { importProject } from './importProject.js'
 import * as planDraft from './planDraft.js'
 import * as planRevision from './planRevision.js'
+import * as planChangeSet from './planChangeSet.js'
 import * as screenshots from './screenshots.js'
 import { filedMap } from './planFiling.js'
 import { planProgress } from './planProgress.js'
@@ -1515,6 +1516,31 @@ export function buildApp({
     (request, reply) => {
       if (!humanAuthorized(request, reply)) return
       const result = planRevision.createRevision(request.params.id, request.body ?? {}, actorOf(request))
+      if (result.error) return planRevisionError(reply, result.error)
+      if (!result.created) return result
+      // HZ-989: the revision is committed; its change set is built in its own
+      // write after it. A build that fails leaves the revision standing and
+      // answers changeSet: null.
+      let changeSet = null
+      try {
+        const built = planChangeSet.buildChangeSet(request.params.id, result.revision, actorOf(request))
+        if (built.error) request.log.warn(`plan change set for ${request.params.id} revision ${result.revision} not built: ${built.error}`)
+        else changeSet = { id: built.id, contentHash: built.contentHash }
+      } catch (err) {
+        request.log.error(`plan change set for ${request.params.id} revision ${result.revision} failed: ${err.message}`)
+      }
+      return { ...result, changeSet }
+    },
+  )
+
+  // HZ-989: a Plan's change sets (server/src/planChangeSet.js), newest
+  // revision first — each one built when a revision was recorded. Read-only;
+  // a set only proposes, so nothing here edits an item.
+  fastify.get(
+    '/api/items/:id/plan-change-sets',
+    { config: { scope: 'member:item' }, schema: { params: idParam, response: { 200: OK_OBJECT, 404: ERROR_OBJECT, 422: ERROR_OBJECT } } },
+    (request, reply) => {
+      const result = planChangeSet.listChangeSets(request.params.id)
       if (result.error) return planRevisionError(reply, result.error)
       return result
     },

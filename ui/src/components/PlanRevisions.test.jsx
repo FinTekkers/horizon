@@ -10,7 +10,8 @@ import { render, cleanup, screen, within, fireEvent } from '@testing-library/rea
 const api = vi.hoisted(() => ({ getPlanRevisions: vi.fn(), createPlanRevision: vi.fn() }))
 vi.mock('../api', () => api)
 
-import PlanRevisions, { lineDiff } from './PlanRevisions'
+import PlanRevisions from './PlanRevisions'
+import { lineDiff } from '../../../domain/js/planRevision.js'
 
 afterEach(() => {
   cleanup()
@@ -104,9 +105,9 @@ test('a failed read says so and offers Try again', async () => {
 
 test('lineDiff keeps shared lines once and marks removed and added ones in order', () => {
   expect(lineDiff(['a', 'b', 'c'], ['a', 'c', 'd'])).toEqual([
-    { op: ' ', text: 'a' },
-    { op: '-', text: 'b' },
-    { op: ' ', text: 'c' },
-    { op: '+', text: 'd' },
+    { op: 'eq', text: 'a' },
+    { op: 'del', text: 'b' },
+    { op: 'eq', text: 'c' },
+    { op: 'add', text: 'd' },
   ])
 })

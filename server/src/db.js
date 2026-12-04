@@ -2114,6 +2114,32 @@ db.exec(`
     BEGIN SELECT RAISE(ABORT, 'plan_revision is append-only'); END;
 `)
 
+// HZ-989: a Plan's change sets (server/src/planChangeSet.js) — one per
+// revision, built when the revision is recorded: what it proposes for the
+// Plan's items (content_json, with each touched item's baseline hash) and the
+// content's own hash. Proposals only — nothing here edits an item. Additive:
+// the table starts empty and no stored field anywhere is rewritten.
+// Append-only, as plan_revision, with the same account-purge exemption.
+// UNIQUE(item_id, revision) is also the lookup index.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS plan_change_set (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id       TEXT    NOT NULL REFERENCES work_item(id),
+    revision      INTEGER NOT NULL,
+    draft_version INTEGER,
+    content_json  TEXT    NOT NULL,
+    content_hash  TEXT    NOT NULL,
+    created_by    TEXT    NOT NULL,
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (item_id, revision)
+  );
+  CREATE TRIGGER IF NOT EXISTS plan_change_set_no_update BEFORE UPDATE ON plan_change_set
+    BEGIN SELECT RAISE(ABORT, 'plan_change_set is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS plan_change_set_no_delete BEFORE DELETE ON plan_change_set
+    WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = OLD.item_id)
+    BEGIN SELECT RAISE(ABORT, 'plan_change_set is append-only'); END;
+`)
+
 // HZ-509: the owner's per-screen screenshot approvals at Accept the code
 // (server/src/screenshots.js). `fingerprint` is built from the git blob shas
 // the owner saw; an approval counts only while it still matches the latest

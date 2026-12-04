@@ -34,6 +34,13 @@ Lean drafts:
   and `lane` (`trivial` for a small `change` that needs no design steps).
 - An item's guardrails plus the shared ones are at most 4 lines.
 
+Redrafting a Plan that already filed items:
+- A draft that rewrites an existing member sets `revises` to that member's
+  key. Never redraft an existing member without `revises`.
+- List members that no longer belong in the top-level `unlink`.
+- `revises` and `unlink` name only the Plan's live members, each key once.
+- Nothing is edited or unlinked here. Horizon proposes the changes later.
+
 Keep each item small enough for one pull request. Split a large item into
 several drafts with `depends_on` between them.
 
@@ -54,9 +61,11 @@ Respond with ONLY a JSON object (no prose, no fences):
         "must_also_cover": ["<short note>"],
         "priority": "<optional: an item priority>",
         "kind": "<optional: change | task | plan>",
-        "lane": "<optional: trivial>"
+        "lane": "<optional: trivial>",
+        "revises": "<optional: the existing member this draft rewrites>"
       }
     ],
+    "unlink": ["<optional: a member key that no longer belongs>"],
     "shared_guardrails": ["<rule every item carries>"],
     "open_questions": [{"question": "<question>", "recommended_answer": "<your recommendation>"}]
   }

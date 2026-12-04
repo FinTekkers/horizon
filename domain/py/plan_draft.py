@@ -21,6 +21,11 @@ priorities.json and steps.json; a lane must be one of the kind's,
 lane_kind_mismatch), every text `#n` names a draft (unknown_ref), each can be
 filed after the drafts it names (ref_cycle), and the filed text fits the
 work-item limits (over_limit).
+
+HZ-989 adds a draft's optional `revises` and the document's optional
+`unlink`: a key is named once across both (duplicate_target), checked after
+lane_kind_mismatch as in the JS binding. Whether each names a live member of
+the Plan is the server's to check (not_a_member).
 """
 
 import json
@@ -280,6 +285,18 @@ def _lane_mismatch(items: list[dict]) -> tuple[str, str, str] | None:
     return None
 
 
+def _duplicate_target(doc: dict) -> tuple[str, str, str] | None:
+    """The first key named twice across `revises` and `unlink`, or None."""
+    targets = [(item["revises"], f"items[{i}].revises") for i, item in enumerate(doc["items"]) if "revises" in item]
+    targets += [(key, f"unlink[{j}]") for j, key in enumerate(doc.get("unlink", []))]
+    seen: set[str] = set()
+    for key, path in targets:
+        if key in seen:
+            return "duplicate_target", path, f"{key} is named by more than one revises or unlink entry"
+        seen.add(key)
+    return None
+
+
 def validate(doc: object) -> dict:
     """The draft itself when it satisfies the contract. Raises PlanDraftError
     (a ValueError) naming the first rule it breaks."""
@@ -287,7 +304,7 @@ def validate(doc: object) -> dict:
     if found:
         path, detail = found
         raise PlanDraftError("invalid_shape", path or "plan_draft", f"{path or 'plan_draft'} {detail}")
-    problem = _graph(doc["items"]) or _lane_mismatch(doc["items"]) or _references(doc) or _over_limit(doc)
+    problem = _graph(doc["items"]) or _lane_mismatch(doc["items"]) or _duplicate_target(doc) or _references(doc) or _over_limit(doc)
     if problem:
         raise PlanDraftError(*problem)
     return doc
