@@ -105,8 +105,12 @@ async function openPlan(page) {
 
 test('one PIN applies the change set: flags first, the hand-edited item skipped and named, each applied item says who approved it', async ({ page }) => {
   await openPlan(page)
-  if (await revisions(page).getByRole('button', { name: 'Record revision 1' }).isVisible()) {
-    await revisions(page).getByRole('button', { name: 'Record revision 1' }).click()
+  // The region shows before its revisions load; wait for them, or a busy
+  // host reads the button as absent and never records revision 1.
+  const recordFirst = revisions(page).getByRole('button', { name: 'Record revision 1' })
+  await expect(recordFirst.or(changeSet(page)).first()).toBeVisible({ timeout: 10_000 })
+  if (await recordFirst.isVisible()) {
+    await recordFirst.click()
     const pin = page.getByRole('dialog', { name: 'Enter your gate PIN' })
     await expect(pin.or(changeSet(page)).first()).toBeVisible()
     if (await pin.isVisible()) await answerPinDialog(page, GATE_PIN)
