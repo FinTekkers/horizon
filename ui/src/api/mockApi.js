@@ -1009,6 +1009,23 @@ export async function createPlanRevision() {
   throw new Error('Plan revisions are read-only in mock mode — run the server to record one')
 }
 
+// HZ-989/HZ-990: mock mode builds no change sets, so none is approved or applied.
+export async function getPlanChangeSets() {
+  return []
+}
+
+export async function getChangeSet() {
+  throw new Error('not_found')
+}
+
+export async function approveChangeSet() {
+  throw new Error('Change sets are read-only in mock mode — run the server to approve one')
+}
+
+export async function applyChangeSet() {
+  throw new Error('Change sets are read-only in mock mode — run the server to apply one')
+}
+
 // HZ-509: mock mode has no published screenshots, so no panel shows.
 export function pinSessionLikelyVerified() {
   return true

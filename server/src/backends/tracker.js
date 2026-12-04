@@ -4,8 +4,9 @@
 // down in test/contracts/tracker.contract.mjs and (HZ-921's
 // upsertStatsComment) test/contracts/tracker-port.contract.mjs.
 //
-// The tracker group's other six methods (syncIssueBodyFields, pushIssueScope,
-// getIssueBody, patchIssueBodyLines, setPriorityLabel, setAutopilotOffLabel)
+// The tracker group's other seven methods (syncIssueBodyFields, pushIssueScope,
+// getIssueBody, patchIssueBodyLines, patchIssueBodySections, setPriorityLabel,
+// setAutopilotOffLabel)
 // are GitHub-shaped helpers: issue bodies and labels. Their call sites run
 // only for an item with a GitHub issue, so an sl item never reaches them, and
 // the sl adapter keeps them as backend_not_implemented placeholders.

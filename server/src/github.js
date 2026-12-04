@@ -22,7 +22,7 @@ import { SCREENSHOT_DIR } from './backends/artifact.js'
 // HO-878: the pure screenshot rules both artifact backends share — moved, unchanged.
 import { artifactPruneReason, isScreenshotResults, promotionEntries } from './backends/artifactRules.js'
 // HO-875: the body format and comment footer the sl adapter shares — moved, unchanged.
-import { HORIZON_FOOTER, STATS_MARKER, composeIssueBody } from './trackerText.js'
+import { HORIZON_FOOTER, STATS_MARKER, composeIssueBody, spliceIssueSections } from './trackerText.js'
 
 export { composeIssueBody }
 
@@ -1248,6 +1248,18 @@ export async function getIssueBody(item) {
 // Returns the updated issue as GitHub sent it back.
 export async function patchIssueBodyLines(item, edits) {
   const spliced = spliceIssueBody(await getIssueBody(item), edits)
+  if (!spliced.ok) throw Object.assign(new Error(spliced.detail), { code: spliced.code })
+  const res = await gh(`/repos/${item.repo}/issues/${item.issue}`, { method: 'PATCH', body: JSON.stringify({ body: spliced.body }) })
+  if (!res.ok) throw new Error(`GitHub returned ${res.status} updating issue #${item.issue}`)
+  return res.json()
+}
+
+// HZ-990: a change set's edit, whole sections at a time (spliceIssueSections).
+// Like patchIssueBodyLines, the body is re-read first, so a section that no
+// longer reads `before` fails closed (err.code 'stale_body') with nothing
+// written. Returns the updated issue as GitHub sent it back.
+export async function patchIssueBodySections(item, sections) {
+  const spliced = spliceIssueSections(await getIssueBody(item), sections)
   if (!spliced.ok) throw Object.assign(new Error(spliced.detail), { code: spliced.code })
   const res = await gh(`/repos/${item.repo}/issues/${item.issue}`, { method: 'PATCH', body: JSON.stringify({ body: spliced.body }) })
   if (!res.ok) throw new Error(`GitHub returned ${res.status} updating issue #${item.issue}`)

@@ -45,6 +45,8 @@
 //   CARETAKER_HOURLY_LIMIT  most automatic gate actions per project per rolling hour (HZ-271;
 //                           default 10, whole numbers >= 1 only)
 //   HORIZON_DRY_RUN_TIMEOUT_MS  per-check bound on a deploy-target Dry run (HZ-258; default 5s)
+//   CHANGE_SET_APPROVAL_TTL_MIN  how long a change set's one-PIN approval stays open for its
+//                          apply (HZ-990; default 15 minutes, whole numbers >= 1 only)
 //   STRIPE_SECRET_KEY      Stripe live secret key (HZ-633), from /etc/horizon/stripe.env. Never
 //                          logged or returned. Unset ⇒ both /api/billing routes answer 503
 //   STRIPE_PUBLISHABLE_KEY Stripe publishable key, handed to shoreward.ai's sign-up page.
@@ -256,6 +258,11 @@ export function parseCaretakerHourlyLimit(raw) {
   return raw != null && raw !== '' && Number.isInteger(n) && n >= 1 ? n : 10
 }
 export const CARETAKER_HOURLY_LIMIT = parseCaretakerHourlyLimit(process.env.CARETAKER_HOURLY_LIMIT)
+// HZ-990 (changeSetApproval.js): a change set's PIN approval expires this many
+// minutes after the PIN was entered unless the set has been applied. Anything
+// but a whole number >= 1 falls back to the default.
+const changeSetTtlEnv = Number(process.env.CHANGE_SET_APPROVAL_TTL_MIN)
+export const CHANGE_SET_APPROVAL_TTL_MIN = Number.isInteger(changeSetTtlEnv) && changeSetTtlEnv >= 1 ? changeSetTtlEnv : 15
 export const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS || 60_000)
 // HZ-235 (autoResolve.js): merges into main within this window share one
 // scan, and its event text names every one of them.
