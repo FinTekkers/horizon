@@ -81,6 +81,13 @@ def reads_add_dirs(override: str | None) -> bool:
     return bool(getattr(_PROVIDERS.get(effective_provider(override)), "READS_ADD_DIRS", False))
 
 
+def enforces_deny_rules(override: str | None) -> bool:
+    """HZ-992: whether the provider run_agent() would pick for this override
+    can be handed disallowed_tools, so a caller whose fence is best-effort
+    can leave it out rather than have the call refused."""
+    return bool(getattr(_PROVIDERS.get(effective_provider(override)), "ENFORCES_DENY_RULES", False))
+
+
 # HZ-192: the one emergency override, for every call at once. Read at call
 # time, like FARM_PROVIDER. HZ-398: checked against domain/providers.json, so
 # a typo fails here instead of reaching the CLI, and applied only to calls on

@@ -68,7 +68,7 @@ from . import credentials
 from . import project_agent_inbox
 from . import wizard
 from . import workspaces
-from .agent_runner import REPAIR_NOTES, AgentError, parse_agent_reply, run_agent
+from .agent_runner import REPAIR_NOTES, AgentError, enforces_deny_rules, parse_agent_reply, run_agent
 from .config import FARM_PORT, HORIZON_URL, STATE_DIR, ensure_dirs, slugify
 from .whatsapp.transport import Inbound, Transport, TransportError
 
@@ -326,11 +326,15 @@ def tool_fence(project_id: int | None, snapshot: dict) -> dict:
     cannot enforce them. A project with no worktree on this host gets no
     file tool at all.
 
-    The shared session (None) answers only about unowned items: it gets no
-    project worktree, as before, and no deny rules, so a WhatsApp turn about
-    them still runs on a provider without deny rules."""
+    The shared session (None) answers only about unowned items from its
+    prompt: it gets no worktree and no file, shell or web tool, so it cannot
+    read any project's worktree or curl the all-projects snapshot. On a
+    provider that cannot enforce deny rules it runs as before, with no
+    worktree, rather than refusing every WhatsApp turn about those items."""
     if project_id is None:
-        return {}
+        if not enforces_deny_rules(None):
+            return {}
+        return {"disallowed_tools": ",".join(FENCE_DENIED_TOOLS + FENCE_READ_TOOLS)}
     own: list[str] = []
     other: list[str] = []
     for project in concierge_routing.listed_projects(snapshot):

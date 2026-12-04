@@ -169,6 +169,7 @@ def test_metric_1_a_message_naming_both_projects_gets_pick_one_and_no_model_call
 
 
 def test_metric_1_a_turn_routed_to_no_project_gets_no_project_hub_or_item(monkeypatch, serve, stub, hubs):
+    monkeypatch.delenv("FARM_PROVIDER", raising=False)
     model = Model(monkeypatch)
     t = FakeTransport()
     state = state_of(t)
@@ -180,6 +181,8 @@ def test_metric_1_a_turn_routed_to_no_project_gets_no_project_hub_or_item(monkey
     call = model.calls[0]
     assert call["session_id"] == "sess-shared"
     assert call["cwd"] is None and call["add_dirs"] is None
+    denied = call["disallowed_tools"].split(",")
+    assert {"Bash", "WebFetch", "Read", "Grep", "Glob"} <= set(denied)
     assert all(str(path) not in json.dumps(call) for path in hubs.values())
     assert "Local demo item" in call["prompt"]
     for it in SNAP["items"]:
