@@ -59,6 +59,11 @@
     {"name": "effort-cost-closed", "path": "/ec-closed", "viewports": ["desktop", "phone"], "waitFor": ".effort-card:has-text(\"No clarification needed\")"},
     {"name": "attempts-timeline", "path": "/at-522", "viewports": ["desktop", "phone"], "waitFor": ".attempts-timeline:has-text(\"Same result as attempt 2\")"},
     {"name": "journey-farm-health", "path": "/farm-health", "viewports": ["desktop", "phone"], "themes": ["light"], "waitFor": "[aria-label=\"Overall\"][data-state=\"red\"]", "mask": [".farm-health__refresh", ".farm-health__overall-meta", ".farm-health__card--box", ".farm-health__svc-count", ".farm-health__services", ".farm-health__event-at"]},
-    {"name": "farm-health-design", "path": "/farm-health", "viewports": ["desktop", "phone"], "themes": ["light", "dark"], "waitFor": "[data-testid=farm-health-design-tool]:has-text(\"Studio chosen\")", "mask": [".farm-health__refresh", ".farm-health__overall-meta", ".farm-health__card--box", ".farm-health__svc-count", ".farm-health__services", ".farm-health__event-at"]}
+    {"name": "farm-health-design", "path": "/farm-health", "viewports": ["desktop", "phone"], "themes": ["light", "dark"], "waitFor": "[data-testid=farm-health-design-tool]:has-text(\"Studio chosen\")", "mask": [".farm-health__refresh", ".farm-health__overall-meta", ".farm-health__card--box", ".farm-health__svc-count", ".farm-health__services", ".farm-health__event-at"]},
+    {"name": "agent-empty", "path": "/projects/993/agent", "waitFor": ".empty__title:has-text(\"What should atlas-web do next?\")"},
+    {"name": "agent-drafting", "path": "/projects/993/agent?plan=new", "waitFor": "[aria-label=\"Proposed Plan\"] .propose__title"},
+    {"name": "agent-plan-created", "path": "/projects/993/agent?plan=AW-40&tab=plan", "waitFor": ".pitem:has-text(\"Address picker in checkout\")"},
+    {"name": "agent-file-subset", "path": "/projects/993/agent?plan=AW-50&sheet=file", "waitFor": ".file-sheet__check:has-text(\"Address picker in checkout\")"},
+    {"name": "agent-change-set", "path": "/projects/993/agent?plan=AW-60", "waitFor": "[aria-label=\"Change set\"] .propose__list li"}
   ]
 }

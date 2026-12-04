@@ -131,6 +131,23 @@ function ProjectFilter({ projects, value, onChange, repos, onReposChange }) {
   )
 }
 
+// HZ-993: the Agent screen's project — the URL fixes it, so the switcher is a
+// plain label: no menu, no caret, a lock. The name stays readable on a phone,
+// where it is the screen's only project cue.
+function LockedProject({ project }) {
+  return (
+    <span className="projswitch projswitch--locked" role="note" aria-label={`Project: ${project.name}`}>
+      <span className="projswitch__dot" aria-hidden="true" />
+      <span className="projswitch__name" title={project.name}>
+        {project.name}
+      </span>
+      <span className="projswitch__lock" aria-hidden="true">
+        <LockIcon size={12} strokeWidth={2.4} />
+      </span>
+    </span>
+  )
+}
+
 // HZ-563: Farm health sits under Admin, for admins only (user.isAdmin from
 // /api/auth/me). Its dot is the page's overall state, from the same reading.
 function UserMenu({ user, onLogout, onOpenAdmin, onOpenDefinitions, onOpenFarmHealth, farmHealthState, farmHealthOpen }) {
@@ -219,6 +236,8 @@ export default function TopBar({
   onLogout,
   onBoard,
   onTracker,
+  onAgent = null,
+  lockedProject = null,
   onOpenApprovals,
   onOpenAdmin,
   onOpenDefinitions,
@@ -248,15 +267,24 @@ export default function TopBar({
         <button className={`seg-tab${view === 'tracker' ? ' seg-tab--on' : ''}`} onClick={onTracker}>
           Tracker
         </button>
+        {onAgent && (
+          <button className={`seg-tab${view === 'agent' ? ' seg-tab--on' : ''}`} onClick={onAgent}>
+            Agent
+          </button>
+        )}
       </div>
 
-      <ProjectFilter
-        projects={projects}
-        value={projectFilter}
-        onChange={onProjectFilterChange}
-        repos={repoFilter}
-        onReposChange={onRepoFilterChange}
-      />
+      {lockedProject ? (
+        <LockedProject project={lockedProject} />
+      ) : (
+        <ProjectFilter
+          projects={projects}
+          value={projectFilter}
+          onChange={onProjectFilterChange}
+          repos={repoFilter}
+          onReposChange={onRepoFilterChange}
+        />
+      )}
 
       <div className="topbar__spacer" />
 

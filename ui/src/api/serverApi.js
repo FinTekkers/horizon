@@ -362,12 +362,21 @@ async function pinRefused(res) {
 // "PIN incorrect" for as long as the PIN is wrong. Rejects with
 // Error('pin_needed') when the dialog is cancelled (err.response is the 401),
 // and with fetch's own error when no answer came.
-async function pinFetch(path, init = {}) {
+// HZ-993: `pin` is a PIN the caller's own sheet took (the Agent screen's File
+// items). It is sent on the one request and the answer comes back as it is:
+// a wrong PIN's 401 is the caller's to show, and the dialog never opens.
+async function pinFetch(path, init = {}, { pin: typed = null } = {}) {
   const send = (pin) =>
     fetch(`${API_BASE}${path}`, {
       ...init,
       headers: { ...init.headers, 'x-horizon-csrf': '1', ...(pin ? { 'x-human-key': pin } : {}) },
     })
+  if (typed) {
+    const answered = await send(typed)
+    if (answered.ok && !pinSessionLikelyVerified()) pinVerifiedUntil = 'yes'
+    else if (await pinRefused(answered)) pinVerifiedUntil = null
+    return answered
+  }
   let res = await send(null)
   let retry = false
   while (await pinRefused(res)) {
@@ -387,16 +396,16 @@ async function pinFetch(path, init = {}) {
 
 // A PIN-protected request with a JSON body. A GET carries no body: fetch
 // refuses one.
-function pinSend(path, method, body) {
-  if (method === 'GET' || body === undefined) return pinFetch(path, { method })
-  return pinFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) })
+function pinSend(path, method, body, opts = {}) {
+  if (method === 'GET' || body === undefined) return pinFetch(path, { method }, opts)
+  return pinFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }, opts)
 }
 
 // Resolves to the Response, or null when no answer came. A cancelled dialog
 // resolves to the server's 401, so the caller reports it like any refusal.
-async function gatePost(path, body, method = 'POST') {
+async function gatePost(path, body, method = 'POST', opts = {}) {
   try {
-    return await pinSend(path, method, method === 'GET' ? undefined : body)
+    return await pinSend(path, method, method === 'GET' ? undefined : body, opts)
   } catch (err) {
     if (err.message === 'pin_needed') return err.response
     return null
@@ -509,6 +518,43 @@ export async function applyChangeSet(id, hash) {
   const data = await res.json().catch(() => ({}))
   if (res.ok || (res.status === 502 && Array.isArray(data.steps))) return data
   throw new Error(data.error || `HTTP ${res.status}`)
+}
+
+// HZ-993: the Agent screen's Create Plan — a Plan in the project and its
+// revision 1 ({ ok, id, revision }). PIN-protected through pinFetch, so the
+// dialog opens only while the session is not PIN-verified. Rejects like
+// gateAction: Error('pin_needed'), Error('network') or the server's error
+// code with `status`.
+export async function createAgentPlan(projectId, fields) {
+  const res = await pinSend(`/projects/${encodeURIComponent(projectId)}/agent/plans`, 'POST', fields).catch(networkOrPin)
+  if (!res) throw new Error('network')
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
+  return data
+}
+
+// HZ-992's conversation with the project's agent, as the Agent screen holds
+// it: one owner message queued (202 { turnId, status }), and one turn read
+// back ({ status: pending | done | failed, reply, notes, changeSetId, error }).
+// Both reject with the server's error code and `status`, or Error('network').
+async function agentRequest(path, init = {}) {
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers: { ...init.headers, 'x-horizon-csrf': '1' } }).catch(() => null)
+  if (!res) throw new Error('network')
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
+  return data
+}
+
+export function sendAgentMessage(projectId, text) {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  })
+}
+
+export function getAgentTurn(projectId, turnId) {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/messages/${encodeURIComponent(turnId)}`)
 }
 
 // pinFetch's rejection, for a caller that reports a lost answer as
@@ -1148,7 +1194,8 @@ function designApproval(item, designSkipReason) {
 // HZ-991: so is `filedSubset`, the drafts (seqs) to file now — the rest are
 // held; null (the default) files every in-scope draft.
 // HO-853: `designSkipReason` is "Approve without design"'s reason (HO-852).
-export async function approveGate(id, notes, { filedAutopilot = 'default', filedSubset = null, designSkipReason = null } = {}) {
+// HZ-993: `pin`, a PIN the Agent screen's File items sheet took (pinFetch).
+export async function approveGate(id, notes, { filedAutopilot = 'default', filedSubset = null, designSkipReason = null, pin = null } = {}) {
   const item = items.find((it) => it.id === id)
   if (!item) return { ok: false }
   // Approving "Accept the code" merges the PR server-side. If GitHub refuses
@@ -1178,7 +1225,7 @@ export async function approveGate(id, notes, { filedAutopilot = 'default', filed
       : {}),
   }
   // HZ-711: an approve is a move too, from the gate by its permanent key.
-  const res = await gatePost(`/items/${id}/move`, { action: 'approve', from: item.currentStepKey ?? stepKeyAt(item.cursor), ...body })
+  const res = await gatePost(`/items/${id}/move`, { action: 'approve', from: item.currentStepKey ?? stepKeyAt(item.cursor), ...body }, 'POST', { pin })
   if (!res) return { ok: false }
   const data = await res.json().catch(() => ({ ok: false }))
   if (!res.ok && res.status !== 401 && item.pr_url && !data.premerge) {
@@ -1435,8 +1482,9 @@ export function unlinkPlanMember(planId, itemId) {
 // project. Both need the gate PIN and reject like gateAction; a refusal
 // also carries the `draft` (and `needs`) it names. The Plan's list comes back
 // on the board feed.
-export async function fileHeldDrafts(planId, seqs) {
-  const res = await pinSend(`/items/${encodeURIComponent(planId)}/held/file`, 'POST', { seqs }).catch(networkOrPin)
+// HZ-993: `pin`, as approveGate's.
+export async function fileHeldDrafts(planId, seqs, { pin = null } = {}) {
+  const res = await pinSend(`/items/${encodeURIComponent(planId)}/held/file`, 'POST', { seqs }, { pin }).catch(networkOrPin)
   if (!res) throw new Error('network')
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
