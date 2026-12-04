@@ -179,7 +179,7 @@ def test_metric_1_a_turn_routed_to_no_project_gets_no_project_hub_or_item(monkey
 
     call = model.calls[0]
     assert call["session_id"] == "sess-shared"
-    assert "cwd" not in call and "add_dirs" not in call
+    assert call["cwd"] is None and call["add_dirs"] is None
     assert all(str(path) not in json.dumps(call) for path in hubs.values())
     assert "Local demo item" in call["prompt"]
     for it in SNAP["items"]:

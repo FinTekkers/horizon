@@ -755,7 +755,14 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
     None), with one lossless retry. Returns ((reply, actions, notes,
     gate_options), parse_notes); raises when no valid reply came back."""
     reply_raw = run_agent(
-        prompt, agent=CONCIERGE_MODEL_AGENT, session_id=state.session_id(project_id), append_system=ROLE_PROMPT, **fence
+        prompt,
+        agent=CONCIERGE_MODEL_AGENT,
+        session_id=state.session_id(project_id),
+        append_system=ROLE_PROMPT,
+        cwd=fence.get("cwd"),
+        add_dirs=fence.get("add_dirs"),
+        allowed_tools=fence.get("allowed_tools"),
+        disallowed_tools=fence.get("disallowed_tools"),
     )
     state.save_session(reply_raw.get("session_id"), project_id)
 
@@ -771,12 +778,18 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
             agent=CONCIERGE_MODEL_AGENT,
             session_id=state.session_id(project_id),
             append_system=ROLE_PROMPT,
-            **fence,
+            cwd=fence.get("cwd"),
+            add_dirs=fence.get("add_dirs"),
+            allowed_tools=fence.get("allowed_tools"),
+            disallowed_tools=fence.get("disallowed_tools"),
         )
         state.save_session(retry.get("session_id"), project_id)
         return retry["result"]
 
-    return parse_agent_reply(reply_raw["result"], retry_once, validate=validate_reply)
+    (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
+        reply_raw["result"], retry_once, validate=validate_reply
+    )
+    return (reply, actions, notes, gate_options), parse_notes
 
 
 def process_message(
