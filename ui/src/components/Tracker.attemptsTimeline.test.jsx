@@ -95,3 +95,13 @@ test('metric 2: attempt 3 running — the timeline mounts on the implement card'
   expect(within(region).getByRole('heading', { name: 'Attempts (3)' })).toBeTruthy()
   await vi.waitFor(() => expect(getItemAttempts).toHaveBeenCalledWith('HZ-983'))
 })
+
+// Owner, 4 Dec: the timeline never disappears once shown. LS-246's four
+// implement attempts were all cancelled, so it had no finished output, and
+// pausing ended the active run: the old guess fell to 0 and hid the timeline.
+test('LS-246: four cancelled attempts, paused, nothing running — the timeline still mounts', async () => {
+  const { container } = renderTracker({ cursor: IMPL, paused: true, activeRun: null, stepOutputs: {}, implementAttempts: 4 })
+  const region = within(implementCard(container)).getByRole('region', { name: 'Attempts' })
+  expect(within(region).getByRole('heading', { name: 'Attempts (4)' })).toBeTruthy()
+  await vi.waitFor(() => expect(getItemAttempts).toHaveBeenCalledWith('HZ-983'))
+})

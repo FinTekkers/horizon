@@ -218,6 +218,19 @@ test('R2: a queued retry with nothing new says so', async () => {
   assert.deepEqual(rows[1].inputs, [])
 })
 
+test('LS-246: the item view counts cancelled implement attempts, so a paused item keeps its timeline', () => {
+  item('LS-X', IMPLEMENT)
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    run('LS-X', IMPLEMENT, { attempt, status: 'cancelled', started: day(`1${attempt}:00:00`), ended: day(`1${attempt}:30:00`) })
+  }
+  db.prepare("UPDATE work_item SET paused = 1 WHERE id = 'LS-X'").run()
+  const view = store.itemViewById('LS-X')
+  assert.equal(view.activeRun, null)
+  assert.equal(view.implementAttempts, 4)
+  item('LS-Y', IMPLEMENT)
+  assert.equal('implementAttempts' in store.itemViewById('LS-Y'), false, 'absent below 2, so other payloads are unchanged')
+})
+
 test('guardrail 1: the route writes nothing', async () => {
   githubTestHooks.setCompareForTest(LM522_COMPARE)
   const beforeCounts = tableCounts()
