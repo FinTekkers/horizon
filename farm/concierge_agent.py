@@ -86,6 +86,8 @@ PRIORITIES = priorities.PRIORITIES
 ALLOWED_ACTIONS = ("set_priority", "feedback", "propose_change_set")
 CHANGE_SET_FIELDS = ("outcome", "metric", "guardrails")
 CHANGE_SET_FIELD_MAX = 20000
+# How much of each Plan field a project turn's prompt shows.
+PLAN_PROMPT_CHARS = 2000
 # The WhatsApp-only actions: each needs the sender's approver jid, which a
 # web or hand-off turn does not have.
 WHATSAPP_ACTIONS = ("set_priority", "feedback")
@@ -364,9 +366,9 @@ def _plan_lines(found: dict) -> list[str]:
     draft = (found.get("draft") or {}).get("doc") or {}
     lines = [
         f"Plan {found['itemId']} as it stands:",
-        f"  outcome: {(plan.get('outcome') or '(empty)')[:2000]}",
-        f"  success metric: {(plan.get('metric') or '(empty)')[:2000]}",
-        f"  guardrails: {(plan.get('guardrails') or '(empty)')[:2000]}",
+        f"  outcome: {(plan.get('outcome') or '(empty)')[:PLAN_PROMPT_CHARS]}",
+        f"  success metric: {(plan.get('metric') or '(empty)')[:PLAN_PROMPT_CHARS]}",
+        f"  guardrails: {(plan.get('guardrails') or '(empty)')[:PLAN_PROMPT_CHARS]}",
     ]
     for d in (draft.get("items") or [])[:20]:
         revises = f" (revises {d['revises']})" if d.get("revises") else ""
