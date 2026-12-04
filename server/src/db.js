@@ -2140,6 +2140,50 @@ db.exec(`
     BEGIN SELECT RAISE(ABORT, 'plan_change_set is append-only'); END;
 `)
 
+// HZ-990: the owner's one-PIN approval of a change set
+// (server/src/changeSetApproval.js) and the ledger of its apply
+// (server/src/changeSetApply.js). An approval binds the gate PIN to one set's
+// content hash and expires after CHANGE_SET_APPROVAL_TTL_MIN. "Once" is the
+// two partial indexes: one open approval per set, and one consumed. An
+// approval that expired unused is voided when the set is approved again.
+// The ledger has one row per step (edit, send-back, follow-up), keyed by the
+// set rather than the approval, so a step done under an expired approval is
+// never redone under the next one. Additive: both tables start empty and no
+// stored field anywhere is rewritten.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS change_set_approval (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id        TEXT    NOT NULL REFERENCES work_item(id),
+    set_hash       TEXT    NOT NULL,
+    revision       INTEGER NOT NULL,
+    user_id        TEXT    NOT NULL,
+    approver       TEXT    NOT NULL,
+    approved_at_ms INTEGER NOT NULL,
+    expires_at_ms  INTEGER NOT NULL,
+    consumed_at_ms INTEGER,
+    voided_at_ms   INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS change_set_approval_open
+    ON change_set_approval (plan_id, set_hash) WHERE consumed_at_ms IS NULL AND voided_at_ms IS NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS change_set_approval_consumed
+    ON change_set_approval (plan_id, set_hash) WHERE consumed_at_ms IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS change_set_apply_step (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id     TEXT    NOT NULL REFERENCES work_item(id),
+    set_hash    TEXT    NOT NULL,
+    step_key    TEXT    NOT NULL,
+    approval_id INTEGER NOT NULL REFERENCES change_set_approval(id),
+    item_id     TEXT    NOT NULL REFERENCES work_item(id),
+    action      TEXT    NOT NULL CHECK (action IN ('edit','send_back','follow_up')),
+    status      TEXT    NOT NULL CHECK (status IN ('running','done','skipped','failed')),
+    detail      TEXT,
+    child_id    TEXT,
+    updated_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (plan_id, set_hash, step_key)
+  );
+`)
+
 // HZ-509: the owner's per-screen screenshot approvals at Accept the code
 // (server/src/screenshots.js). `fingerprint` is built from the git blob shas
 // the owner saw; an approval counts only while it still matches the latest

@@ -13,7 +13,7 @@
 // with a farm (FARM_URL). farmd is the sl Tracker's only implementation, so
 // with no farm configured every sl tracker method stays the HO-870
 // backend_not_implemented placeholder and nothing falls back to GitHub. The
-// six GitHub-shaped tracker helpers (issue bodies and labels) always throw;
+// seven GitHub-shaped tracker helpers (issue bodies and labels) always throw;
 // their call sites run only for an item with a GitHub issue.
 //
 // HO-877: vcs.land on a server with a farm is backends/sl/vcs.js. Only the

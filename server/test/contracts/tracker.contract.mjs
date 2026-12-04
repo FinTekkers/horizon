@@ -45,6 +45,8 @@ export const TRACKER_METHODS = Object.freeze([
   'pushIssueScope',
   'getIssueBody',
   'patchIssueBodyLines',
+  // HZ-990: a change set's whole-section edit.
+  'patchIssueBodySections',
   'setPriorityLabel',
   'setAutopilotOffLabel',
   'findSplitIssue',

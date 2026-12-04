@@ -352,7 +352,10 @@ test('the document is small enough that no internal surface slipped in', () => {
   // two approved plan-revisions routes add 2.5 KB, so the line is 160 KB.
   // HZ-989 (4 Dec 2026): 156.6 KB on main; its plan-change-sets read adds
   // 1.6 KB (158.2 KB), under the line.
+  // HZ-990 (4 Dec 2026): 158.2 KB on main; its three approved change-set
+  // routes (preview, approve, apply) add 3 KB with only the statuses a caller
+  // acts on documented (161.2 KB), so the line moves to 165 KB.
   const bytes = Buffer.byteLength(JSON.stringify(spec))
   assert.ok(bytes > 5_000, `the document is only ${bytes} bytes — it is probably empty`)
-  assert.ok(bytes < 160_000, `the document is ${bytes} bytes; check what was added`)
+  assert.ok(bytes < 165_000, `the document is ${bytes} bytes; check what was added`)
 })

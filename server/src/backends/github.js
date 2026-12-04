@@ -60,6 +60,7 @@ import {
   mergePr,
   parseRepo,
   patchIssueBodyLines,
+  patchIssueBodySections,
   pollComments,
   pollOnce,
   pollRepo,
@@ -110,6 +111,8 @@ export const githubAdapters = Object.freeze({
     pushIssueScope,
     getIssueBody,
     patchIssueBodyLines,
+    // HZ-990: a change set's whole-section edit.
+    patchIssueBodySections,
     setPriorityLabel,
     setAutopilotOffLabel,
     findSplitIssue,

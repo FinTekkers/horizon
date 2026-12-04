@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { PLAN_REVISION_FIELDS, lineDiff } from '../../../domain/js/planRevision.js'
 import { parseStoredUtc } from '../../../domain/js/runTime.js'
 import { createPlanRevision, getPlanRevisions } from '../api'
+import ChangeSetPanel from './ChangeSetDialog'
 
 // HZ-988: a Plan's Revisions panel — every change of direction on its
 // outcome, changes list, metric and guardrails, newest first, each with its
@@ -207,6 +208,7 @@ export default function PlanRevisions({ item }) {
               <RevisionRow key={revision.revision} revision={revision} open={k < 2} />
             ))}
           </ol>
+          <ChangeSetPanel planId={item.id} refreshKey={revisions[0].revision} />
           <p className="plan-revisions__info">
             Edits to the drafts in <strong>Items</strong> are versioned on their own and do not create a revision. A revision never files or
             edits an item; only an approved change set does.

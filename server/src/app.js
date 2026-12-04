@@ -90,6 +90,8 @@ import { importProject } from './importProject.js'
 import * as planDraft from './planDraft.js'
 import * as planRevision from './planRevision.js'
 import * as planChangeSet from './planChangeSet.js'
+import * as changeSetApproval from './changeSetApproval.js'
+import { applyChangeSet, checkSet, previewChangeSet } from './changeSetApply.js'
 import * as screenshots from './screenshots.js'
 import { filedMap } from './planFiling.js'
 import { planProgress } from './planProgress.js'
@@ -394,6 +396,20 @@ function memberView(board, viewer, parents, userId) {
 // session, so it never rides on an earlier verify. Every request must also be
 // same-origin (sameOrigin below): a cross-site one gets 403 even with the PIN.
 function humanAuthorized(request, reply) {
+  return pinAuthorized(request, reply, { allowVerifiedSession: true })
+}
+
+// HZ-990: a change set's approval needs the PIN itself, every time — a
+// verified 12h session alone gets 401 set_pin_required. A correct PIN here
+// never marks the session verified, so the 12h session for other gates is
+// exactly as it was; a wrong one locks the session, as humanAuthorized does.
+function setPinAuthorized(request, reply) {
+  return pinAuthorized(request, reply, { allowVerifiedSession: false })
+}
+
+// The one core of both PIN guards, so neither can drift from the session and
+// same-origin rules.
+function pinAuthorized(request, reply, { allowVerifiedSession }) {
   if (request.auth?.via !== 'session') {
     reply.code(401).send({ error: 'human_gate_key_required' })
     return false
@@ -407,15 +423,32 @@ function humanAuthorized(request, reply) {
   const pin = request.headers['x-human-key']
   if (pin) {
     if (auth.verifyGatePin(request.user.id, pin)) {
-      auth.markSessionPinVerified(token)
+      if (allowVerifiedSession) auth.markSessionPinVerified(token)
       return mintHumanProof({ userId: request.user.id })
     }
     auth.lockSession(token)
+  } else if (!allowVerifiedSession) {
+    reply.code(401).send({ error: 'set_pin_required' })
+    return false
   } else if (origin === 'ok' && auth.isSessionPinVerified(token)) {
     return mintHumanProof({ userId: request.user.id })
   }
   reply.code(401).send({ error: 'human_gate_key_required' })
   return false
+}
+
+// HZ-990: a browser session on a same-origin request, with no PIN: the apply
+// of a change set, whose proof is the live approval the PIN made.
+function sameOriginSession(request, reply) {
+  if (request.auth?.via !== 'session') {
+    reply.code(401).send({ error: 'session_required' })
+    return false
+  }
+  if (sameOrigin(request) !== 'ok') {
+    reply.code(403).send({ error: 'cross_site_refused' })
+    return false
+  }
+  return true
 }
 
 // HZ-704: the one owner of the same-origin rule for PIN-protected routes.
@@ -1543,6 +1576,86 @@ export function buildApp({
       const result = planChangeSet.listChangeSets(request.params.id)
       if (result.error) return planRevisionError(reply, result.error)
       return result
+    },
+  )
+
+  // HZ-990: one change set, approved with one gate PIN and applied
+  // (changeSetApproval.js, changeSetApply.js). The GET is what the approval
+  // dialog shows. The approve needs the PIN itself (setPinAuthorized) and
+  // binds it to the set's hash; the apply then needs only the same user's
+  // same-origin session and that live approval, so a retry asks for no PIN.
+  // Every refusal is answered before anything is written.
+  const CHANGE_SET_STATUS = {
+    not_found: 404,
+    not_a_plan: 422,
+    set_changed: 409,
+    already_approved: 409,
+    no_approval: 409,
+    approval_consumed: 409,
+    apply_in_progress: 409,
+    approval_expired: 410,
+  }
+  const changeSetError = (reply, error) => reply.code(CHANGE_SET_STATUS[error] ?? 500).send({ error })
+  const changeSetParams = {
+    type: 'object',
+    required: ['id', 'hash'],
+    properties: { id: { type: 'string', minLength: 1 }, hash: { type: 'string', pattern: '^[0-9a-f]{64}$' } },
+  }
+  fastify.get(
+    '/api/items/:id/plan-change-sets/:hash',
+    { config: { scope: 'member:item' }, schema: { params: changeSetParams, response: { 200: OK_OBJECT, 404: ERROR_OBJECT } } },
+    (request, reply) => {
+      const result = previewChangeSet(request.params.id, request.params.hash, request.user?.id)
+      if (result.error) return changeSetError(reply, result.error)
+      return result.preview
+    },
+  )
+
+  fastify.post(
+    '/api/items/:id/plan-change-sets/:hash/approve',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: changeSetParams,
+        body: { type: 'object', required: ['revision'], additionalProperties: false, properties: { revision: { type: 'integer', minimum: 1 } } },
+        response: { 200: OK_OBJECT, 401: ERROR_OBJECT, 409: ERROR_OBJECT },
+        security: HUMAN_GATE_SECURITY,
+      },
+    },
+    (request, reply) => {
+      if (!setPinAuthorized(request, reply)) return
+      const { id, hash } = request.params
+      const checked = checkSet(id, hash)
+      if (checked.error) return changeSetError(reply, checked.error)
+      if (checked.set.revision !== request.body.revision) return changeSetError(reply, 'set_changed')
+      const result = changeSetApproval.approve({ planId: id, setHash: hash, revision: checked.set.revision, userId: request.user.id, approver: actorOf(request) })
+      if (result.error) return changeSetError(reply, result.error)
+      return { approval: changeSetApproval.approvalView(result.approval, request.user.id) }
+    },
+  )
+
+  fastify.post(
+    '/api/items/:id/plan-change-sets/:hash/apply',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: changeSetParams,
+        response: { 200: OK_OBJECT, 409: ERROR_OBJECT, 410: ERROR_OBJECT, 502: OK_OBJECT },
+      },
+    },
+    async (request, reply) => {
+      if (!sameOriginSession(request, reply)) return
+      const result = await applyChangeSet(
+        { planId: request.params.id, setHash: request.params.hash, userId: request.user.id },
+        {
+          trackerFor: (item) => forItem(item).tracker,
+          gateActions,
+          spawnItems,
+          proof: mintHumanProof({ userId: request.user.id }),
+        },
+      )
+      if (result.error) return changeSetError(reply, result.error)
+      return reply.code(result.done ? 200 : 502).send(result)
     },
   )
 

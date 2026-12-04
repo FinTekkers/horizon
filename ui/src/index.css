@@ -1455,6 +1455,50 @@ button { font-family: var(--font-sans); }
   .plan-revisions__chips { margin-left: 0; }
 }
 
+/* HZ-990: the latest change set under Revisions, and its one-PIN dialog — a
+   bottom sheet on a phone. */
+.change-set { border: 1px solid var(--border); border-radius: 14px; background: var(--surface-alt); padding: 14px 16px; margin-top: 14px; }
+.change-set__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.change-set__head .btn-outline { min-height: 44px; }
+.change-set__status-line { font: 700 14px var(--font-sans); color: var(--deep); }
+.change-set__meta { font: 500 12px var(--font-sans); color: var(--text-secondary); margin-top: 2px; }
+.change-set__lines { list-style: none; margin: 12px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.change-set__line { display: flex; align-items: baseline; gap: 10px; padding: 8px 12px; font: 500 13px var(--font-sans); color: var(--ink); min-width: 0; }
+.change-set__line + .change-set__line { border-top: 1px solid var(--border); }
+.change-set__line--skipped { background: var(--warning-bg); }
+.change-set__line--failed { background: var(--danger-bg); }
+.change-set__type { flex: none; font: 700 11px var(--font-sans); background: var(--chip); color: var(--deep); border-radius: 6px; padding: 2px 8px; }
+.change-set__type--send_back { background: var(--warning-bg); color: var(--warning-ink); }
+.change-set__type--follow_up { background: var(--success-bg); color: var(--success-ink); }
+.change-set__item { min-width: 0; overflow-wrap: anywhere; }
+.change-set__key, .change-set__hash { font: 500 12px var(--font-mono); color: var(--primary); }
+.change-set__detail, .change-set__status { color: var(--text-secondary); }
+.change-set__flag, .change-set__skip { display: block; font: 600 12px var(--font-sans); margin-top: 2px; }
+.change-set__flag { color: var(--warning-ink); }
+.change-set__skip { color: var(--danger-ink); }
+.change-set__counts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: 700 12px var(--font-sans); color: var(--deep); margin: 14px 0 0; }
+.change-set__pill--skip { background: var(--danger-bg); color: var(--danger-ink); border-radius: 999px; padding: 2px 10px; }
+.change-set__flags { margin-top: 12px; background: var(--warning-bg); border: 1px solid var(--warning); border-radius: 10px; padding: 10px 14px; font: 500 13px var(--font-sans); color: var(--ink); }
+.change-set__flags ul { margin: 6px 0 0; padding-left: 18px; }
+.change-set__flags-title { font: 700 11px var(--font-sans); letter-spacing: 0.4px; text-transform: uppercase; color: var(--warning-ink); }
+.change-set__no-flags { margin: 12px 0 0; background: var(--success-bg); color: var(--success-ink); border-radius: 10px; padding: 10px 14px; font: 600 13px var(--font-sans); }
+.change-set__read { margin-top: 12px; min-height: 44px; }
+.change-set__note { font: 500 13px var(--font-sans); color: var(--muted); margin: 12px 0 0; }
+.change-set__promises { margin: 10px 0 0; padding-left: 18px; font: 500 12px var(--font-sans); color: var(--text-secondary); line-height: 1.5; }
+/* Doubled classes: .composer and .composer__panel come later in this file. */
+.composer__panel.change-set-dialog__panel { width: 540px; max-height: 90vh; overflow-y: auto; }
+.change-set-dialog .composer__actions { position: sticky; bottom: -24px; background: var(--surface); padding: 8px 0; }
+.change-set-dialog .composer__actions button { min-height: 44px; }
+@media (max-width: 760px) {
+  .composer.change-set-dialog { align-items: flex-end; padding: 0; }
+  .composer__panel.change-set-dialog__panel {
+    width: 100%; max-width: 100%; max-height: 92vh; border-radius: 20px 20px 0 0;
+    padding: 20px 18px calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  .change-set-dialog .composer__actions { bottom: calc(-20px - env(safe-area-inset-bottom, 0px)); }
+  .change-set-dialog .composer__actions button { flex: 1; }
+}
+
 /* ===== Stepper ===== */
 .phase { margin-bottom: 18px; }
 .phase__head { display: flex; align-items: center; gap: 9px; margin-bottom: 6px; }

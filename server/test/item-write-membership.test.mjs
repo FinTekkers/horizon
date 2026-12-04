@@ -149,6 +149,9 @@ const PLAN_DRAFT_DOC = JSON.parse(readFileSync(join(REPO_ROOT, 'domain/fixtures/
 const MEMBER_ITEM_ROUTES = {
   'PUT /api/items/:id/plan-draft': { payload: { base_version: 1, doc: PLAN_DRAFT_DOC } },
   'POST /api/items/:id/plan-revisions': { payload: {} },
+  // HZ-990: approve and apply one change set.
+  'POST /api/items/:id/plan-change-sets/:hash/approve': { payload: { revision: 1 } },
+  'POST /api/items/:id/plan-change-sets/:hash/apply': {},
   'POST /api/items/:id/screenshots/approve': { payload: { commit: 'abc123', all: true } },
   'POST /api/items/:id/job/stop': {},
   'POST /api/items/:id/job/resume': {},
@@ -186,6 +189,7 @@ const fillUrl = (url, id) =>
     .replace(':askId', '1')
     .replace(':substepId', 'design-screens')
     .replace(':itemId', 'HZ-1')
+    .replace(':hash', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
 
 // An approve at the gate the item is at, through POST /move (HZ-712).
 const approve = (id, who, headers) => post(`/api/items/${id}/move`, who, { action: 'approve', from: stepKeyAt(PRIORITIZE_GATE) }, headers)
@@ -211,7 +215,7 @@ test('metric 1: a non-member gets exactly 404 on every member:item route; nothin
     .filter((r) => r.scope === 'member:item' && r.method !== 'GET' && r.method !== 'HEAD')
     .map((r) => `${r.method} ${r.url}`)
   assert.deepEqual(routes.sort(), Object.keys(MEMBER_ITEM_ROUTES).sort())
-  assert.equal(routes.length, 28) // HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members; HZ-988: + POST /api/items/:id/plan-revisions
+  assert.equal(routes.length, 30) // HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members; HZ-988: + POST /api/items/:id/plan-revisions; HZ-990: + POST /api/items/:id/plan-change-sets/:hash/approve and /apply
 
   const overlapBefore = overlapCalls
   const before = snapshot()

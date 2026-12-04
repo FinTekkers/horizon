@@ -238,6 +238,8 @@ const READ_CASES = {
   'GET /api/items/:id/plan-revisions': { expect: '404', url: `${ITEM}/plan-revisions`, owner: 422 },
   // HZ-989: 422 not_a_plan, as plan-revisions.
   'GET /api/items/:id/plan-change-sets': { expect: '404', url: `${ITEM}/plan-change-sets`, owner: 422 },
+  // HZ-990: one change set's preview — 422 not_a_plan, as plan-change-sets.
+  'GET /api/items/:id/plan-change-sets/:hash': { expect: '404', url: `${ITEM}/plan-change-sets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, owner: 422 },
   'GET /api/items/:id/screenshots': { expect: '404', url: `${ITEM}/screenshots`, owner: 200 },
   'GET /api/items/:id/screenshots/:screen/:kind': { expect: '404', url: `${ITEM}/screenshots/home/new`, owner: 200 },
   // HZ-921: ISOA-1 is not at its last step, so the owner gets { visible: false }.
@@ -331,6 +333,9 @@ const WRITE_CASES = {
   'PUT /api/items/:id/steps/:stepIndex/provider': { expect: '404', url: `${ITEM}/steps/0/provider`, body: { provider: 'default' }, owner: 200 },
   'PUT /api/items/:id/plan-draft': { expect: '404', url: `${ITEM}/plan-draft`, body: { base_version: 1, doc: PLAN_DOC }, owner: 404 }, // no_plan_draft, as the GET
   'POST /api/items/:id/plan-revisions': { expect: '404', url: `${ITEM}/plan-revisions`, body: {}, owner: 422 }, // not_a_plan, as the GET
+  // HZ-990: approve and apply a change set — 422 not_a_plan, as the GET.
+  'POST /api/items/:id/plan-change-sets/:hash/approve': { expect: '404', url: `${ITEM}/plan-change-sets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/approve`, body: { revision: 1 }, owner: 422 },
+  'POST /api/items/:id/plan-change-sets/:hash/apply': { expect: '404', url: `${ITEM}/plan-change-sets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/apply`, owner: 422 },
   'POST /api/items/:id/autopilot-off': { expect: '404', url: `${ITEM}/autopilot-off`, body: { off: true }, owner: 409 }, // no_github_issue: the seeded items have no issue
   // 409 no_job / nothing_to_resume / no_pr: states the seeded item is not in.
   'POST /api/items/:id/job/stop': { expect: '404', url: `${ITEM}/job/stop`, owner: 409 },

@@ -464,6 +464,53 @@ export async function createPlanRevision(id, fields = {}) {
   return data
 }
 
+// HZ-989: a Plan's change sets, newest revision first.
+export async function getPlanChangeSets(id) {
+  const res = await fetch(`${API_BASE}/items/${encodeURIComponent(id)}/plan-change-sets`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+  return data.changeSets
+}
+
+// HZ-990: what the approval dialog shows for one change set — its lines,
+// content-loss flags, hand-edited items, approval and apply result.
+export async function getChangeSet(id, hash) {
+  const res = await fetch(`${API_BASE}/items/${encodeURIComponent(id)}/plan-change-sets/${encodeURIComponent(hash)}`)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+  return data
+}
+
+// HZ-990: approves one change set with the gate PIN typed in its dialog. Not
+// pinFetch: this PIN is asked for every set, never taken from the 12h
+// session, and goes only in this one request's x-human-key header. Rejects
+// with the server's error code ('human_gate_key_required' for a wrong PIN).
+export async function approveChangeSet(id, hash, { revision, pin }) {
+  const res = await fetch(`${API_BASE}/items/${encodeURIComponent(id)}/plan-change-sets/${encodeURIComponent(hash)}/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-human-key': pin },
+    body: JSON.stringify({ revision }),
+  }).catch(() => null)
+  if (!res) throw new Error('network')
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+  return data
+}
+
+// HZ-990: applies an approved change set, or retries what is left of it. No
+// PIN: the live approval is the proof. Resolves the result — also a 502's,
+// whose `failed` names the step that stopped it; rejects with an error code.
+export async function applyChangeSet(id, hash) {
+  const res = await fetch(`${API_BASE}/items/${encodeURIComponent(id)}/plan-change-sets/${encodeURIComponent(hash)}/apply`, {
+    method: 'POST',
+    headers: { 'x-horizon-csrf': '1' },
+  }).catch(() => null)
+  if (!res) throw new Error('network')
+  const data = await res.json().catch(() => ({}))
+  if (res.ok || (res.status === 502 && Array.isArray(data.steps))) return data
+  throw new Error(data.error || `HTTP ${res.status}`)
+}
+
 // pinFetch's rejection, for a caller that reports a lost answer as
 // Error('network'): Error('pin_needed') is passed on, anything else is null.
 function networkOrPin(err) {
