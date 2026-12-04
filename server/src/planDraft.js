@@ -15,6 +15,7 @@
 // any draft is filed the draft is never editable again.
 
 import { db } from './db.js'
+import { spawnFields } from './store.js'
 import { validatePlanDraft } from '../../domain/js/planDraft.js'
 import { REASON } from '../../domain/js/reasons.js'
 import { APPROVE_FILE_GATE_INDEX, PLAN_DRAFT_STEP_INDEX, isAbandoned, isClosed } from '../../domain/js/lifecycle.js'
@@ -24,10 +25,15 @@ const loadItem = (itemId) =>
 const latestRow = (itemId) =>
   db.prepare('SELECT * FROM plan_draft WHERE item_id = ? ORDER BY version DESC LIMIT 1').get(itemId)
 
-// The server's context for the real-key and repo rules. A Plan may file in
-// any repo its project connects, plus its own; a real key counts in free text
-// only if its prefix is a connected repo's. HZ-463's review reads the same
-// context (server/src/planReview.js).
+// HZ-989: the Plan's live members — filed or linked, never unlinked or
+// abandoned — the only keys a draft's `revises` or the `unlink` list may name.
+const liveMemberIds = (planId) =>
+  new Set(spawnFields(planId).spawned.filter((m) => m.memberState !== 'unlinked' && !m.abandoned).map((m) => m.id))
+
+// The server's context for the real-key, repo and member rules. A Plan may
+// file in any repo its project connects, plus its own; a real key counts in
+// free text only if its prefix is a connected repo's. HZ-463's review reads
+// the same context (server/src/planReview.js).
 export function draftKeyContext(item) {
   const projectRepos = item.project_id
     ? db.prepare('SELECT repo FROM project_repo WHERE project_id = ?').all(item.project_id).map((r) => r.repo)
@@ -37,6 +43,7 @@ export function draftKeyContext(item) {
     knownRepos: [...projectRepos, ...(item.repo ? [item.repo] : [])],
     keyPrefixes: db.prepare('SELECT prefix FROM project_repo').all().map((r) => r.prefix),
     keyExists: (key) => !!exists.get(key),
+    memberIds: liveMemberIds(item.id),
   }
 }
 

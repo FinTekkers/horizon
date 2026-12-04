@@ -45,8 +45,8 @@ function build(c) {
   return doc
 }
 
-const { knownRepos, keyPrefixes, existingKeys } = fixtures.context
-const serverContext = { knownRepos, keyPrefixes, keyExists: (key) => existingKeys.includes(key) }
+const { knownRepos, keyPrefixes, existingKeys, memberIds } = fixtures.context
+const serverContext = { knownRepos, keyPrefixes, keyExists: (key) => existingKeys.includes(key), memberIds: new Set(memberIds) }
 
 for (const c of fixtures.cases) {
   test(`case: ${c.case}`, () => {
@@ -70,8 +70,8 @@ for (const c of fixtures.cases) {
 
 test('the fixtures cover every error code both bindings share, and the server-only ones', () => {
   const codes = new Set(fixtures.cases.filter((c) => c.expect).map((c) => c.expect.code))
-  const shared = ['invalid_shape', 'duplicate_id', 'self_dep', 'unknown_dep', 'cycle', 'lane_kind_mismatch', 'unknown_ref', 'ref_cycle', 'over_limit']
-  for (const code of [...shared, 'unknown_key', 'unknown_repo']) {
+  const shared = ['invalid_shape', 'duplicate_id', 'self_dep', 'unknown_dep', 'cycle', 'lane_kind_mismatch', 'duplicate_target', 'unknown_ref', 'ref_cycle', 'over_limit']
+  for (const code of [...shared, 'unknown_key', 'unknown_repo', 'not_a_member']) {
     assert.ok(codes.has(code), `no case expects ${code}`)
   }
 })

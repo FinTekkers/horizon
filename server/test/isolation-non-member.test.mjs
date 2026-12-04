@@ -236,6 +236,8 @@ const READ_CASES = {
   'GET /api/items/:id/plan-draft': { expect: '404', url: `${ITEM}/plan-draft`, owner: 404 },
   // HZ-988: 422 not_a_plan — the seeded item is a Change.
   'GET /api/items/:id/plan-revisions': { expect: '404', url: `${ITEM}/plan-revisions`, owner: 422 },
+  // HZ-989: 422 not_a_plan, as plan-revisions.
+  'GET /api/items/:id/plan-change-sets': { expect: '404', url: `${ITEM}/plan-change-sets`, owner: 422 },
   'GET /api/items/:id/screenshots': { expect: '404', url: `${ITEM}/screenshots`, owner: 200 },
   'GET /api/items/:id/screenshots/:screen/:kind': { expect: '404', url: `${ITEM}/screenshots/home/new`, owner: 200 },
   // HZ-921: ISOA-1 is not at its last step, so the owner gets { visible: false }.

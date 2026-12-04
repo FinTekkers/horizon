@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { PLAN_REVISION_FIELDS } from '../../../domain/js/planRevision.js'
+import { PLAN_REVISION_FIELDS, lineDiff } from '../../../domain/js/planRevision.js'
 import { parseStoredUtc } from '../../../domain/js/runTime.js'
 import { createPlanRevision, getPlanRevisions } from '../api'
 
@@ -21,32 +21,6 @@ const RECORD_ERRORS = {
 
 const linesOf = (value) => (Array.isArray(value) ? value : String(value ?? '').split('\n').filter((line) => line.trim()))
 
-// The rows of a line diff from `oldLines` to `newLines`, in order: each kept
-// line once (' '), each removed one ('-') and each added one ('+').
-export function lineDiff(oldLines, newLines) {
-  const n = oldLines.length
-  const m = newLines.length
-  const lcs = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0))
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      lcs[i][j] = oldLines[i] === newLines[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
-    }
-  }
-  const rows = []
-  let i = 0
-  let j = 0
-  while (i < n && j < m) {
-    if (oldLines[i] === newLines[j]) {
-      rows.push({ op: ' ', text: oldLines[i++] })
-      j++
-    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) rows.push({ op: '-', text: oldLines[i++] })
-    else rows.push({ op: '+', text: newLines[j++] })
-  }
-  while (i < n) rows.push({ op: '-', text: oldLines[i++] })
-  while (j < m) rows.push({ op: '+', text: newLines[j++] })
-  return rows
-}
-
 function initialsOf(name) {
   const words = String(name ?? '').trim().split(/\s+/).filter(Boolean)
   if (words.length === 0) return '?'
@@ -59,8 +33,8 @@ const timeText = (stored) => {
   return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(ms)
 }
 
-const OP_LABEL = { ' ': 'unchanged', '-': 'removed', '+': 'added' }
-const OP_MARK = { ' ': '·', '-': '−', '+': '+' }
+const OP_LABEL = { eq: 'unchanged', del: 'removed', add: 'added' }
+const OP_MARK = { eq: '·', del: '−', add: '+' }
 
 function DiffLines({ rows }) {
   return (
@@ -70,7 +44,7 @@ function DiffLines({ rows }) {
           <span className="plan-revisions__mark" aria-label={OP_LABEL[row.op]}>
             {OP_MARK[row.op]}
           </span>
-          {row.op === '-' ? <del>{row.text}</del> : row.op === '+' ? <ins>{row.text}</ins> : <span>{row.text}</span>}
+          {row.op === 'del' ? <del>{row.text}</del> : row.op === 'add' ? <ins>{row.text}</ins> : <span>{row.text}</span>}
         </li>
       ))}
     </ul>
@@ -95,7 +69,7 @@ function FirstRevision({ revision }) {
       {PLAN_REVISION_FIELDS.map((field) => (
         <div className="plan-revisions__field" key={field}>
           <div className="plan-revisions__field-label">{FIELD_LABELS[field]}</div>
-          <DiffLines rows={linesOf(revision[field]).map((text) => ({ op: ' ', text }))} />
+          <DiffLines rows={linesOf(revision[field]).map((text) => ({ op: 'eq', text }))} />
         </div>
       ))}
     </>

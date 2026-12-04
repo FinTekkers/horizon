@@ -93,14 +93,18 @@ test('GET lists revisions newest first, POST records them, and neither writes wo
   assert.deepEqual(empty.json(), { revisions: [] })
   assert.equal(guarded(), before, 'the GET wrote a guarded table')
 
+  // HZ-989: a recorded revision answers with its change set. This fixture's
+  // draft is a titles-only stub, no valid plan_draft, so none is built and the
+  // revision still stands with changeSet: null (plan-change-set-api.test.mjs
+  // covers a built one). A POST that records nothing carries no changeSet.
   const first = await postRevision(undefined)
   assert.equal(first.statusCode, 200)
-  assert.deepEqual(first.json(), { created: true, revision: 1 })
-  assert.deepEqual((await postRevision({ metric: '1. A sharper metric.' })).json(), { created: true, revision: 2 })
+  assert.deepEqual(first.json(), { created: true, revision: 1, changeSet: null })
+  assert.deepEqual((await postRevision({ metric: '1. A sharper metric.' })).json(), { created: true, revision: 2, changeSet: null })
   // A field the body leaves out is the Plan's current value, so revision 3
   // carries the sharper metric forward.
   const third = { metric: '1. A sharper metric.', guardrails: '- A second guardrail.' }
-  assert.deepEqual((await postRevision(third)).json(), { created: true, revision: 3 })
+  assert.deepEqual((await postRevision(third)).json(), { created: true, revision: 3, changeSet: null })
   assert.deepEqual((await postRevision(third)).json(), { created: false, revision: 3 })
   assert.equal(guarded(), before, 'a POST wrote a guarded table')
 

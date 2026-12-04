@@ -1,9 +1,10 @@
 {
-  "$comment": "HZ-448. Plan drafts asserted by BOTH server/test/plan-draft-schema.test.mjs (domain/js/planDraft.js validatePlanDraft) and farm/tests/test_plan_draft.py (domain/py/plan_draft.py validate), so a draft the farm accepts is one the server's shape and dependency checks accept too. Each case edits `base`: `set` replaces the value at a dotted path (numeric parts are list indexes) and `drop` removes one. `expect` is the first error, or null for a valid draft. A `serverOnly` case breaks a rule only the server can check — whether a real key or repo exists — so the JS binding, given `context`, reports it, and the Python binding, which has no database, passes it. HZ-449 adds the optional priority, kind and lane, and the filing rules: lane_kind_mismatch, unknown_ref, ref_cycle and over_limit.",
+  "$comment": "HZ-448. Plan drafts asserted by BOTH server/test/plan-draft-schema.test.mjs (domain/js/planDraft.js validatePlanDraft) and farm/tests/test_plan_draft.py (domain/py/plan_draft.py validate), so a draft the farm accepts is one the server's shape and dependency checks accept too. Each case edits `base`: `set` replaces the value at a dotted path (numeric parts are list indexes) and `drop` removes one. `expect` is the first error, or null for a valid draft. A `serverOnly` case breaks a rule only the server can check — whether a real key or repo exists — so the JS binding, given `context`, reports it, and the Python binding, which has no database, passes it. HZ-449 adds the optional priority, kind and lane, and the filing rules: lane_kind_mismatch, unknown_ref, ref_cycle and over_limit. HZ-989 adds `revises` and `unlink`: a key named twice across them is duplicate_target in both bindings; a key that is no live member of the Plan (`memberIds`) is not_a_member, server-only.",
   "context": {
     "knownRepos": ["FinTekkers/horizon", "FinTekkers/ui-service"],
     "keyPrefixes": ["HZ", "UI"],
-    "existingKeys": ["HZ-446", "HZ-100"]
+    "existingKeys": ["HZ-446", "HZ-100", "HZ-500", "HZ-501"],
+    "memberIds": ["HZ-500", "HZ-501"]
   },
   "base": {
     "items": [
@@ -175,6 +176,29 @@
       "case": "a metric too long once numbered",
       "set": { "items.1.metric": ["Metric line 1: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", "Metric line 2: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", "Metric line 3: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", "Metric line 4: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", "Metric line 5: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"] },
       "expect": { "code": "over_limit", "contains": "#2's metric would be" }
+    },
+    { "case": "a draft that revises a member and an unlink of another", "set": { "items.0.revises": "HZ-500", "unlink": ["HZ-501"] }, "expect": null },
+    {
+      "case": "one member both revised and unlinked",
+      "set": { "items.0.revises": "HZ-500", "unlink": ["HZ-500"] },
+      "expect": { "code": "duplicate_target", "contains": "HZ-500 is named by more than one revises or unlink entry" }
+    },
+    {
+      "case": "two drafts revising one member",
+      "set": { "items.0.revises": "HZ-500", "items.2.revises": "HZ-500" },
+      "expect": { "code": "duplicate_target", "contains": "HZ-500" }
+    },
+    {
+      "case": "a revises key that is an existing item but no member",
+      "set": { "items.1.revises": "HZ-446" },
+      "serverOnly": true,
+      "expect": { "code": "not_a_member", "contains": "HZ-446 is not a live member" }
+    },
+    {
+      "case": "an unlink key that is an existing item but no member",
+      "set": { "unlink": ["HZ-501", "HZ-100"] },
+      "serverOnly": true,
+      "expect": { "code": "not_a_member", "contains": "HZ-100" }
     }
   ]
 }

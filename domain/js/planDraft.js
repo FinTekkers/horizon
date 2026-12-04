@@ -19,6 +19,12 @@
 // (over_limit). filedText, filingOrder and rewriteLocalRefs are the filing's
 // own helpers (server/src/planFiling.js), here so the rules and the filing
 // compose the text the same way.
+//
+// HZ-989 adds a draft's optional `revises` (the member it rewrites) and the
+// document's optional `unlink` (members that no longer belong), read by the
+// change-set builder (domain/js/planChangeSet.js). A key is named once across
+// both (duplicate_target); only the server, given the Plan's live members,
+// checks each names one (not_a_member).
 
 import source from '../planDraft.schema.json' with { type: 'json' }
 import { fieldByName } from './fields.js'
@@ -295,10 +301,30 @@ export function filingOrder(doc) {
   return order
 }
 
+// HZ-989: every `revises` and `unlink` key with its path, in document order.
+function targetsOf(doc) {
+  const targets = []
+  for (const [i, item] of doc.items.entries()) if (item.revises !== undefined) targets.push([item.revises, `items[${i}].revises`])
+  for (const [j, key] of (doc.unlink ?? []).entries()) targets.push([key, `unlink[${j}]`])
+  return targets
+}
+
+// The first key named twice across `revises` and `unlink`, as [code, path,
+// detail], or null: one member gets one proposed change.
+function duplicateTarget(doc) {
+  const seen = new Set()
+  for (const [key, path] of targetsOf(doc)) {
+    if (seen.has(key)) return ['duplicate_target', path, `${key} is named by more than one revises or unlink entry`]
+    seen.add(key)
+  }
+  return null
+}
+
 // { ok: true } or { ok: false, errors: [{ path, code, message }] } — the first
 // rule the draft breaks. With no `keyExists`, real keys go unchecked; with no
-// `knownRepos`, repos do — the farm-side view the shared fixtures compare.
-export function validatePlanDraft(doc, { knownRepos = null, keyExists = null, keyPrefixes = [] } = {}) {
+// `knownRepos`, repos do; with no `memberIds`, `revises` and `unlink` targets
+// do — the farm-side view the shared fixtures compare.
+export function validatePlanDraft(doc, { knownRepos = null, keyExists = null, keyPrefixes = [], memberIds = null } = {}) {
   const found = shape(PLAN_DRAFT_SCHEMA, doc, '')
   if (found) return fail('invalid_shape', found[0] || 'plan_draft', `${found[0] || 'plan_draft'} ${found[1]}`)
   const problem = graph(doc.items)
@@ -308,7 +334,7 @@ export function validatePlanDraft(doc, { knownRepos = null, keyExists = null, ke
     const item = doc.items[mismatch]
     return fail('lane_kind_mismatch', `items[${mismatch}].lane`, `${item.id}'s lane ${item.lane} is not a lane of a ${item.kind ?? 'change'} item`)
   }
-  const textProblem = references(doc) || overLimit(doc)
+  const textProblem = duplicateTarget(doc) || references(doc) || overLimit(doc)
   if (textProblem) return fail(...textProblem)
   if (knownRepos) {
     const repos = new Set(knownRepos.map((r) => r.toLowerCase()))
@@ -321,6 +347,10 @@ export function validatePlanDraft(doc, { knownRepos = null, keyExists = null, ke
       const keys = unknown.map(([key]) => key).join(', ')
       return fail('unknown_key', unknown[0][1], `${keys} ${unknown.length === 1 ? 'is not an existing item' : 'are not existing items'} — name a new item by its #n id`)
     }
+  }
+  if (memberIds) {
+    const outside = targetsOf(doc).find(([key]) => !memberIds.has(key))
+    if (outside) return fail('not_a_member', outside[1], `${outside[0]} is not a live member of this plan`)
   }
   return { ok: true }
 }

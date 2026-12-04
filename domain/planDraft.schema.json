@@ -53,9 +53,21 @@
           "lane": {
             "$comment": "HZ-449: the filed item's lane (its issue label, e.g. `trivial`); the full pipeline when absent. Each binding adds the enum at load from domain/steps.json's lanes, and checks the lane is one of the item's kind (lane_kind_mismatch).",
             "type": "string"
+          },
+          "revises": {
+            "$comment": "HZ-989: the real key of an existing member of this Plan that this draft rewrites. After a Plan revision the change-set builder (domain/js/planChangeSet.js) proposes an edit, a send-back or a follow-up for that member instead of a new item. A key may be named once across every `revises` and `unlink` (duplicate_target); only the server checks it is a live member (not_a_member).",
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9]*-[0-9]+$"
           }
         }
       }
+    },
+    "unlink": {
+      "$comment": "HZ-989: real keys of members that no longer belong to this Plan. The change-set builder proposes an unlink of each one's plan_member row (a follow-up for a shipped one); nothing is unlinked here.",
+      "type": "array",
+      "maxItems": 15,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9]*-[0-9]+$" }
     },
     "shared_guardrails": {
       "$comment": "Guardrails every drafted item carries, on top of its own.",
