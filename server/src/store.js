@@ -1973,6 +1973,19 @@ const selectActiveRun = db.prepare(
   "SELECT id, step_index, attempt, started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
 )
 
+// The highest implement attempt the item has stored, whatever became of it.
+// The item page shows the attempts timeline from attempt 2 on; a pause or a
+// cancelled run must never take it away again (owner, 4 Dec: LS-246, whose
+// four attempts were all cancelled, lost its timeline when paused).
+const selectImplementAttempts = db.prepare('SELECT MAX(attempt) AS n FROM step_run WHERE item_id = ? AND step_index = ? AND substep_id IS NULL')
+
+// Only from attempt 2, when there is a timeline to keep. Absent otherwise, so
+// the payload of every item with one attempt or none is unchanged.
+function implementAttemptFields(itemId) {
+  const n = selectImplementAttempts.get(itemId, IMPLEMENT_STEP_INDEX)?.n ?? 0
+  return n >= 2 ? { implementAttempts: n } : {}
+}
+
 // The attempt the next dispatch of a step records, moved out of the
 // orchestrator's kick() unchanged (HZ-389) so /reject can name it in its
 // answer and the two never disagree. HZ-321: a run a self-deploy stopped was
@@ -3074,6 +3087,7 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
     currentStepKey: stepKeyAt(row.cursor),
     steps: stepViewsFor(itemKindOf(row)),
     paused: !!row.paused,
+    ...implementAttemptFields(row.id),
     // Last progress on this item, for the board's staleness filter (HZ-80) —
     // `updated_at` is already maintained by `touch` on every mutation below.
     last_activity_at: row.updated_at,

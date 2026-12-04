@@ -142,7 +142,10 @@ function implementAttemptHint(item, index, output) {
   const done = output?.attempt ?? 0
   const running = item.activeRun?.step_index === index ? item.activeRun.attempt : 0
   const next = item.cursor === index && done > 0 ? done + 1 : 0
-  return Math.max(done, running, next)
+  // The server's stored count, cancelled attempts included, so the timeline
+  // never disappears once shown (owner, 4 Dec: LS-246 paused).
+  const stored = item.implementAttempts ?? 0
+  return Math.max(done, running, next, stored)
 }
 
 function elapsedMinutes(startedAt) {
