@@ -78,6 +78,13 @@ class StubHorizon:
     note_result: HZ-790's gate note-via-whatsapp. None -> auto (404 for
       unknown ids, else 200 {"ok": true, "queued": true}); or a fixed
       (status, body) tuple, answered after the credential and body checks.
+    plans: HZ-992's project-scoped Plan read, {(project_id, item_id): body};
+      any other pair answers 404 not_found, as the server does for another
+      project's item.
+    change_set_result: HZ-992's change-set POST. None -> 201 with a new set
+      id and no held piece; or a fixed (status, body) tuple. Both serve the
+      farmd /internal/projects/... path and the server's
+      /api/farm/projects/... path it forwards to.
 
     HZ-790: like the server, /feedback and /priority answer 401
     login_required to a caller with no session (no cookie, no bearer token);
@@ -95,6 +102,8 @@ class StubHorizon:
         autopilot_off_result=None,
         retry_result=None,
         note_result=None,
+        plans=None,
+        change_set_result=None,
     ):
         self.items = items or []
         self.feedback_rerun = feedback_rerun
@@ -118,6 +127,9 @@ class StubHorizon:
         # credential and body checks.
         self.gate_notes: list[tuple[str, str, dict]] = []
         self.priorities: list[tuple[str, dict]] = []
+        self.plans = plans or {}
+        self.change_set_result = change_set_result
+        self.change_sets: list[tuple[int, dict]] = []  # (project_id, payload)
         self._create_seq = 0
         stub = self
 
@@ -147,6 +159,12 @@ class StubHorizon:
                 # ...and the secret-gated server route farmd forwards to.
                 if self.path == "/api/farm/snapshot":
                     return self._reply(200, {"items": stub.items})
+                parts = self.path.strip("/").split("/")
+                # /internal/projects/<pid>/items/<id>/plan (and its server twin)
+                if len(parts) in (6, 7) and parts[-5] == "projects" and parts[-3] == "items" and parts[-1] == "plan":
+                    key = (int(parts[-4]), parts[-2])
+                    if key in stub.plans:
+                        return self._reply(200, stub.plans[key])
                 return self._reply(404, {"error": "not_found"})
 
             def do_POST(self):
@@ -161,6 +179,10 @@ class StubHorizon:
                     status, body = stub._handle_autopilot_off(payload)
                     return self._reply(status, body)
                 parts = self.path.strip("/").split("/")
+                # /internal/projects/<pid>/change-sets (and its server twin)
+                if len(parts) in (4, 5) and parts[-3] == "projects" and parts[-1] == "change-sets":
+                    status, body = stub._handle_change_set(int(parts[-2]), payload)
+                    return self._reply(status, body)
                 # /api/items/<id>/priority | /api/items/<id>/feedback
                 if len(parts) == 4 and parts[:2] == ["api", "items"]:
                     item_id, action = parts[2], parts[3]
@@ -272,6 +294,12 @@ class StubHorizon:
         if item_id not in self.known_ids:
             return 404, {"error": "not_found"}
         return 200, {"ok": True}
+
+    def _handle_change_set(self, project_id, payload):
+        self.change_sets.append((project_id, payload))
+        if self.change_set_result is not None:
+            return self.change_set_result
+        return 201, {"changeSetId": 40 + len(self.change_sets), "contentHash": "h", "revision": 1, "created": True, "held": []}
 
     def _handle_retry(self, item_id, payload):
         if self.retry_result is not None:
