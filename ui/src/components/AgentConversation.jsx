@@ -409,6 +409,7 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
         <ChangeSetDialog
           planId={plan.id}
           setHash={pendingSet.setHash}
+          sheet={compact}
           onClose={() => setApplying(false)}
           onApplied={({ error }) => {
             setApplying(false)

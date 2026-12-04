@@ -66,7 +66,8 @@ function ChangeLine({ line, flags, skipped }) {
   )
 }
 
-export function ChangeSetDialog({ planId, setHash, onClose, onApplied }) {
+// HZ-993: `sheet` docks it to the bottom, as the Agent screen's phone sheet.
+export function ChangeSetDialog({ planId, setHash, sheet = false, onClose, onApplied }) {
   const [state, setState] = useState({ status: 'loading', set: null })
   const [read, setRead] = useState(false)
   const [pin, setPin] = useState('')
@@ -130,9 +131,10 @@ export function ChangeSetDialog({ planId, setHash, onClose, onApplied }) {
 
   const titleId = `change-set-title-${setHash.slice(0, 8)}`
   return (
-    <div className="composer change-set-dialog">
+    <div className={`composer change-set-dialog${sheet ? ' composer--sheet' : ''}`}>
       <div className="composer__scrim" onClick={busy ? undefined : onClose} />
       <form className="composer__panel change-set-dialog__panel" role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={submit}>
+        {sheet && <div className="composer__grab" aria-hidden="true" />}
         <div className="composer__title" id={titleId}>
           Approve change set
         </div>
