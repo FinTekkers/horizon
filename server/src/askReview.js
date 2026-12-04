@@ -445,12 +445,13 @@ export function init(log, opts = {}) {
   const interrupted = failInterruptedReviews()
   if (interrupted > 0) log?.warn?.(`ask review: ${interrupted} review(s) were mid-way at shutdown — not retried`)
   const run = () => reviewAsks({ log, ...opts })
-  let scheduled = false
+  // The coalesced sweep queued by the last change signal, if any. stop()
+  // cancels it, so no sweep starts after stop() with this init's opts.
+  let scheduled = null
   const unsubscribe = store.onChange(() => {
     if (scheduled) return
-    scheduled = true
-    setImmediate(() => {
-      scheduled = false
+    scheduled = setImmediate(() => {
+      scheduled = null
       run()
     })
   })
@@ -461,6 +462,8 @@ export function init(log, opts = {}) {
     stop() {
       unsubscribe()
       clearInterval(timer)
+      if (scheduled) clearImmediate(scheduled)
+      scheduled = null
     },
   }
 }

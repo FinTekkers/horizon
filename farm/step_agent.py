@@ -677,6 +677,35 @@ GOLDEN_CASES_OUTPUT = "golden_cases"
 GOLDEN_ADDENDUM_LABELS = frozenset({"Define how we measure success", "How we'll verify", ENG_PLAN_LABEL})
 
 
+def _table_cell(text) -> str:
+    return str(text).replace("|", "\\|")
+
+
+def citable_docs_table(docs: list) -> str:
+    """HZ-1002: the documents a golden_cases sub-step may cite, from the
+    task's `citable_docs` (server/src/goldenCases.js citableDocsField): one
+    row per registered, indexed document with its id, short name and section
+    ids."""
+    rows = [
+        f"| `{_table_cell(d['id'])}` | `{_table_cell(d['short_name'])}` | "
+        + ", ".join(f"`{_table_cell(s['id'])}`" for s in d.get("sections") or [])
+        + " |"
+        for d in docs
+    ]
+    return "\n".join(
+        [
+            "### Documents you can cite",
+            "",
+            "Cite a section as `<id>#<section>`, with the id from the first column. "
+            "Only these documents and sections are accepted at the gate.",
+            "",
+            "| id | short name | sections |",
+            "| --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 def golden_cases_section(task: dict) -> str | None:
     """The golden-cases text a task's prompt ends with, or None. A golden_cases
     sub-step gets the producer contract; the metric steps and Eng plan of an
@@ -686,6 +715,8 @@ def golden_cases_section(task: dict) -> str | None:
     substep = task.get("substep") or {}
     if substep.get("output") == GOLDEN_CASES_OUTPUT:
         contract = (ROLES / GOLDEN_CASES_ROLE).read_text().rstrip("\n")
+        if task.get("citable_docs"):
+            contract = f"{contract}\n\n{citable_docs_table(task['citable_docs'])}"
         agent = persona_agent(substep.get("persona"))
         return compose_role(contract, agent, substep["persona"]).rstrip("\n") if agent else contract
     if task.get("golden_cases") is True and task["step"].get("label") in GOLDEN_ADDENDUM_LABELS:

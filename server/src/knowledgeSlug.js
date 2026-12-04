@@ -8,7 +8,8 @@
 
 import { createHash } from 'node:crypto'
 
-const slugPart = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+// Also a registry document's short name (quantResources.js citableDocs).
+export const slugPart = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
 
 // 'FinTekkers/docs' + 'specs/bond-spec.pdf' -> 'fintekkers-docs__specs-bond-spec-<10 hex>'.
 // The readable part is capped so the slug stays within the route's 200 chars.
