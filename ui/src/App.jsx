@@ -16,6 +16,7 @@ import ResolveConflictsDialog from './components/ResolveConflictsDialog'
 import AdminPage from './components/AdminPage'
 import AgentDefinitionsPage from './components/AgentDefinitionsPage'
 import FarmHealthPage from './components/FarmHealthPage'
+import AgentPage from './components/AgentPage'
 import NewItemModal from './components/NewItemModal'
 import FirstProjectScreen from './components/FirstProjectScreen'
 import ConnectRepoCard from './components/ConnectRepoCard'
@@ -141,6 +142,7 @@ function sendBackError(err) {
 // and /admin/projects/<id>/repos/<owner>/<name> → a project or repository page
 // (HZ-764),
 // /farm-health → Farm health (HZ-563, admins),
+// /projects/<id>/agent → that project's Agent screen (HZ-993),
 // /privacy and /terms → the public legal pages (no login required),
 // /<item-id> → that item's tracker (case-insensitive, e.g. localhost:5173/hz-102).
 // All relative to the vite base — '' at the dev root, '/horizon' when the
@@ -158,6 +160,8 @@ function parsePath(pathname) {
   if (seg.toLowerCase() === 'definitions') return { view: 'definitions', id: null }
   if (seg.toLowerCase() === 'farm-health') return { view: 'farm-health', id: null }
   if (seg.toLowerCase() === 'follow-ups') return { view: 'follow-ups', id: null }
+  const agent = /^projects\/(\d+)\/agent$/i.exec(seg)
+  if (agent) return { view: 'agent', id: null, projectId: Number(agent[1]) }
   if (Object.hasOwn(LEGAL_DOCS, seg.toLowerCase())) return { view: 'legal', id: seg.toLowerCase() }
   return { view: 'tracker', id: seg.toUpperCase() }
 }
@@ -238,6 +242,8 @@ function AuthenticatedApp({ user, onLogout }) {
   // HZ-564: which Admin section the URL names; kept while on other views so
   // App has one copy of it, re-read from the URL on every Admin navigation.
   const [adminRoute, setAdminRoute] = useState(initial.admin ?? ADMIN_HOME)
+  // HZ-993: the project the Agent screen is locked to, from its URL.
+  const [agentProjectId, setAgentProjectId] = useState(initial.projectId ?? null)
   // HZ-544: `?approvals` opens the drawer at load, so a screenshot screen
   // (which cannot click) can show it.
   const [approvalsOpen, setApprovalsOpen] = useState(() => new URLSearchParams(window.location.search).has('approvals'))
@@ -465,6 +471,23 @@ function AuthenticatedApp({ user, onLogout }) {
     setView('tracker')
     setApprovalsOpen(false)
   }
+  // HZ-993: Agent opens the Agent screen of the project the board is filtered
+  // to; with All projects, the active project, else the first enabled one.
+  // Already on an Agent screen, it stays on that project.
+  const agentTarget =
+    view === 'agent' && agentProjectId != null
+      ? agentProjectId
+      : typeof projectFilter === 'number'
+        ? projectFilter
+        : (enabledProjects(projects).find((p) => p.id === activeProjectId) ?? enabledProjects(projects)[0])?.id ?? null
+  const openAgent = (projectId) => {
+    navigate(`/projects/${projectId}/agent`)
+    setAgentProjectId(projectId)
+    setView('agent')
+    setApprovalsOpen(false)
+  }
+  const toAgent = agentTarget != null ? () => openAgent(agentTarget) : null
+  const agentProject = view === 'agent' ? (projects.find((p) => p.id === agentProjectId) ?? null) : null
   // The account menu and, for an admin, the item page's farm banner (HZ-717).
   const openFarmHealth = () => {
     navigate('/farm-health')
@@ -506,6 +529,7 @@ function AuthenticatedApp({ user, onLogout }) {
       setView(parsed.view)
       if (parsed.id) setSelectedId(parsed.id)
       if (parsed.admin) setAdminRoute(parsed.admin)
+      if (parsed.projectId != null) setAgentProjectId(parsed.projectId)
       setApprovalsOpen(false)
     }
     window.addEventListener('popstate', onPop)
@@ -544,8 +568,12 @@ function AuthenticatedApp({ user, onLogout }) {
 
   useEffect(() => {
     document.title =
-      view === 'tracker' && selected ? `${selected.id} · Horizon` : 'Horizon · Delivery Lifecycle'
-  }, [view, selected])
+      view === 'tracker' && selected
+        ? `${selected.id} · Horizon`
+        : view === 'agent' && agentProject
+          ? `Agent · ${agentProject.name} · Horizon`
+          : 'Horizon · Delivery Lifecycle'
+  }, [view, selected, agentProject])
 
   // HZ-354: the abandon dialog lists what this item blocks, as of opening.
   const openComposer = (mode, itemId, opts = {}) => {
@@ -628,6 +656,8 @@ function AuthenticatedApp({ user, onLogout }) {
         onLogout={onLogout}
         onBoard={toBoard}
         onTracker={toTracker}
+        onAgent={toAgent}
+        lockedProject={view === 'agent' ? (agentProject ?? { name: `Project ${agentProjectId}` }) : null}
         onOpenApprovals={() => setApprovalsOpen(true)}
         onOpenAdmin={() => openAdmin('/admin')}
         onOpenDefinitions={() => {
@@ -648,6 +678,7 @@ function AuthenticatedApp({ user, onLogout }) {
           pendingCount={pendingCount}
           onBoard={toBoard}
           onTracker={toTracker}
+          onAgent={toAgent}
           onOpenApprovals={() => setApprovalsOpen(true)}
         />
       )}
@@ -734,6 +765,21 @@ function AuthenticatedApp({ user, onLogout }) {
         ))}
 
       {view === 'follow-ups' && <FollowUpsPage items={visibleItems} onOpenItem={openItem} />}
+
+      {view === 'agent' &&
+        (agentProject ? (
+          <AgentPage
+            key={agentProject.id}
+            project={agentProject}
+            items={items}
+            isMobile={isMobile}
+            isOwner={isAdmin}
+            snapshotReady={api.hasSnapshot()}
+            onOpenItem={openItem}
+          />
+        ) : (
+          api.hasSnapshot() && <div className="admin">This project does not exist, or it is not one of yours.</div>
+        ))}
 
       {view === 'tracker' && selected && (
         <Tracker

@@ -16,6 +16,9 @@
 // e2e/fixtures/attempts-seed.js (HZ-983) seeds the `attempts-timeline` screen's
 // item, paused at a gate, before boot; after boot its GitHub compare answers
 // go in through the test hooks.
+// e2e/fixtures/agent-screens-seed.js (HZ-993) seeds the `agent-*` screens'
+// project and Plans, at gates, before boot; stage 5's change set is then
+// built by the server's own builder (planRevision + planChangeSet).
 //   node seed.mjs after <db> <server url> — also marks the queued-work run
 //     queued in the server's run-state cache, and (HZ-969) sets Farm health's
 //     /farm/design reading, through the test hooks, logged in with the
@@ -29,6 +32,7 @@ import { seedAsksScreens } from '../fixtures/asks-screens-seed.js'
 import { seedDesignScreens } from '../fixtures/design-screens-seed.js'
 import { seedEffortCost } from '../fixtures/effort-cost-seed.js'
 import { seedAttempts, ATTEMPTS_COMPARE } from '../fixtures/attempts-seed.js'
+import { seedAgentScreens, AGENT_CHANGE_SET_PLAN } from '../fixtures/agent-screens-seed.js'
 
 const [phase, dbPath, serverUrl] = process.argv.slice(2)
 if (!['before', 'after'].includes(phase) || !dbPath) {
@@ -36,12 +40,12 @@ if (!['before', 'after'].includes(phase) || !dbPath) {
   process.exit(2)
 }
 
+let schemaDb = null
 if (phase === 'before') {
   process.env.HORIZON_DB = dbPath
-  const { db: schemaDb } = await import('../../server/src/db.js')
+  ;({ db: schemaDb } = await import('../../server/src/db.js'))
   // db.js seeds demo items into an empty table; the screens show only ours.
   schemaDb.prepare('DELETE FROM work_item').run()
-  schemaDb.close()
 }
 
 const db = openDb(dbPath)
@@ -55,12 +59,27 @@ try {
     seedDesignScreens(db)
     seedEffortCost(db)
     seedAttempts(db)
+    seedAgentScreens(db)
   } else {
     seedAfterBoot(db)
     queuedRun = seedJourneyScreensAfterBoot(db)
   }
 } finally {
   db.close()
+}
+
+// HZ-993: stage 5's revision 2 and its change set, as POST
+// /api/items/:id/plan-revisions records and builds them.
+if (schemaDb) {
+  const { createRevision } = await import('../../server/src/planRevision.js')
+  const { buildChangeSet } = await import('../../server/src/planChangeSet.js')
+  const recorded = createRevision(AGENT_CHANGE_SET_PLAN, {}, 'Admin')
+  const built = recorded.error ? recorded : buildChangeSet(AGENT_CHANGE_SET_PLAN, recorded.revision, 'Admin')
+  schemaDb.close()
+  if (built.error) {
+    console.error(`seed: ${AGENT_CHANGE_SET_PLAN}'s change set was not built: ${built.error}`)
+    process.exit(1)
+  }
 }
 
 // Without a key no shot logs in, so no shot can show the queued run either.

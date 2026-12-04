@@ -133,6 +133,8 @@ function fixtures(id = P1, slug = SLUG, repo = R1) {
     'PUT /api/projects/:id/repos/test-env': { url: `${p}/repos/test-env`, payload: { repo, path: '/srv/env/alpha.env' } },
     'PUT /api/projects/:id/repos/marks': { url: `${p}/repos/marks`, payload: { repo, noChecks: true } },
     'GET /api/projects/:id/repos/check-defaults': { url: `${p}/repos/check-defaults?repo=${encodeURIComponent(repo)}` },
+    // HZ-993: the Agent screen's Create Plan.
+    'POST /api/projects/:id/agent/plans': { url: `${p}/agent/plans`, payload: { title: 'Agent plan', outcome: 'An outcome for the Plan', metric: 'A metric', repo } },
   }
 }
 

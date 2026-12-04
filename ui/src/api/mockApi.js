@@ -1026,6 +1026,19 @@ export async function applyChangeSet() {
   throw new Error('Change sets are read-only in mock mode — run the server to apply one')
 }
 
+// HZ-993: mock mode has no project agent and files no Plan.
+export async function createAgentPlan() {
+  throw new Error('Plans are read-only in mock mode — run the server to create one')
+}
+
+export async function sendAgentMessage() {
+  throw Object.assign(new Error('farm unavailable'), { status: 503 })
+}
+
+export async function getAgentTurn() {
+  throw Object.assign(new Error('turn_not_found'), { status: 404 })
+}
+
 // HZ-509: mock mode has no published screenshots, so no panel shows.
 export function pinSessionLikelyVerified() {
   return true

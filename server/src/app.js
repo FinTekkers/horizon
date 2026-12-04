@@ -1738,6 +1738,72 @@ export function buildApp({
     },
   )
 
+  // HZ-993: the Agent screen's Create Plan — a Plan in the URL's project and
+  // its revision 1, in one request. The gate PIN first, as Approve & file,
+  // before the project is looked up. The Plan is filed as the create route
+  // files one (fileTrackedItem), on one of the project's own repos; only the
+  // `Unlinked items` project, which holds the local demo items, files a local
+  // Plan. It then runs its pipeline to its first gate like any new Plan. An
+  // unknown project is the guard's 404 not_found, so a non-member learns
+  // nothing. Nothing is filed from the Plan and no draft is written here.
+  fastify.post(
+    '/api/projects/:id/agent/plans',
+    {
+      config: { scope: 'member:project' },
+      schema: {
+        params: agentParams,
+        body: {
+          type: 'object',
+          required: ['title', 'outcome', 'metric'],
+          additionalProperties: false,
+          properties: { ...ITEM_BODY_PROPERTIES },
+        },
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 404: ERROR_OBJECT, 502: ERROR_OBJECT },
+        security: HUMAN_GATE_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!humanAuthorized(request, reply)) return
+      const project = store.listProjects().find((p) => p.id === request.params.id)
+      if (!project) return reply.code(404).send({ error: 'not_found' })
+      if (!project.enabled) return reply.code(400).send({ error: 'project_not_enabled' })
+      const { title, outcome, metric, guardrails = '', repo } = request.body
+      const fields = { title, outcome, metric, guardrails, priority: DEFAULT_PRIORITY, kind: 'plan' }
+      const connected = store.listRepos().filter((r) => r.project_id === project.id)
+      if (repo && !connected.some((r) => r.repo === repo)) return reply.code(400).send({ error: 'scope_repo_not_in_project', repo })
+      let id
+      if (connected.length > 0) {
+        const filed = await fileTrackedItem(connected, { ...fields, repo })
+        if (filed.status !== 200) return reply.code(filed.status).send(filed.body)
+        id = filed.body.id
+      } else if (project.unlinked) {
+        id = store.createLocalItem(fields)
+      } else {
+        return reply.code(400).send({ error: 'project_has_no_repo' })
+      }
+      const recorded = planRevision.createRevision(id, {}, actorOf(request))
+      if (recorded.error) {
+        request.log.error(`agent plan ${id}: revision 1 not recorded: ${recorded.error}`)
+        return { ok: true, id, revision: null }
+      }
+      // As POST /plan-revisions: every recorded revision builds its change set.
+      try {
+        const built = planChangeSet.buildChangeSet(id, recorded.revision, actorOf(request))
+        if (built.error) request.log.warn(`plan change set for ${id} revision ${recorded.revision} not built: ${built.error}`)
+      } catch (err) {
+        request.log.error(`plan change set for ${id} revision ${recorded.revision} failed: ${err.message}`)
+      }
+      store.addEvent(id, {
+        who: actorOf(request),
+        text: `created this Plan from the Agent screen, at revision ${recorded.revision}`,
+        color: '#5E4380',
+        initials: '✓',
+      })
+      store.notifyChange()
+      return { ok: true, id, revision: recorded.revision }
+    },
+  )
+
   // HZ-509: the Accept gate's screenshot panel (server/src/screenshots.js).
   // The list carries names and statuses only, so it needs just the session,
   // like every item read; the images and the approve need the gate PIN, as
@@ -2274,6 +2340,48 @@ export function buildApp({
     },
   )
 
+  // The create route's tracker path, shared with the Agent screen's Plan
+  // create (HZ-993): files the issue on the chosen repo's tracker — GitHub,
+  // or an sl repo's Tasks — and records it. `connected` is the repos the item
+  // may go to. Resolves { status, body }, the route's answer.
+  async function fileTrackedItem(connected, { title, outcome, metric, guardrails, priority, repo, kind, scopeRepos }) {
+    const target = repo
+      ? connected.find((r) => r.repo === repo) || null
+      : connected.length === 1
+        ? connected[0]
+        : null
+    if (!target) {
+      return { status: 400, body: { error: 'Pick which of the enabled projects’ repositories this work item belongs to' } }
+    }
+    const strayRepo = scopeRepos?.find((r) => !connected.some((c) => c.repo === r && c.project_id === target.project_id))
+    if (strayRepo) return { status: 400, body: { error: 'scope_repo_not_in_project', repo: strayRepo } }
+    // HO-879, narrowed by HO-875: an sl repo's tracker is farmd's Task
+    // routes, so with no farm configured it has none — refused, and never
+    // filed on GitHub.
+    if (store.findRepo(target.repo)?.backend === 'sl' && !FARM_URL) return { status: 400, body: { error: 'backend_unsupported' } }
+    let ghIssue
+    try {
+      ghIssue = await forRepo(target.repo).tracker.createIssue(target.repo, { title, outcome, metric, guardrails, priority, kind })
+    } catch (err) {
+      return { status: 502, body: { error: err.message } }
+    }
+    // HO-875: recorded and looked up, not built by hand — an sl item's id
+    // comes from its prefix's sequence and its Task number is task_id.
+    const created = store.recordFiled(ghIssue, target.repo)
+    const id = created?.id ?? `${target.prefix}-${ghIssue.number}`
+    if (scopeRepos) store.setScopeRepos(id, scopeRepos)
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        id,
+        issue: created ? created.issue : ghIssue.number,
+        url: ghIssue.html_url,
+        ...(created?.task_id != null ? { task_id: Number(created.task_id) } : {}),
+      },
+    }
+  }
+
   // Create a work item. With GitHub connected this creates the issue there
   // (GitHub stays the source of truth) and ingests it; in demo mode it creates
   // a local item. Title, outcome and success metric are the bot farm's minimum
@@ -2329,38 +2437,8 @@ export function buildApp({
         return reply.code(400).send({ error: 'That repository’s project is disabled' })
       }
       if (connected.length > 0) {
-        const target = repo
-          ? connected.find((r) => r.repo === repo) || null
-          : connected.length === 1
-            ? connected[0]
-            : null
-        if (!target) {
-          return reply.code(400).send({ error: 'Pick which of the enabled projects’ repositories this work item belongs to' })
-        }
-        const strayRepo = scopeRepos?.find((r) => !connected.some((c) => c.repo === r && c.project_id === target.project_id))
-        if (strayRepo) return reply.code(400).send({ error: 'scope_repo_not_in_project', repo: strayRepo })
-        // HO-879, narrowed by HO-875: an sl repo's tracker is farmd's Task
-        // routes, so with no farm configured it has none — refused, and never
-        // filed on GitHub.
-        if (store.findRepo(target.repo)?.backend === 'sl' && !FARM_URL) return reply.code(400).send({ error: 'backend_unsupported' })
-        let ghIssue
-        try {
-          ghIssue = await forRepo(target.repo).tracker.createIssue(target.repo, { title, outcome, metric, guardrails, priority, kind })
-        } catch (err) {
-          return reply.code(502).send({ error: err.message })
-        }
-        // HO-875: recorded and looked up, not built by hand — an sl item's id
-        // comes from its prefix's sequence and its Task number is task_id.
-        const created = store.recordFiled(ghIssue, target.repo)
-        const id = created?.id ?? `${target.prefix}-${ghIssue.number}`
-        if (scopeRepos) store.setScopeRepos(id, scopeRepos)
-        return {
-          ok: true,
-          id,
-          issue: created ? created.issue : ghIssue.number,
-          url: ghIssue.html_url,
-          ...(created?.task_id != null ? { task_id: Number(created.task_id) } : {}),
-        }
+        const filed = await fileTrackedItem(connected, { title, outcome, metric, guardrails, priority, repo, kind, scopeRepos })
+        return reply.code(filed.status).send(filed.body)
       }
       if (scopeRepos) return reply.code(400).send({ error: 'scope_repo_not_in_project', repo: scopeRepos[0] })
       if (store.listRepos().length > 0) {

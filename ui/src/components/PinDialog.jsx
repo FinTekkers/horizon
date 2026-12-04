@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { forwardRef, useEffect, useRef, useState } from 'react'
 import { setPinRequester } from '../api'
 
 // HZ-704: the one in-page gate PIN dialog. Every PIN-protected request (gates
@@ -85,17 +85,7 @@ function PinDialog({ retry, onSubmit, onCancel }) {
             PIN incorrect — try again.
           </div>
         )}
-        <label className="composer__field">
-          <span className="composer__field-label">Gate PIN</span>
-          <input
-            ref={inputRef}
-            className="field__input"
-            type="password"
-            autoComplete="one-time-code"
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-          />
-        </label>
+        <PinField ref={inputRef} value={pin} onChange={setPin} />
         <div className="composer__actions">
           <button type="button" className="composer__cancel" onClick={onCancel}>
             Cancel
@@ -108,3 +98,24 @@ function PinDialog({ retry, onSubmit, onCancel }) {
     </div>
   )
 }
+
+// HZ-993: the one gate PIN input — this dialog's, and the Agent screen's File
+// items sheet's, which takes the PIN in the sheet itself. `error` marks the
+// field (that sheet's wrong PIN); the typed PIN is only ever the caller's state.
+export const PinField = forwardRef(function PinField({ value, onChange, error = false, disabled = false }, ref) {
+  return (
+    <label className="composer__field">
+      <span className="composer__field-label">Gate PIN</span>
+      <input
+        ref={ref}
+        className={`field__input${error ? ' field__input--error' : ''}`}
+        type="password"
+        autoComplete="one-time-code"
+        aria-invalid={error || undefined}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </label>
+  )
+})

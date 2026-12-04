@@ -382,6 +382,13 @@ const WRITE_CASES = {
   'POST /api/projects/:id/definitions-enabled': { expect: '404', url: `/api/projects/${A}/definitions-enabled`, body: { enabled: false }, owner: 200 },
   'POST /api/projects/:id/visual-pages': { expect: '404', url: `/api/projects/${A}/visual-pages`, body: { enabled: false }, owner: 200 },
   'POST /api/projects/:id/enabled': { expect: '404', url: `/api/projects/${B}/enabled`, body: { enabled: true }, owner: 200 },
+  // HZ-993: GitHub is unreachable, as for POST /api/items: no Plan is created.
+  'POST /api/projects/:id/agent/plans': {
+    expect: '404',
+    url: `/api/projects/${A}/agent/plans`,
+    body: { title: 'Iso agent plan', outcome: 'An outcome for the iso Plan', metric: 'A metric', repo: REPO_A },
+    owner: 502,
+  },
   'PUT /api/projects/:id/repos/checks': { expect: '404', url: `/api/projects/${A}/repos/checks`, body: { repo: REPO_A, test: 'npm test' }, owner: 200 },
   // HZ-697: not_a_tenant_project — ISO Alpha is the owner's internal project.
   'POST /api/tenant/projects/:id/repos': { expect: '404', url: `/api/tenant/projects/${A}/repos`, body: { repo: 'iso-org/new-app', token: `github_pat_${'i'.repeat(40)}` }, owner: 404 },

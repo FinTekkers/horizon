@@ -158,6 +158,7 @@ test('the phone top bar is one slim row with 44px targets, and the nav is keyboa
   const targets = [
     navTab(page, 'Board'),
     navTab(page, 'Tracker'),
+    navTab(page, 'Agent'),
     navTab(page, /^Approvals/),
     page.getByRole('button', { name: /^Project filter:/ }),
     page.locator('.topbar__avatar'),
@@ -179,9 +180,9 @@ test('the phone top bar is one slim row with 44px targets, and the nav is keyboa
   await page.locator('.usermenu__scrim').click({ position: { x: bar.width / 2, y: bar.height / 2 } })
   await expect(menu).toHaveCount(0)
 
-  // Keyboard: Tab from the avatar walks the three tabs in order, each with a visible focus ring.
+  // Keyboard: Tab from the avatar walks the four tabs in order, each with a visible focus ring.
   await page.locator('.topbar__avatar').focus()
-  for (const name of ['Board', 'Tracker', /^Approvals/]) {
+  for (const name of ['Board', 'Tracker', 'Agent', /^Approvals/]) {
     await page.keyboard.press('Tab')
     await expect(navTab(page, name)).toBeFocused()
     const outline = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)
