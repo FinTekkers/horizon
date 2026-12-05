@@ -120,6 +120,35 @@ test('a step transition cannot cancel the incoming run\'s timer, and the mutex i
   orchestrator.cancel('MX-1')
 })
 
+// HZ-992 (4 Dec): the server stalled, farmd re-sent /complete twice, and all
+// three completions ran inside the PR-creation await — three PRs, and the item
+// advanced three steps to Deploy without review or acceptance.
+test('three completions of one run sent at once open one PR and advance the item one step', async () => {
+  insertItem.run('MX-3', 'Re-sent completion', 'Medium', IMPLEMENT_STEP_INDEX, 'acme/demo', 9)
+  orchestrator.kick('MX-3')
+  await wait(10)
+  const runId = activeRunId('MX-3')
+  orchestrator.markFarmRunStarted(runId)
+
+  const before = calls.filter((c) => c.url.endsWith('/pulls') && c.body).length
+  const releaseGithub = armGithubGate()
+  const body = { summary: 'implementation complete', artifacts: { branch: 'horizon/mx-3' } }
+  const results = [orchestrator.completeFarmRun(runId, body), orchestrator.completeFarmRun(runId, body), orchestrator.completeFarmRun(runId, body)]
+  await wait(15)
+  releaseGithub()
+  const [first, second, third] = await Promise.all(results)
+
+  assert.deepEqual(first, { ok: true })
+  assert.deepEqual([second, third], [{ ok: true, stale: true }, { ok: true, stale: true }])
+  assert.equal(calls.filter((c) => c.url.endsWith('/pulls') && c.body).length - before, 1, 'exactly one PR opened')
+  assert.equal(store.getItem('MX-3').cursor, IMPLEMENT_STEP_INDEX + 1, 'advanced one step, to Automated review')
+
+  // A fourth, after the first has finished, is refused by the status check.
+  assert.deepEqual(await orchestrator.completeFarmRun(runId, body), { ok: true, stale: true })
+  assert.equal(store.getItem('MX-3').cursor, IMPLEMENT_STEP_INDEX + 1)
+  orchestrator.cancel('MX-3')
+})
+
 test('a late queue-watchdog fire for a superseded run does not touch the retry run\'s own execution timer', async () => {
   // Simulates the concrete item-keyed failure mode: run A's queue watchdog
   // fires after run B (the auto-retry) has already started executing. With
