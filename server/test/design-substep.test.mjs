@@ -259,7 +259,8 @@ test('metric 3 and 5: the one completion helper stores a round with no what_chan
   }
   // HZ-938: the farm site also hands in the result's artifacts (which tool drew the round).
   const call = 'if (!completeDesignSubstep(id, run, artifactMd'
-  assert.ok(body('export async function completeFarmRun(').includes(call), 'the farm completion calls it')
+  // completeFarmRun only claims the run; the work is in completeClaimedFarmRun.
+  assert.ok(body('async function completeClaimedFarmRun(').includes(call), 'the farm completion calls it')
   assert.ok(body('async function runMockStep(').includes(call), 'the mock completion calls it')
 })
 

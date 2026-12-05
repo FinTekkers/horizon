@@ -4183,7 +4183,27 @@ function resultNamesAnotherStep(run, stepKey) {
   return stepKey != null && stepKeyAt(run.step_index) !== stepKey
 }
 
-export async function completeFarmRun(runId, { summary, patch, artifacts, job_view: jobView, step_key: stepKey = null }) {
+// Runs whose completion is in progress. completeFarmRun checks the run is
+// 'active' and then awaits GitHub (opening the PR) before marking it done, so
+// a re-sent completion arriving inside that window used to pass the check too.
+// HZ-992 (4 Dec): the server stalled ~51 s, farmd's /complete timed out and
+// was re-sent twice, and all three ran — three PRs, and the item advanced
+// three steps, past Automated review and Accept the code to Deploy. Claimed
+// before the first await; a duplicate while it is held is stale, and one
+// after it is refused by the status check.
+const completing = new Set()
+
+export async function completeFarmRun(runId, body) {
+  if (completing.has(runId)) return { ok: true, stale: true }
+  completing.add(runId)
+  try {
+    return await completeClaimedFarmRun(runId, body)
+  } finally {
+    completing.delete(runId)
+  }
+}
+
+async function completeClaimedFarmRun(runId, { summary, patch, artifacts, job_view: jobView, step_key: stepKey = null }) {
   const run = db.prepare('SELECT * FROM step_run WHERE id = ?').get(runId)
   if (!run || run.status !== 'active') return { ok: true, stale: true }
   if (resultNamesAnotherStep(run, stepKey)) return { ok: true, stale: true }
