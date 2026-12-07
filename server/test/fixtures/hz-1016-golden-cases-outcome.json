@@ -1,0 +1,9 @@
+{
+  "summary": "wrote 3 golden cases from fk-bond-maths",
+  "artifacts": {
+    "artifact_md": "Three cases from fk-bond-maths.\n\n```json golden-cases\n{\"cases\": [{\"id\": \"accrued-30\", \"inputs\": {\"days\": 30}, \"measure\": \"accrued\", \"expected\": 4166.67, \"tolerance\": {\"abs\": 0.01}, \"source\": \"fk-bond-maths#accrued\"}, {\"id\": \"price-par\", \"inputs\": {\"coupon\": 0.05}, \"measure\": \"clean_price\", \"expected\": 100, \"tolerance\": {\"rel\": 0.0001}, \"source\": \"fk-bond-maths#price\"}, {\"id\": \"yield-par\", \"inputs\": {\"price\": 100}, \"measure\": \"ytm\", \"expected\": 0.05, \"tolerance\": {\"abs\": 1e-06}, \"source\": \"fk-bond-maths#yield\"}]}\n```",
+    "provider": "claude",
+    "model": "m",
+    "command_id": null
+  }
+}

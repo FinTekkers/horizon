@@ -3022,6 +3022,10 @@ def execute(task: dict) -> dict:
     # runner. Only a task naming one gets here; every other task is unchanged.
     if (task.get("substep") or {}).get("output") == design_canvas.DESIGN_OUTPUT:
         return _execute_design(task)
+    # HZ-1016: a golden-cases sub-step gets its own task, never its anchor's
+    # PM prompt and role, whatever that anchor is.
+    if (task.get("substep") or {}).get("output") == GOLDEN_CASES_OUTPUT:
+        return _execute_golden_cases(task)
     if _is_pm_step(label, kind):
         return _execute_pm(task)
     guard = HandoffGuard()
@@ -3105,6 +3109,44 @@ def _owner_digest_notes(task: dict, artifact: str) -> list[str]:
     return [f"owner digest: {p}" for p in problems]
 
 
+class _PmRunConfig(NamedTuple):
+    model_agent: str
+    overlay: dict | None
+    persona: str | None
+    provider: str | None
+    model_choice: str | None
+    read_dirs: list[str]
+
+
+def _pm_run_config(task: dict) -> _PmRunConfig:
+    """Who runs a PM step, and a golden-cases sub-step anchored on one
+    (HZ-1016): the model agent, project overlay, persona, provider choice and
+    quant read dirs. One resolution, so the two never drift apart."""
+    label = task["step"]["label"]
+    item = task["item"]
+    kind = item_kind(item)
+    # HZ-192: run_agent() resolves the model from who is calling — the step's
+    # own domain/steps.json agent (PM, or Architect for "Set guardrails").
+    model_agent = model_agent_for_step(steps.by_kind_label(kind, label)["agent"])
+    # HZ-535: the project's own personas, or None (switch off, no file).
+    overlay = project_overlay(task.get("project"))
+    persona = model_persona(_step_config(kind, label)[3], item_personas(item), overlay)
+    # HZ-370: a PM step is in CHOICE_ONLY_PROVIDER_STEPS — the owner's choice
+    # (the server has already merged in the project default) or None, i.e.
+    # today's routing. A persona's provider never moves it. No cwd for either
+    # provider: a PM step has no workspace, Muse included.
+    choice = (
+        step_provider_choice(item, task["step"].get("index"))
+        if steps.provider_override_eligible(steps.FARM_VIEWS[kind], label)
+        else None
+    )
+    provider, model_choice = choice or (None, None)
+    # HZ-972: a quant golden-cases sub-step reads its project's registry and
+    # store; every other PM prompt is unchanged.
+    read_dirs = quant_dirs(task, [], provider)
+    return _PmRunConfig(model_agent, overlay, persona, provider, model_choice, read_dirs)
+
+
 def _execute_pm(task: dict) -> dict:
     """HZ-371: one PM step (0, 1, 2 or 9), on the shared runner — PM steps
     used to have a runner of their own. The prompt, role prompt, validation
@@ -3126,25 +3168,7 @@ def _execute_pm(task: dict) -> dict:
     verdict = design_verdict_section(task)
     if verdict:
         prompt = f"{prompt}\n\n{verdict}"
-    # HZ-192: run_agent() resolves the model from who is calling — the step's
-    # own domain/steps.json agent (PM, or Architect for "Set guardrails").
-    model_agent = model_agent_for_step(steps.by_kind_label(kind, label)["agent"])
-    # HZ-535: the project's own personas, or None (switch off, no file).
-    overlay = project_overlay(task.get("project"))
-    persona = model_persona(_step_config(kind, label)[3], item_personas(item), overlay)
-    # HZ-370: a PM step is in CHOICE_ONLY_PROVIDER_STEPS — the owner's choice
-    # (the server has already merged in the project default) or None, i.e.
-    # today's routing. A persona's provider never moves it. No cwd for either
-    # provider: a PM step has no workspace, Muse included.
-    choice = (
-        step_provider_choice(item, task["step"].get("index"))
-        if steps.provider_override_eligible(steps.FARM_VIEWS[kind], label)
-        else None
-    )
-    provider, model_choice = choice or (None, None)
-    # HZ-972: a quant golden-cases sub-step reads its project's registry and
-    # store; every other PM prompt is unchanged.
-    read_dirs = quant_dirs(task, [], provider)
+    model_agent, overlay, persona, provider, model_choice, read_dirs = _pm_run_config(task)
     prompt += quant_resources.prompt_section(read_dirs)
     # The reply that parsed, so a retry records its own provenance (HZ-102).
     produced: dict = {}
@@ -3202,6 +3226,102 @@ def _execute_pm(task: dict) -> dict:
     return outcome
 
 
+# ---- golden-cases sub-step (HZ-1016) ----
+# A golden_cases sub-step used to run as its anchor's PM step: the metric
+# step's prompt and role, with the contract at the end, so the agent answered
+# the metric step and the run was done with no set. Its task is now the item,
+# the contract, its persona and the citable-docs table, under no role. A
+# reply with no usable block takes one corrective retry, then fails the run.
+# The reply carries no `patch`, so the run never edits the item's metric.
+GOLDEN_CASES_REPLY = (
+    "Reply with ONLY a JSON object, no other text: "
+    '{"summary": "<one line, past tense: how many cases you wrote and from which documents>", '
+    '"artifact_md": "<markdown: one line per case, then the fenced json golden-cases block>"}'
+)
+# A copy of domain/js/goldenCases.js's FENCED: the last match is the set.
+GOLDEN_CASES_FENCED = re.compile(r"```json golden-cases\n([\s\S]*?)\n```")
+
+
+def golden_cases_prompt(task: dict) -> str:
+    """The golden-cases run's prompt: the item, the sub-step, earlier
+    artifacts and feedback, then the contract (with persona and citable docs)
+    and the reply shape. No PM step line and no metric instructions."""
+    lines = _substep_brief_lines(task, "Golden test cases")
+    lines += ["", golden_cases_section(task), "", GOLDEN_CASES_REPLY]
+    return "\n".join(lines)
+
+
+def golden_cases_block_problem(artifact) -> str | None:
+    """None when an artifact's last golden-cases block parses and has cases,
+    else the one-line problem. Shape only, the way extractGoldenCases reads
+    it; each case's fields and citation are the gate's to check."""
+    found = GOLDEN_CASES_FENCED.findall(artifact) if isinstance(artifact, str) else []
+    if not found:
+        return "no golden-cases block"
+    try:
+        block = json.loads(found[-1])
+    except ValueError as exc:
+        return f"the golden-cases block is not valid JSON ({exc})"
+    cases = block.get("cases") if isinstance(block, dict) else None
+    if not isinstance(cases, list) or not cases:
+        return "the golden-cases block has no cases"
+    return None
+
+
+def _golden_cases_reply_validator(parsed) -> tuple[str, str]:
+    if not isinstance(parsed, dict):
+        raise AgentError("the reply must be a JSON object")
+    summary, artifact = parsed.get("summary"), parsed.get("artifact_md")
+    if not isinstance(summary, str) or not summary.strip():
+        raise AgentError("'summary' must be a non-empty string")
+    if not isinstance(artifact, str):
+        raise AgentError("'artifact_md' must be a string")
+    problem = golden_cases_block_problem(artifact)
+    if problem:
+        raise AgentError(problem)
+    return summary, artifact
+
+
+def _execute_golden_cases(task: dict) -> dict:
+    """HZ-1016: one golden_cases sub-step run. The model, persona, provider
+    and quant dirs are its anchor's (_pm_run_config); the prompt and the
+    reply check are its own. A second bad reply raises, so main() reports a
+    failed run, never a done one with no set."""
+    config = _pm_run_config(task)
+    # HZ-398: the owner's choice reaches run_agent under this one name only.
+    model_choice = config.model_choice
+    prompt = golden_cases_prompt(task) + quant_resources.prompt_section(config.read_dirs)
+    produced: dict = {}
+
+    def call(text: str) -> dict:
+        nonlocal produced
+        produced = run_agent(
+            text,
+            agent=config.model_agent,
+            step=task["step"]["label"],
+            persona=config.persona,
+            session_id=None,
+            append_system=None,
+            provider=config.provider,
+            model_choice=model_choice,
+            overlay=config.overlay,
+            add_dirs=config.read_dirs or None,
+        )
+        return produced
+
+    reply = call(prompt)
+
+    def retry_once(retry_prompt: str) -> str:
+        log("invalid golden-cases reply; retrying once")
+        return call(f"{prompt}\n\n{retry_prompt}")["result"]
+
+    (summary, artifact), notes = parse_agent_reply(reply["result"], retry_once, validate=_golden_cases_reply_validator)
+    return {
+        "summary": stamp_notes(summary[:SUMMARY_MAX_CHARS], notes, SUMMARY_MAX_CHARS),
+        "artifacts": {"artifact_md": stamp_notes_artifact(artifact, notes, WRITE_ARTIFACT_SANITY_CEILING_CHARS), **_provenance(produced)},
+    }
+
+
 # ---- design sub-step: a Studio canvas (HO-850) ----
 # The agent designs and replies with Studio canvas calls; farm/design_canvas.py
 # runs them with `meta studio.canvas apply` and reads the canvas back. No
@@ -3240,6 +3360,20 @@ def design_prompt(task: dict, rules: str, material: str | None) -> str:
 def _design_brief_lines(task: dict) -> list[str]:
     """What every design tool's prompt opens with: the item, the sub-step,
     earlier artifacts and feedback, and a later round's brief."""
+    lines = _substep_brief_lines(task, "Design the screens", parent_plan_lines(task))
+    guidelines = design_guidelines.section(task.get("project"), review=False)
+    if guidelines:
+        lines += ["", guidelines]
+    round_lines = design_round_lines(task)
+    if round_lines:
+        lines += ["", *round_lines]
+    return lines
+
+
+def _substep_brief_lines(task: dict, default_label: str, preface: list[str] | None = None) -> list[str]:
+    """What a sub-step's own prompt opens with (HZ-1016): the item, any
+    preface (the design brief's Parent Plan), the sub-step, earlier artifacts
+    and feedback."""
     item, sub = task["item"], task["substep"]
     lines = [
         f"Work item {item['id']}: {item.get('title') or ''}",
@@ -3248,24 +3382,17 @@ def _design_brief_lines(task: dict) -> list[str]:
         f"  success metric: {item.get('metric') or '(empty)'}",
         f"  guardrails: {item.get('guardrails') or '(defaults only)'}",
     ]
-    plan_lines = parent_plan_lines(task)
-    if plan_lines:
-        lines += ["", *plan_lines]
+    if preface:
+        lines += ["", *preface]
     lines += [
         "",
-        f"Sub-step to perform now: \"{sub.get('label') or 'Design the screens'}\" (attempt {task.get('attempt', 1)})",
+        f"Sub-step to perform now: \"{sub.get('label') or default_label}\" (attempt {task.get('attempt', 1)})",
     ]
     for artifact in task.get("artifacts") or []:
         lines += ["", f"Prior artifact — {artifact.get('label', 'earlier step')}:", artifact.get("content", "")[:MAX_PROMPT_ARTIFACT_CHARS]]
     feedback = task.get("feedback") or []
     if feedback:
         lines += ["", "Human feedback to address:", *(f"- {fb.get('message', '')}" for fb in feedback)]
-    guidelines = design_guidelines.section(task.get("project"), review=False)
-    if guidelines:
-        lines += ["", guidelines]
-    round_lines = design_round_lines(task)
-    if round_lines:
-        lines += ["", *round_lines]
     return lines
 
 
