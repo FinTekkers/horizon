@@ -3288,6 +3288,8 @@ def _execute_golden_cases(task: dict) -> dict:
     reply check are its own. A second bad reply raises, so main() reports a
     failed run, never a done one with no set."""
     config = _pm_run_config(task)
+    # HZ-398: the owner's choice reaches run_agent under this one name only.
+    model_choice = config.model_choice
     prompt = golden_cases_prompt(task) + quant_resources.prompt_section(config.read_dirs)
     produced: dict = {}
 
@@ -3301,7 +3303,7 @@ def _execute_golden_cases(task: dict) -> dict:
             session_id=None,
             append_system=None,
             provider=config.provider,
-            model_choice=config.model_choice,
+            model_choice=model_choice,
             overlay=config.overlay,
             add_dirs=config.read_dirs or None,
         )
