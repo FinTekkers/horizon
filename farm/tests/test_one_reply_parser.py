@@ -99,6 +99,19 @@ CAPTURE_WORKER_PROTOCOL_CALLS = {
 STUDIO_CLI_CALLS = {
     FARM / "design_canvas.py": 1,
 }
+
+# Golden-cases block exemption, by path and by count (HZ-1016). The agent's
+# reply in a golden_cases run goes through parse_agent_reply() like every
+# other; inside its validator, step_agent.golden_cases_block_problem() reads
+# the fenced `json golden-cases` block in the already-parsed `artifact_md`.
+# That block must parse exactly as the gate's JSON.parse would
+# (domain/js/goldenCases.js extractGoldenCases), never repaired: a repaired
+# block would pass the farm and be refused at the gate. A block that does not
+# parse is the validator's error, which takes parse_agent_reply()'s one retry.
+# Budgeted at one.
+GOLDEN_CASES_BLOCK_CALLS = {
+    FARM / "step_agent.py": 1,
+}
 # Both spellings of the raw extractor. `_extract_json` is agent_runner's own
 # private variant — it returns which attempt produced the value, so it is even
 # more tempting to reach for and even less suitable outside the parser. Banning
@@ -154,6 +167,7 @@ def _offenders(paths: list[Path]) -> list[str]:
             + SERVER_ARGV_CALLS.get(path, 0)
             + CAPTURE_WORKER_PROTOCOL_CALLS.get(path, 0)
             + STUDIO_CLI_CALLS.get(path, 0)
+            + GOLDEN_CASES_BLOCK_CALLS.get(path, 0)
         )
         for node in ast.walk(tree):
             # Any reference to the raw extractor at all, however it is spelled:
@@ -434,7 +448,7 @@ def test_the_notes_rule_scans_the_modules_that_really_call_the_helper():
         "concierge_agent.py": 1,
         "conflict_resolver.py": 2,  # the resolution agent and the scoped review
         "design_backend.py": 1,  # HZ-938's Claude Design probe
-        "step_agent.py": 3,  # _run_and_parse, the implement step's own call, the PM step kind's
+        "step_agent.py": 4,  # _run_and_parse, the implement step's own call, the PM step kind's, HZ-1016's golden cases
     }
     found: dict[str, int] = {}
     for label, tree in _trees_for(farm_modules()):

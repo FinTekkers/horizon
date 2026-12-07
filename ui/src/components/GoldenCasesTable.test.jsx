@@ -88,6 +88,13 @@ test('an unindexed source is a red error, not a link, and the set cannot be appr
   expect(getByRole('button', { name: 'Approve all 2 cases' }).disabled).toBe(true)
 })
 
+test('HZ-1016: a sub-step that wrote no block tells the owner to send it back, and the set cannot be approved', () => {
+  const golden = { ...GOLDEN, cases: [], errors: ['no golden-cases block'] }
+  const { getByRole } = render(<GoldenCasesTable goldenCases={golden} onApproveAll={() => {}} />)
+  expect(getByRole('alert').textContent).toBe('the golden-cases sub-step wrote no golden cases — send it back to rerun it')
+  expect(getByRole('button', { name: 'Approve all 0 cases' }).disabled).toBe(true)
+})
+
 const noop = () => {}
 function renderTracker(item, onApprove = noop) {
   return render(

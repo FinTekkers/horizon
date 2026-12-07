@@ -7,6 +7,7 @@
 // Pure: no I/O. Whether a `source` is indexed is the server's question
 // (server/src/goldenCases.js reads the HZ-537 knowledge index).
 
+// farm/step_agent.py's GOLDEN_CASES_FENCED is a copy of this regex (HZ-1016).
 const FENCED = /```json golden-cases\n([\s\S]*?)\n```/g
 const ID_RE = /^[a-z0-9-]{1,40}$/
 const SOURCE_RE = /^([a-z0-9_-]+)#([a-z0-9-]+)$/
@@ -81,11 +82,16 @@ export function validateGoldenCases(block) {
   return { cases, errors: [] }
 }
 
+// HZ-1016: the error for an artifact with no block, and what the first gate
+// tells the owner to do about it (or about a sub-step with no done run).
+export const NO_BLOCK_ERROR = 'no golden-cases block'
+export const SEND_BACK_TEXT = 'the golden-cases sub-step wrote no golden cases — send it back to rerun it'
+
 // The set in a sub-step's artifact: { cases, errors }. No block is an error.
 export function extractGoldenCases(artifact) {
-  if (typeof artifact !== 'string') return { cases: [], errors: ['no golden-cases block'] }
+  if (typeof artifact !== 'string') return { cases: [], errors: [NO_BLOCK_ERROR] }
   const found = [...artifact.matchAll(FENCED)]
-  if (found.length === 0) return { cases: [], errors: ['no golden-cases block'] }
+  if (found.length === 0) return { cases: [], errors: [NO_BLOCK_ERROR] }
   let block
   try {
     block = JSON.parse(found[found.length - 1][1])
