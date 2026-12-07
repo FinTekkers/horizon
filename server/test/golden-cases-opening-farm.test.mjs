@@ -6,7 +6,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -91,5 +91,50 @@ test('farm path: the golden-cases sub-step is dispatched with its persona after 
   const guardrailsTask = await nextPost(id, 3)
   assert.equal(guardrailsTask.step.index, GUARDRAILS)
   assert.equal(guardrailsTask.substep ?? null, null)
+  orchestrator.cancel(id)
+})
+
+// HZ-1016: the farm's golden_cases run reports a failure for a reply with no
+// usable block, and an outcome of exactly this shape for a valid one
+// (farm/tests/test_golden_cases_substep.py checks the farm half).
+const FARM_OUTCOME = JSON.parse(readFileSync(new URL('./fixtures/hz-1016-golden-cases-outcome.json', import.meta.url), 'utf8'))
+const runRow = (runId) => db.prepare('SELECT status, output FROM step_run WHERE id = ?').get(runId)
+
+async function enterGoldenSubstep(id) {
+  db.prepare(
+    "INSERT INTO work_item (id, title, priority, cursor, project_id, desc, metric, guardrails, substeps_json) VALUES (?, 'Farm golden', 'Medium', ?, ?, 'Price it.', '1. m', 'Tests pass.', ?)",
+  ).run(id, METRIC_STEP, projectId, JSON.stringify([GOLDEN]))
+  orchestrator.kick(id)
+  await nextPost(id, 1)
+  await orchestrator.completeFarmRun(activeRun(id).id, { summary: 'set the metric', artifacts: { artifact_md: '## Metric\n\n1. m' } })
+  await nextPost(id, 2)
+  const run = activeRun(id)
+  assert.equal(run.substep_id, GOLDEN.id)
+  return run
+}
+
+test('HZ-1016 metric line 2: a failed golden_cases run is never done, stores no set, and pauses the item', async () => {
+  const id = 'GOF-FAIL'
+  const run = await enterGoldenSubstep(id)
+  orchestrator.failFarmRun(run.id, 'no golden-cases block')
+  const after = runRow(run.id)
+  assert.equal(after.status, 'cancelled')
+  assert.match(after.output, /^FAILED: no golden-cases block/)
+  assert.equal(row(id).paused, 1, 'the item pauses; resume reruns the sub-step')
+  assert.deepEqual([row(id).cursor, row(id).substep_cursor], [METRIC_STEP, GOLDEN.id], 'the item stays in the sub-step')
+  assert.equal(golden.pendingGoldenCases(row(id)), null)
+  orchestrator.cancel(id)
+})
+
+test('HZ-1016 metric line 3: the farm’s golden_cases outcome is stored as a done run with the same case count', async () => {
+  const id = 'GOF-OUTCOME'
+  const run = await enterGoldenSubstep(id)
+  assert.equal(FARM_OUTCOME.patch, undefined)
+  await orchestrator.completeFarmRun(run.id, FARM_OUTCOME)
+  assert.equal(runRow(run.id).status, 'done')
+  const pending = golden.pendingGoldenCases(row(id))
+  assert.equal(pending.runId, run.id)
+  assert.equal(pending.cases.length, 3)
+  assert.deepEqual(pending.errors, [])
   orchestrator.cancel(id)
 })

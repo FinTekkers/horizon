@@ -96,3 +96,14 @@ feature registry changed any production file. Every input is a fixed stub (no
 `farm-health-features.test.mjs` compares today's body, minus its new
 `features` key, against it field for field. Never regenerate it to make that
 test pass: a difference means an existing Farm health field changed.
+
+## hz-1016-golden-cases-outcome.json
+
+HZ-1016: the outcome `farm/step_agent.py`'s `_execute_golden_cases` returns
+for a valid three-case reply (`summary` and `artifacts`: `artifact_md` plus
+provenance, never a `patch`). It was written by running that function on
+`farm/tests/test_golden_cases_substep.py`'s task and reply. That test checks
+the farm still returns exactly this outcome;
+`golden-cases-opening-farm.test.mjs` feeds it through `completeFarmRun` and
+checks the run is done with three cases. One file, so a shape mismatch
+between the two sides fails a test.

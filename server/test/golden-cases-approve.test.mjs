@@ -52,7 +52,7 @@ db.prepare(
 ).run(projectId, JSON.stringify([{ id: 'accrual', title: '2.1 Accrual', page: 4 }, { id: 'pricing', title: '3 Pricing', page: 9 }]))
 
 const block = (cases) => '## Golden cases\n\n```json golden-cases\n' + JSON.stringify({ cases }) + '\n```'
-function seed(id, { cursor = CHANGE_GATE, kind = 'change', cases = CASES } = {}) {
+function seed(id, { cursor = CHANGE_GATE, kind = 'change', cases = CASES, artifact = block(cases), status = 'done' } = {}) {
   const anchor = kind === 'change' ? 1 : TASK_GATE - 2
   db.prepare("INSERT INTO work_item (id, title, priority, cursor, kind, project_id, substeps_json, metric) VALUES (?, ?, 'Medium', ?, ?, ?, ?, ?)").run(
     id,
@@ -63,10 +63,11 @@ function seed(id, { cursor = CHANGE_GATE, kind = 'change', cases = CASES } = {})
     snapshot(anchor),
     METRIC,
   )
-  db.prepare("INSERT INTO step_run (item_id, step_index, substep_id, attempt, agent, status, artifact) VALUES (?, ?, 'golden-cases', 1, 'PM', 'done', ?)").run(
+  db.prepare("INSERT INTO step_run (item_id, step_index, substep_id, attempt, agent, status, artifact) VALUES (?, ?, 'golden-cases', 1, 'PM', ?, ?)").run(
     id,
     anchor,
-    block(cases),
+    status,
+    artifact,
   )
 }
 
@@ -185,3 +186,27 @@ test('guardrail 2: a WhatsApp approve is refused with “approve in Horizon”',
   const event = db.prepare('SELECT text FROM event WHERE item_id = ? ORDER BY id DESC LIMIT 1').get('A-WA').text
   assert.match(event, /approve in Horizon/)
 })
+
+// HZ-1016 metric line 4: with no stored set — the sub-step's only run failed
+// (no done run), or its done run wrote no block (LM-551) — the gate still
+// refuses, and both the reply and the feed line tell the owner to send the
+// sub-step back. (A sub-step with no run at all is stranded: HZ-976.)
+for (const [name, id, run, error] of [
+  ['no done golden_cases run', 'A-NODONE', { status: 'cancelled', artifact: null }, 'golden_cases_missing'],
+  ['a done run with no block', 'A-NOBLOCK', { artifact: '## Metric\n\n1. Accrual matches the spec.' }, 'golden_cases_invalid'],
+]) {
+  test(`HZ-1016: approve with ${name} is refused and tells the owner to send the sub-step back`, async () => {
+    seed(id, run)
+    for (const body of [{ goldenHash: 'f'.repeat(64) }, {}]) {
+      const res = await approve(id, CHANGE_GATE, body)
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.json().error, error)
+      assert.match(res.json().message, /send it back/)
+    }
+    assert.equal(setRow(id), undefined)
+    assert.equal(cursorOf(id), CHANGE_GATE)
+    const event = db.prepare('SELECT text FROM event WHERE item_id = ? ORDER BY id DESC LIMIT 1').get(id).text
+    assert.match(event, /send it back/)
+    assert.match(event, /the gate stays open$/)
+  })
+}
