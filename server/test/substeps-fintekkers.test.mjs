@@ -81,30 +81,21 @@ function withoutTheFile(fn) {
   }
 }
 
+// The file also carries ui-service's "Design the screens" (owner, 6 Dec;
+// HZ-1014 covers it in full). This file's subject is the quant sub-step.
 test('the committed file loads one opening golden_cases sub-step at anchor 1, persona quant, with no gate', () => {
   const { substeps: loaded, errors } = substeps.loadSubsteps('FinTekkers')
   assert.deepEqual(errors, [])
-  assert.deepEqual(loaded, [
-    {
-      id: SUBSTEP_ID,
-      label: 'Quant golden cases',
-      kind: 'opening',
-      anchor: 1,
-      persona: 'quant',
-      output: 'golden_cases',
-      applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
-    },
-    // Owner, 6 Dec: ui-service items also get the design sub-step (as Horizon's).
-    {
-      id: 'design-screens',
-      label: 'Design the screens',
-      kind: 'opening',
-      anchor: 1,
-      persona: null,
-      output: 'design',
-      applies: { labels: [], repos: ['FinTekkers/ui-service'], paths: [] },
-    },
-  ])
+  assert.deepEqual(loaded.map((s) => s.id), [SUBSTEP_ID, 'design-screens'])
+  assert.deepEqual(loaded[0], {
+    id: SUBSTEP_ID,
+    label: 'Quant golden cases',
+    kind: 'opening',
+    anchor: 1,
+    persona: 'quant',
+    output: 'golden_cases',
+    applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
+  })
   assert.equal(STEPS[1].label, 'Define how we measure success')
   assert.doesNotMatch(readFileSync(STEPS_FILE, 'utf8'), /"gate"/)
 })
@@ -132,8 +123,8 @@ test('a quant-labelled item in another FinTekkers repo gets it', () => {
 
 test('a ui-service UI item does not, when it names no calculator, engine or measures path', () => {
   sync('FinTekkers/ui-service', 3, 'Show duration on the positions page', 'Touches `src/components/Positions.tsx` only.', ['ui'])
-  // It gets only the ui-service design sub-step, never the quant one.
-  assert.deepEqual(snapshotIds('UI-3'), ['design-screens'])
+  // It gets ui-service's design sub-step (owner, 6 Dec), never the quant one.
+  assert.deepEqual(JSON.parse(itemRow('UI-3').substeps_json).map((s) => s.id), ['design-screens'])
 })
 
 test('a valuation-service or ledger-models item with no maths path and no quant label does not (LM-508, VS-169)', () => {
