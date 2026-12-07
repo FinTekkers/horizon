@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto'
 import { db } from './db.js'
 import { hasNoProject } from './membership.js'
 import { substepsOf } from '../../domain/js/substeps.js'
-import { extractGoldenCases, metricLineFor, parseSource } from '../../domain/js/goldenCases.js'
+import { NO_BLOCK_ERROR, SEND_BACK_TEXT, extractGoldenCases, metricLineFor, parseSource } from '../../domain/js/goldenCases.js'
 import { IMPLEMENT_STEP_INDEX, REVIEW_STEP_INDEX, kindStepIndex, requiredStepIndex } from '../../domain/js/lifecycle.js'
 import { citableDocs, resolveCitation } from './quantResources.js'
 
@@ -196,13 +196,16 @@ export function citableDocsField(item, substep) {
 // approved set already (a send-back that kept it brought the item back here),
 // there is nothing to approve. Otherwise the pending set must be valid, every
 // source indexed, and `goldenHash` the hash the approver was shown.
-// { set } to store, {} for nothing to store, or { error, message }.
+// { set } to store, {} for nothing to store, or { error, message }. HZ-1016:
+// no done run, or one whose artifact has no block, tells the owner to send the
+// sub-step back; the ids are unchanged.
 export function checkGoldenApproval(item, goldenHash) {
   if (approvedGoldenCases(item.id)) return {}
   const pending = pendingGoldenCases(item)
   if (!pending || (!pending.cases.length && !pending.errors.length)) {
-    return { error: 'golden_cases_missing', message: 'the golden-cases sub-step has written no golden cases yet' }
+    return { error: 'golden_cases_missing', message: SEND_BACK_TEXT }
   }
+  if (pending.errors[0] === NO_BLOCK_ERROR) return { error: 'golden_cases_invalid', message: SEND_BACK_TEXT, errors: pending.errors }
   const errors = pending.errors.length ? pending.errors : sourceErrors(item.project_id, pending.cases, resolveSources(item.project_id, pending.cases))
   if (errors.length) return { error: 'golden_cases_invalid', message: errors[0], errors }
   if (goldenHash == null) return { error: 'golden_cases_changed', message: APPROVE_IN_HORIZON_TEXT }

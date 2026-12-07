@@ -210,13 +210,15 @@ def test_only_a_design_task_takes_the_design_path(monkeypatch):
     taken = []
     monkeypatch.setattr(step_agent, "_execute_design", lambda task: taken.append("design") or {"summary": "d"})
     monkeypatch.setattr(step_agent, "_execute_pm", lambda task: taken.append("pm") or {"summary": "p"})
+    # HZ-1016: a golden-cases sub-step has its own executor too.
+    monkeypatch.setattr(step_agent, "_execute_golden_cases", lambda task: taken.append("golden") or {"summary": "g"})
     step_agent.execute(_task())
     plain = _task()
     del plain["substep"]
     step_agent.execute(plain)
     golden = {**_task(), "substep": {"id": "golden-cases", "label": "Golden test cases", "output": "golden_cases"}}
     step_agent.execute(golden)
-    assert taken == ["design", "pm", "pm"]
+    assert taken == ["design", "pm", "golden"]
 
 
 def test_a_golden_cases_sub_step_keeps_the_golden_cases_contract():
