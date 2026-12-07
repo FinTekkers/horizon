@@ -83,29 +83,21 @@ function withoutTheFile(fn) {
   }
 }
 
+// The file also carries ui-service's "Design the screens" (owner, 6 Dec;
+// HZ-1014 covers it in full). This file's subject is the quant sub-step.
 test('the committed file loads one opening golden_cases sub-step at anchor 1, persona quant, with no gate', () => {
   const { substeps: loaded, errors } = substeps.loadSubsteps('FinTekkers')
   assert.deepEqual(errors, [])
-  assert.deepEqual(loaded, [
-    {
-      id: SUBSTEP_ID,
-      label: 'Quant golden cases',
-      kind: 'opening',
-      anchor: 1,
-      persona: 'quant',
-      output: 'golden_cases',
-      applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
-    },
-    {
-      id: DESIGN_SUBSTEP_ID,
-      label: 'Design the screens',
-      kind: 'opening',
-      anchor: 1,
-      persona: null,
-      output: 'design',
-      applies: { labels: [], repos: ['FinTekkers/ui-service'], paths: [] },
-    },
-  ])
+  assert.deepEqual(loaded.map((s) => s.id), [SUBSTEP_ID, DESIGN_SUBSTEP_ID])
+  assert.deepEqual(loaded[0], {
+    id: SUBSTEP_ID,
+    label: 'Quant golden cases',
+    kind: 'opening',
+    anchor: 1,
+    persona: 'quant',
+    output: 'golden_cases',
+    applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
+  })
   assert.equal(loaded.filter((s) => s.output === 'golden_cases').length, 1)
   assert.equal(STEPS[1].label, 'Define how we measure success')
   assert.doesNotMatch(readFileSync(STEPS_FILE, 'utf8'), /"gate"/)
