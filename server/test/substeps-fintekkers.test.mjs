@@ -4,7 +4,8 @@
 // valuation-service and ledger-models, and for any item labelled quant. A
 // ui-service item does not get it, and an item made before the file keeps its
 // snapshot. The sub-step's persona rides the /steps/run body, and the farm
-// composes the qa_quant.md role from that same body.
+// composes the qa_quant.md role from that same body. Since 6 Dec the file also
+// gives ui-service items the "Design the screens" sub-step (HO-850/851).
 //
 // Runs against the REAL farm tree (no HORIZON_FARM_DIR override), like
 // horizon-steps.test.mjs, so the committed file is what is loaded. The DB is a
@@ -38,6 +39,7 @@ globalThis.fetch = async (url, opts) => {
 const REPO_ROOT = join(import.meta.dirname, '../..')
 const STEPS_FILE = join(REPO_ROOT, 'farm/projects/fintekkers/steps.json')
 const SUBSTEP_ID = 'quant-golden-cases'
+const DESIGN_SUBSTEP_ID = 'design-screens'
 
 const { db } = await import('../src/db.js')
 const store = await import('../src/store.js')
@@ -94,7 +96,17 @@ test('the committed file loads one opening golden_cases sub-step at anchor 1, pe
       output: 'golden_cases',
       applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
     },
+    {
+      id: DESIGN_SUBSTEP_ID,
+      label: 'Design the screens',
+      kind: 'opening',
+      anchor: 1,
+      persona: null,
+      output: 'design',
+      applies: { labels: [], repos: ['FinTekkers/ui-service'], paths: [] },
+    },
   ])
+  assert.equal(loaded.filter((s) => s.output === 'golden_cases').length, 1)
   assert.equal(STEPS[1].label, 'Define how we measure success')
   assert.doesNotMatch(readFileSync(STEPS_FILE, 'utf8'), /"gate"/)
 })
@@ -122,7 +134,7 @@ test('a quant-labelled item in another FinTekkers repo gets it', () => {
 
 test('a ui-service UI item does not, when it names no calculator, engine or measures path', () => {
   sync('FinTekkers/ui-service', 3, 'Show duration on the positions page', 'Touches `src/components/Positions.tsx` only.', ['ui'])
-  assert.equal(itemRow('UI-3').substeps_json, null)
+  assert.deepEqual(snapshotIds('UI-3'), [DESIGN_SUBSTEP_ID], 'only the ui-service design sub-step, never the quant one')
 })
 
 test('a valuation-service or ledger-models item with no maths path and no quant label does not (LM-508, VS-169)', () => {
