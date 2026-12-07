@@ -2,8 +2,8 @@
 // farm/projects/fintekkers/steps.json, adds "Quant golden cases" (persona
 // quant) after "Define how we measure success" for new items in
 // valuation-service and ledger-models, and for any item labelled quant. A
-// ui-service item does not get it (since 0e772e34 it gets "Design the
-// screens" instead), and an item made before the file keeps its snapshot. The sub-step's persona rides the /steps/run body, and the farm
+// ui-service item does not get it, and an item made before the file keeps its
+// snapshot. The sub-step's persona rides the /steps/run body, and the farm
 // composes the qa_quant.md role from that same body.
 //
 // Runs against the REAL farm tree (no HORIZON_FARM_DIR override), like
@@ -38,8 +38,6 @@ globalThis.fetch = async (url, opts) => {
 const REPO_ROOT = join(import.meta.dirname, '../..')
 const STEPS_FILE = join(REPO_ROOT, 'farm/projects/fintekkers/steps.json')
 const SUBSTEP_ID = 'quant-golden-cases'
-// The owner's ui-service design sub-step (0e772e34, 6 Dec), the file's second entry.
-const DESIGN_ID = 'design-screens'
 
 const { db } = await import('../src/db.js')
 const store = await import('../src/store.js')
@@ -83,29 +81,21 @@ function withoutTheFile(fn) {
   }
 }
 
-test('the committed file loads one opening golden_cases sub-step at anchor 1, persona quant, with no gate, then the ui-service design sub-step', () => {
+// The file also carries ui-service's "Design the screens" (owner, 6 Dec;
+// HZ-1014 covers it in full). This file's subject is the quant sub-step.
+test('the committed file loads one opening golden_cases sub-step at anchor 1, persona quant, with no gate', () => {
   const { substeps: loaded, errors } = substeps.loadSubsteps('FinTekkers')
   assert.deepEqual(errors, [])
-  assert.deepEqual(loaded, [
-    {
-      id: SUBSTEP_ID,
-      label: 'Quant golden cases',
-      kind: 'opening',
-      anchor: 1,
-      persona: 'quant',
-      output: 'golden_cases',
-      applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
-    },
-    {
-      id: DESIGN_ID,
-      label: 'Design the screens',
-      kind: 'opening',
-      anchor: 1,
-      persona: null,
-      output: 'design',
-      applies: { labels: [], repos: ['FinTekkers/ui-service'], paths: [] },
-    },
-  ])
+  assert.deepEqual(loaded.map((s) => s.id), [SUBSTEP_ID, 'design-screens'])
+  assert.deepEqual(loaded[0], {
+    id: SUBSTEP_ID,
+    label: 'Quant golden cases',
+    kind: 'opening',
+    anchor: 1,
+    persona: 'quant',
+    output: 'golden_cases',
+    applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
+  })
   assert.equal(STEPS[1].label, 'Define how we measure success')
   assert.doesNotMatch(readFileSync(STEPS_FILE, 'utf8'), /"gate"/)
 })
@@ -131,9 +121,10 @@ test('a quant-labelled item in another FinTekkers repo gets it', () => {
   assert.deepEqual(snapshotIds('LS-2'), [SUBSTEP_ID])
 })
 
-test('a ui-service UI item does not, when it names no calculator, engine or measures path: it gets only the design sub-step', () => {
+test('a ui-service UI item does not, when it names no calculator, engine or measures path', () => {
   sync('FinTekkers/ui-service', 3, 'Show duration on the positions page', 'Touches `src/components/Positions.tsx` only.', ['ui'])
-  assert.deepEqual(snapshotIds('UI-3'), [DESIGN_ID])
+  // It gets ui-service's design sub-step (owner, 6 Dec), never the quant one.
+  assert.deepEqual(JSON.parse(itemRow('UI-3').substeps_json).map((s) => s.id), ['design-screens'])
 })
 
 test('a valuation-service or ledger-models item with no maths path and no quant label does not (LM-508, VS-169)', () => {
