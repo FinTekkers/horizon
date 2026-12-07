@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "HZ-1021: the contract for domain/features.json. Validated by domain/validate.mjs, the same dependency-free Draft-07 subset the other domain schemas use, so only the keywords in its KEYWORDS set are honoured. Rules the subset cannot express (a switch matching ^[A-Z][A-Z0-9_]*$, unique ids and switches, each process detecting only features whose switch lives in its own home) are asserted at LOAD time by assertFeaturesShape() in domain/js/features.js and _validate_source() in domain/py/features.py.",
+  "title": "Horizon optional-feature registry",
+  "type": "object",
+  "required": ["detectTimeoutMs", "homes", "features"],
+  "additionalProperties": false,
+  "properties": {
+    "$comment": { "type": "string" },
+    "detectTimeoutMs": {
+      "$comment": "How long one detect() may run before it reads off as slow. Detection runs in the background, so startup never waits on it.",
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 10000
+    },
+    "homes": {
+      "$comment": "Each process's one env file. A feature's switch lives in its process's home and nowhere else. These two paths are the only host paths Farm health ever shows.",
+      "type": "object",
+      "required": ["farmd", "server"],
+      "additionalProperties": false,
+      "properties": {
+        "farmd": { "const": "/etc/horizon/farm.env" },
+        "server": { "const": "/etc/horizon/server.env" }
+      }
+    },
+    "features": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/feature" }
+    }
+  },
+  "definitions": {
+    "feature": {
+      "type": "object",
+      "required": ["id", "name", "switch", "home", "process", "offState", "requiresSwitch", "whenOff", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "switch": { "type": "string", "minLength": 1 },
+        "home": { "enum": ["/etc/horizon/farm.env", "/etc/horizon/server.env"] },
+        "process": { "enum": ["farmd", "server"] },
+        "offState": {
+          "$comment": "What the box does while the feature is off: hidden (nothing shows it), fallback (something else does the job) or message (a caller is told it is not on this box).",
+          "enum": ["hidden", "fallback", "message"]
+        },
+        "requiresSwitch": {
+          "$comment": "true: the feature is off whenever its switch is unset, before detect() runs. false: unset means a default, and detect() decides.",
+          "type": "boolean"
+        },
+        "whenOff": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

@@ -1,0 +1,317 @@
+{
+  "$comment": "HZ-1021. Env sets and detections in, feature -> {state, reason} out, for the feature registry readers. Asserted by BOTH server/test/domain-features-cases.test.mjs (domain/js/features.js) and farm/tests/test_features_fixtures.py (domain/py/features.py), so the two readers cannot drift. Feature entries are fabricated: only the fields evaluate() reads. A case with no timeoutMs uses the manifest's detectTimeoutMs.",
+  "cases": [
+    {
+      "case": "a required switch that is unset reads off, naming the switch",
+      "features": [
+        {
+          "id": "alpha",
+          "switch": "ALPHA_SWITCH",
+          "requiresSwitch": true
+        }
+      ],
+      "env": {},
+      "detections": {
+        "alpha": {
+          "ok": true,
+          "reason": "ready"
+        }
+      },
+      "expect": {
+        "alpha": {
+          "state": "off",
+          "reason": "`ALPHA_SWITCH` is not set"
+        }
+      }
+    },
+    {
+      "case": "a required switch that is only whitespace counts as unset",
+      "features": [
+        {
+          "id": "alpha",
+          "switch": "ALPHA_SWITCH",
+          "requiresSwitch": true
+        }
+      ],
+      "env": {
+        "ALPHA_SWITCH": "   "
+      },
+      "detections": {
+        "alpha": {
+          "ok": true,
+          "reason": "ready"
+        }
+      },
+      "expect": {
+        "alpha": {
+          "state": "off",
+          "reason": "`ALPHA_SWITCH` is not set"
+        }
+      }
+    },
+    {
+      "case": "a required switch that is set lets the detect decide",
+      "features": [
+        {
+          "id": "alpha",
+          "switch": "ALPHA_SWITCH",
+          "requiresSwitch": true
+        }
+      ],
+      "env": {
+        "ALPHA_SWITCH": "LEAKCHECK_9f3"
+      },
+      "detections": {
+        "alpha": {
+          "ok": true,
+          "reason": "ready"
+        }
+      },
+      "expect": {
+        "alpha": {
+          "state": "on",
+          "reason": "ready"
+        }
+      }
+    },
+    {
+      "case": "an optional switch that is unset still lets the detect decide",
+      "features": [
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {},
+      "detections": {
+        "beta": {
+          "ok": true,
+          "reason": "ready"
+        }
+      },
+      "expect": {
+        "beta": {
+          "state": "on",
+          "reason": "ready"
+        }
+      }
+    },
+    {
+      "case": "no detection yet reads off as pending",
+      "features": [
+        {
+          "id": "alpha",
+          "switch": "ALPHA_SWITCH",
+          "requiresSwitch": true
+        },
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {
+        "ALPHA_SWITCH": "on"
+      },
+      "detections": {},
+      "expect": {
+        "alpha": {
+          "state": "off",
+          "reason": "detection has not finished"
+        },
+        "beta": {
+          "state": "off",
+          "reason": "detection has not finished"
+        }
+      }
+    },
+    {
+      "case": "ok with no reason reads on, detected on this box",
+      "features": [
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {},
+      "detections": {
+        "beta": {
+          "ok": true,
+          "reason": null
+        }
+      },
+      "expect": {
+        "beta": {
+          "state": "on",
+          "reason": "detected on this box"
+        }
+      }
+    },
+    {
+      "case": "not ok reads off with the detect's reason",
+      "features": [
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {},
+      "detections": {
+        "beta": {
+          "ok": false,
+          "reason": "the tool is not installed on this box"
+        }
+      },
+      "expect": {
+        "beta": {
+          "state": "off",
+          "reason": "the tool is not installed on this box"
+        }
+      }
+    },
+    {
+      "case": "not ok with no reason never shows the switch value",
+      "features": [
+        {
+          "id": "alpha",
+          "switch": "ALPHA_SWITCH",
+          "requiresSwitch": true
+        }
+      ],
+      "env": {
+        "ALPHA_SWITCH": "LEAKCHECK_9f3"
+      },
+      "detections": {
+        "alpha": {
+          "ok": false
+        }
+      },
+      "expect": {
+        "alpha": {
+          "state": "off",
+          "reason": "not available on this box"
+        }
+      }
+    },
+    {
+      "case": "a detect that raised reads off",
+      "features": [
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {},
+      "detections": {
+        "beta": {
+          "failed": "raised"
+        }
+      },
+      "expect": {
+        "beta": {
+          "state": "off",
+          "reason": "detect() raised an error"
+        }
+      }
+    },
+    {
+      "case": "a slow detect reads off with the manifest's timeout",
+      "features": [
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {},
+      "detections": {
+        "beta": {
+          "failed": "slow"
+        }
+      },
+      "expect": {
+        "beta": {
+          "state": "off",
+          "reason": "detect() took longer than 2 s"
+        }
+      }
+    },
+    {
+      "case": "a slow detect under a fractional timeout says it the same in both languages",
+      "features": [
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {},
+      "detections": {
+        "beta": {
+          "failed": "slow"
+        }
+      },
+      "timeoutMs": 1500,
+      "expect": {
+        "beta": {
+          "state": "off",
+          "reason": "detect() took longer than 1.5 s"
+        }
+      }
+    },
+    {
+      "case": "a 250-character reason is capped at 200",
+      "features": [
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {},
+      "detections": {
+        "beta": {
+          "ok": false,
+          "reason": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "expect": {
+        "beta": {
+          "state": "off",
+          "reason": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "case": "a detection for an unknown id is ignored",
+      "features": [
+        {
+          "id": "beta",
+          "switch": "BETA_SWITCH",
+          "requiresSwitch": false
+        }
+      ],
+      "env": {},
+      "detections": {
+        "beta": {
+          "ok": true,
+          "reason": "ready"
+        },
+        "gamma": {
+          "ok": true,
+          "reason": "ready"
+        }
+      },
+      "expect": {
+        "beta": {
+          "state": "on",
+          "reason": "ready"
+        }
+      }
+    }
+  ]
+}

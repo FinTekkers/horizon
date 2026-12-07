@@ -16,6 +16,7 @@ import * as askReview from './askReview.js'
 import * as autoResolve from './autoResolve.js'
 import * as heldAccept from './heldAccept.js'
 import * as farmHealth from './farmHealth.js'
+import * as features from './features.js'
 import * as accountPurge from './accountPurge.js'
 import { linkSpawned, spawnItems } from './spawn.js'
 import { FARM_URL, POLL_INTERVAL_MS, PORT } from './config.js'
@@ -34,6 +35,8 @@ orchestrator.init(fastify.log)
 // /farm/status in the background, only while an admin has the page or menu
 // open; the route only serves its cache.
 farmHealth.startFarmHealth({ log: fastify.log })
+// HZ-1021: the server's feature detection, in the background: never awaited.
+features.startDetection()
 // HZ-360: after the orchestrator, so its drain-end release runs first; before
 // the caretaker, so an Approve held through the deploy claims its pre-merge
 // before Autopilot looks. Also releases, once, what a deploy's restart held.

@@ -1,4 +1,5 @@
 import { useClockTick } from '../useClockTick'
+import { DETECT_TIMEOUT_MS, REASON_RAISED, reasonSlow } from '../../../domain/js/features.js'
 
 // HZ-563: Farm health, for admins — the farm's slots, what is running and
 // waiting, the box and its services, and recent deploys and restarts. Laid
@@ -513,6 +514,83 @@ export function DesignSteps({ design, onOpenItem }) {
   )
 }
 
+// ---- HZ-1021: Features ----
+// Read-only, from the snapshot's `features`: one row per registry entry, with
+// its state and why, the switch's name and the file it lives in, and what the
+// box does while it is off. Never a switch's value, and no control.
+
+const OFF_KINDS = { hidden: 'Hidden', fallback: 'Fallback', message: 'Message' }
+const READ_BY = { farmd: 'farmd', server: 'the server' }
+const own = (map, key) => (typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : null)
+
+export function FeaturesCard({ features }) {
+  if (!Array.isArray(features)) return null
+  const on = features.filter((f) => f.state === 'on').length
+  return (
+    <section aria-labelledby="farm-health-features" className="farm-health__card">
+      <div className="farm-health__card-head">
+        <h2 id="farm-health-features" className="farm-health__h2">
+          Features
+        </h2>
+        <span className="farm-health__count">
+          {on} of {features.length} on
+        </span>
+      </div>
+      <div className="farm-health__features-meta">
+        <span>Each check has {DETECT_TIMEOUT_MS / 1000} s</span>
+      </div>
+      {features.length === 0 ? (
+        <p className="farm-health__empty">No features are registered.</p>
+      ) : (
+        <>
+          <div className="farm-health__features-head" aria-hidden="true">
+            <span>Feature</span>
+            <span>State</span>
+            <span>Why</span>
+            <span>Switch · file</span>
+            <span>When off</span>
+          </div>
+          <ul className="farm-health__features">
+            {features.map((f) => {
+              // A check that failed or ran slow reads off in amber; a plain off is muted.
+              const warn = f.state !== 'on' && (f.reason === REASON_RAISED || f.reason === reasonSlow())
+              const tone = f.state === 'on' ? 'green' : warn ? 'amber' : 'muted'
+              return (
+                <li key={f.id} className="farm-health__feature" data-state={f.state} data-testid={`farm-health-feature-${f.id}`}>
+                  <span className="farm-health__feature-name">
+                    {f.name || f.id}
+                    <span className="farm-health__feature-by">Read by {own(READ_BY, f.process) || f.process}</span>
+                  </span>
+                  <span>
+                    <span className={`farm-health__tag farm-health__tag--${tone}`}>{f.state === 'on' ? 'on' : 'off'}</span>
+                  </span>
+                  <span className={`farm-health__feature-why${warn ? ' farm-health__feature-why--warn' : ''}`}>
+                    <span className="farm-health__feature-label">Why</span>
+                    <Ticked text={f.reason} />
+                  </span>
+                  <span className="farm-health__feature-switch">
+                    <span className="farm-health__feature-label">Switch</span>
+                    <code>{f.switch}</code>
+                    <span className="farm-health__feature-home">{f.home}</span>
+                  </span>
+                  <span className="farm-health__feature-off">
+                    <span className="farm-health__feature-label">When off</span>
+                    {own(OFF_KINDS, f.offState) && <span className="farm-health__offkind">{own(OFF_KINDS, f.offState)}</span>}
+                    {f.whenOff}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
+      <p className="farm-health__foot">
+        Read-only. To turn a feature on or off, set its switch in the file named and restart the service that reads it.
+      </p>
+    </section>
+  )
+}
+
 function Sections({ data, now, onOpenItem }) {
   const { capacity, box } = data
   const load = box.load || []
@@ -734,6 +812,8 @@ function Sections({ data, now, onOpenItem }) {
       </div>
 
       <DesignSteps design={data.design} onOpenItem={onOpenItem} />
+
+      <FeaturesCard features={data.features} />
     </>
   )
 }
