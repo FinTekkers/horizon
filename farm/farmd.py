@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from typing import Literal
 from urllib.parse import quote
 
 import httpx
@@ -3285,7 +3286,7 @@ async def steps_cancel(request: Request):
 
 
 @app.get("/internal/snapshot")
-def internal_snapshot():
+def internal_snapshot(scope: Literal["enabled", "agent"] = "enabled"):
     """The concierge's read path (HZ-140).
 
     farmd holds FARM_SHARED_SECRET; no agent session does any more, including
@@ -3305,11 +3306,16 @@ def internal_snapshot():
     A step agent working on one project can therefore read every enabled
     project's items through here. Still read-only; a disabled project's
     items are never in it.
+
+    HZ-1015: the concierge asks for scope=agent, the light snapshot — one
+    status line per open item, no step outputs. scope=enabled had grown to
+    58 MB and up to 31 s, past the concierge's 15 s timeout. The default
+    stays enabled for every other caller.
     """
     try:
         res = httpx.get(
             f"{HORIZON_URL}/api/farm/snapshot",
-            params={"scope": "enabled"},
+            params={"scope": scope},
             headers={"x-farm-secret": SHARED_SECRET},
             timeout=15,
         )
@@ -3364,6 +3370,18 @@ def _secret_matches(supplied: str, expected: str) -> bool:
 @app.get("/internal/projects/{project_id}/items/{item_id}/plan")
 def internal_project_plan(project_id: int, item_id: str):
     return _relay_to_server("GET", f"/api/farm/projects/{project_id}/items/{quote(item_id, safe='')}/plan")
+
+
+# HZ-1015: one named item's detail for a turn — a project's session reads its
+# own and unowned items, the shared session unowned items only.
+@app.get("/internal/projects/{project_id}/items/{item_id}")
+def internal_project_item(project_id: int, item_id: str):
+    return _relay_to_server("GET", f"/api/farm/projects/{project_id}/items/{quote(item_id, safe='')}")
+
+
+@app.get("/internal/unowned-items/{item_id}")
+def internal_unowned_item(item_id: str):
+    return _relay_to_server("GET", f"/api/farm/unowned-items/{quote(item_id, safe='')}")
 
 
 @app.post("/internal/projects/{project_id}/change-sets")

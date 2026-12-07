@@ -1968,6 +1968,45 @@ def test_internal_snapshot_forwards_with_the_farm_secret_and_returns_the_body(mo
     assert gets[0]["headers"]["x-farm-secret"] == farmd.SHARED_SECRET
 
 
+def test_internal_snapshot_forwards_scope_agent_and_the_default_stays_enabled(monkeypatch):
+    """HZ-1015: the concierge asks for the light snapshot; every other caller
+    still gets scope=enabled."""
+    stop_server, url, requests = _serve_fake_horizon()
+    monkeypatch.setattr(farmd, "HORIZON_URL", url)
+    try:
+        light = client.get("/internal/snapshot", params={"scope": "agent"})
+        default = client.get("/internal/snapshot")
+        bogus = client.get("/internal/snapshot", params={"scope": "everything"})
+    finally:
+        stop_server()
+
+    assert light.status_code == 200 and default.status_code == 200
+    assert bogus.status_code == 422
+    assert [r["path"] for r in requests] == ["/api/farm/snapshot?scope=agent", "/api/farm/snapshot?scope=enabled"]
+
+
+@pytest.mark.parametrize(
+    "farmd_path, server_path",
+    [
+        ("/internal/projects/3/items/HZ-7", "/api/farm/projects/3/items/HZ-7"),
+        ("/internal/unowned-items/LOC-1", "/api/farm/unowned-items/LOC-1"),
+    ],
+)
+def test_the_item_detail_relays_forward_with_the_farm_secret_and_pass_the_status_through(monkeypatch, farmd_path, server_path):
+    """HZ-1015: a named item's detail. The server's fence answers 404 for
+    another project's item; farmd passes that through."""
+    stop_server, url, requests = _serve_fake_horizon(snapshot_status=404)
+    monkeypatch.setattr(farmd, "HORIZON_URL", url)
+    try:
+        res = client.get(farmd_path)
+    finally:
+        stop_server()
+
+    assert res.status_code == 404
+    assert [r["path"] for r in requests] == [server_path]
+    assert requests[0]["headers"]["x-farm-secret"] == farmd.SHARED_SECRET
+
+
 def test_internal_snapshot_needs_no_credential_from_its_caller(monkeypatch):
     """The concierge sends nothing: that is the point. farmd is the only farm
     process holding a server credential."""
