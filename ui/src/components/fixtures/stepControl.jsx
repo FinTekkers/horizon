@@ -24,7 +24,10 @@ const base = {
   blockedBy: [],
   dependents: [],
   personas: {},
-  last_activity_at: '2026-11-05T12:00:00Z',
+  // Relative to now, never a fixed date: the board hides an item idle 30+
+  // days (the Stale filter, HZ-80), so a fixed 5 Nov date hid these cards
+  // from 5 Dec and failed every Horizon item's UI suite.
+  last_activity_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
 }
 
 // Waiting at Review before execution.
