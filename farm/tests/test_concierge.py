@@ -734,8 +734,10 @@ def test_the_snapshot_is_read_from_farmd_with_no_credential(stub):
     ca.poll_messages_once(t, state, stub.url, farmd_url=stub.url)
 
     gets = [(method, path) for (method, path, _body) in stub.requests if method == "GET"]
-    assert gets == [("GET", "/internal/snapshot")]
+    # HZ-1015: plus the named item's detail read, also from farmd.
+    assert gets == [("GET", "/internal/snapshot"), ("GET", "/internal/unowned-items/HZ-7")]
     assert stub.credential_headers_for("/internal/snapshot") == [[]]
+    assert stub.credential_headers_for("/internal/unowned-items/HZ-7") == [[]]
 
 
 def test_fetch_snapshot_targets_farmd_not_the_horizon_server(stub):

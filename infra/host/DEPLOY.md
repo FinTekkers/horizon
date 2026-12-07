@@ -91,6 +91,17 @@ other item still go to `POST /api/items/:id/feedback`, which needs a login
 session and so answers the concierge 401. Deploy the server before the farm: a
 new farm on an old server gets 404 on these routes and saves nothing.
 
+HZ-1015: every agent turn (Agent screen or WhatsApp) reads the light snapshot,
+`GET /api/farm/snapshot?scope=agent` through farmd's `/internal/snapshot`: one
+status line per open item of an enabled project, with no step outputs. A turn
+that names items reads each one's detail (at most 3) from
+`/api/farm/projects/:id/items/:itemId`, or `/api/farm/unowned-items/:itemId`
+for the shared session. Agents no longer list closed or abandoned items; they
+still get detail for one a message names. `scope=enabled` and the default are
+unchanged for every other caller. Deploy the server before the farm: an old
+server answers `400` to `scope=agent`, and every agent turn fails until it is
+upgraded.
+
 After deploying, restart `horizon-server`, then restart farmd. Existing tmux
 sessions keep the environment they were launched with, so a pre-upgrade
 session still holds the old credential until farmd's teardown kills it.

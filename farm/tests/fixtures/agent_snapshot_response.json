@@ -1,0 +1,63 @@
+{
+  "_comment": "HZ-1015: what GET /api/farm/snapshot?scope=agent returns for two items, and the fields of one item's detail (/api/farm/projects/:id/items/:itemId) the concierge's prompt reads. server/test/farm-agent-snapshot.test.mjs asserts the real server returns exactly this (project_id \"A\" stands for the test's project id); farm/tests/test_concierge_light_snapshot.py renders it, so a field renamed on one side fails both.",
+  "items": [
+    {
+      "id": "SNA-5001",
+      "title": "Shape item at a gate",
+      "priority": "High",
+      "project_id": "A",
+      "currentStep": {
+        "index": 3,
+        "key": "change.approve-prioritize",
+        "label": "Approve & prioritize this work",
+        "kind": "gate",
+        "phase": "Plan",
+        "gate": true
+      },
+      "pr": 4242,
+      "pr_mergeable": false,
+      "paused": false,
+      "activeRun": null
+    },
+    {
+      "id": "SNA-5002",
+      "title": "Shape item running",
+      "priority": "High",
+      "project_id": "A",
+      "currentStep": {
+        "index": 0,
+        "key": "change.define-outcome",
+        "label": "Define the outcome",
+        "kind": "agent",
+        "phase": "Plan",
+        "gate": false
+      },
+      "pr": null,
+      "pr_mergeable": null,
+      "paused": false,
+      "activeRun": {
+        "id": 12402,
+        "step_index": 0,
+        "attempt": 2,
+        "started_at": "2026-12-02 10:00:00"
+      }
+    }
+  ],
+  "detail": {
+    "id": "SNA-5001",
+    "desc": "Shape outcome.",
+    "metric": "- Shape metric.",
+    "pr": 4242,
+    "pr_url": "https://github.com/snap-org/sna/pull/4242",
+    "release_tag": "v9.9.9",
+    "release_url": "https://github.com/snap-org/sna/releases/tag/v9.9.9",
+    "stepOutputs": {
+      "0": {
+        "output": "Shape step summary.",
+        "attempt": 1,
+        "artifact": "## Shape artifact\nIt carries detail.",
+        "label": "Define the outcome"
+      }
+    }
+  }
+}

@@ -6468,6 +6468,12 @@ export function buildApp({
   //
   // HZ-209: farmd asks for ?scope=enabled, the items of every enabled project.
   // The default stays the active project's view.
+  //
+  // HZ-1015: ?scope=agent is the project agents' light snapshot — the projects
+  // and one status line per open item (store.listAgentItems), with no step
+  // outputs. scope=enabled had grown to 58 MB and up to 31 s on the live
+  // server, past the concierge's 15 s timeout. A named item's detail is
+  // .../items/:itemId below.
   fastify.get(
     '/api/farm/snapshot',
     {
@@ -6475,12 +6481,15 @@ export function buildApp({
       schema: {
         querystring: {
           type: 'object',
-          properties: { scope: { type: 'string', enum: ['active', 'enabled'], default: 'active' } },
+          properties: { scope: { type: 'string', enum: ['active', 'enabled', 'agent'], default: 'active' } },
         },
       },
     },
     (request, reply) => {
       if (!farmAuthorized(request, reply)) return
+      if (request.query.scope === 'agent') {
+        return { projects: store.listProjects({ checks: false }), activeProjectId: getActiveProjectId(), items: store.listAgentItems() }
+      }
       return snapshot({ scope: request.query.scope, estimates: false, checks: false, plans: false })
     },
   )
@@ -6510,6 +6519,41 @@ export function buildApp({
       const result = projectAgent.planFor(request.params.id, request.params.itemId)
       if (result.error) return projectAgentError(reply, result.error)
       return result
+    },
+  )
+  // HZ-1015: one item's detail for a turn that names it — the item view plus
+  // its step outputs, as scope=enabled carried them for every item. A
+  // project's session reads its own and unowned items; the shared session
+  // (/unowned-items) reads unowned items only. Anything else is not_found.
+  const agentItemDetail = (reply, itemId, projectId) => {
+    if (!store.agentItemVisible(itemId, projectId)) return projectAgentError(reply, 'not_found')
+    return { ...store.itemViewById(itemId), stepOutputs: store.itemStepOutputs(itemId) }
+  }
+  const agentItemIdParam = { type: 'string', minLength: 1, maxLength: 40 }
+  fastify.get(
+    '/api/farm/projects/:id/items/:itemId',
+    {
+      config: { scope: 'farm' },
+      schema: {
+        params: { type: 'object', required: ['id', 'itemId'], properties: { id: { type: 'integer', minimum: 1 }, itemId: agentItemIdParam } },
+      },
+    },
+    (request, reply) => {
+      if (!farmAuthorized(request, reply)) return
+      const blocked = projectAgent.projectBlock(request.params.id)
+      if (blocked) return projectAgentError(reply, blocked)
+      return agentItemDetail(reply, request.params.itemId, request.params.id)
+    },
+  )
+  fastify.get(
+    '/api/farm/unowned-items/:itemId',
+    {
+      config: { scope: 'farm' },
+      schema: { params: { type: 'object', required: ['itemId'], properties: { itemId: agentItemIdParam } } },
+    },
+    (request, reply) => {
+      if (!farmAuthorized(request, reply)) return
+      return agentItemDetail(reply, request.params.itemId, null)
     },
   )
   fastify.post(
