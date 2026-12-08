@@ -23,6 +23,7 @@ from typing import Callable
 from domain.py import features as domain_features
 
 from . import design_backend
+from .providers import muse
 
 PROCESS = "farmd"
 REFRESH_INTERVAL_S = 60
@@ -40,6 +41,8 @@ def detect_design_backend() -> tuple[bool, str | None]:
 
 DETECTS: dict[str, Callable[[], tuple[bool, str | None]]] = {
     "design_backend": detect_design_backend,
+    # HZ-1022: a path lookup only, so it never starts Muse.
+    "muse": muse.detect,
 }
 
 # feature id -> the thread of its last detect run, alive while that run is.

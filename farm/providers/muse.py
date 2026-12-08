@@ -11,6 +11,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -31,6 +32,32 @@ SUPPORTS_RESUME = True
 # HZ-158: no (unverified, treated as no) — continuity is verified only between
 # completed runs; see AgentExhaustedError's docstring in providers/base.py.
 RESUMES_AFTER_EXHAUSTION = False
+
+# HZ-1022: why Muse is off on this box. Names the variable only, never its
+# value or a host path: it reaches Farm health and the step log.
+MUSE_OFF_REASON = "Muse is off: FARM_MUSE_BIN does not resolve to a runnable binary"
+MUSE_ON_REASON = "FARM_MUSE_BIN resolves to a runnable binary"
+
+
+def _resolves() -> bool:
+    """Whether FARM_MUSE_BIN names a runnable binary, the same name run()
+    starts. A filesystem lookup only: no subprocess starts, so it can never
+    hold up farmd's startup or a step."""
+    return shutil.which(FARM_MUSE_BIN) is not None
+
+
+def unavailable_reason() -> str | None:
+    """agent_runner's optional provider hook (HZ-1022): None when Muse can
+    run here, else why not. Checked live on every call, so installing Muse
+    takes effect with no restart."""
+    return None if _resolves() else MUSE_OFF_REASON
+
+
+def detect() -> tuple[bool, str]:
+    """Muse's feature-registry detect (farm/features.py): on, or off with
+    MUSE_OFF_REASON, for Farm health."""
+    reason = unavailable_reason()
+    return (reason is None, reason or MUSE_ON_REASON)
 
 
 def assert_subscription_auth() -> None:
@@ -120,7 +147,8 @@ def run(
                 f"muse timed out after {timeout_s}s", partial_text=decode_partial(exc.output), session_id=sid
             ) from exc
         except FileNotFoundError as exc:
-            raise AgentError(f"muse binary not found: {FARM_MUSE_BIN}") from exc
+            # HZ-1022: a backstop — run_agent() refuses first. Never the path.
+            raise AgentError("muse binary not found — FARM_MUSE_BIN does not resolve") from exc
     finally:
         Path(prompt_path).unlink(missing_ok=True)
 

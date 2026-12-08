@@ -109,6 +109,15 @@ class AgentModelUnavailableError(AgentError):
         self.model: str | None = None
 
 
+class ProviderUnavailableError(AgentError):
+    """HZ-1022: run_agent() refused the call before any provider call: no
+    subprocess started. Its message is one readable line that names env
+    variables only, never their values or a host path. It carries no failure
+    reason, so the server pauses the item for a human, as for any plain
+    AgentError. A provider declares when it is unavailable through an
+    optional unavailable_reason() hook (farm/providers/muse.py)."""
+
+
 def iso_utc(moment: datetime) -> str:
     """A reset time as the ISO-8601 UTC string AgentUsageLimitedError carries.
     A naive time is taken as UTC already."""

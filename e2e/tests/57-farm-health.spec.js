@@ -37,16 +37,25 @@ async function expectRedPage(page) {
   await expectFeatures(page)
 }
 
-// HZ-1021: one read-only row per feature registry entry. The only entry is
-// farmd's design_backend, and with no farmd to ask it reads off.
+// HZ-1021: one read-only row per feature registry entry. Both entries are
+// farmd's, design_backend and (HZ-1022) muse, and with no farmd to ask each
+// reads off.
+const FARMD_FEATURES = [
+  ['design_backend', 'FARM_DESIGN_BACKEND'],
+  ['muse', 'FARM_MUSE_BIN'],
+]
+
 async function expectFeatures(page) {
   const features = page.getByRole('region', { name: 'Features' })
-  const row = features.getByTestId('farm-health-feature-design_backend')
-  await expect(row).toContainText('farmd did not answer', { timeout: 20_000 })
-  await expect(features.getByRole('listitem')).toHaveCount(1)
-  await expect(row.getByText('off', { exact: true })).toBeVisible()
-  await expect(row.getByText('FARM_DESIGN_BACKEND', { exact: true })).toBeVisible()
-  await expect(row.getByText('/etc/horizon/farm.env', { exact: true })).toBeVisible()
+  await expect(features.getByTestId('farm-health-feature-design_backend')).toContainText('farmd did not answer', { timeout: 20_000 })
+  await expect(features.getByRole('listitem')).toHaveCount(FARMD_FEATURES.length)
+  for (const [id, envName] of FARMD_FEATURES) {
+    const row = features.getByTestId(`farm-health-feature-${id}`)
+    await expect(row).toContainText('farmd did not answer')
+    await expect(row.getByText('off', { exact: true })).toBeVisible()
+    await expect(row.getByText(envName, { exact: true })).toBeVisible()
+    await expect(row.getByText('/etc/horizon/farm.env', { exact: true })).toBeVisible()
+  }
   for (const role of ['button', 'textbox', 'checkbox', 'switch']) await expect(features.getByRole(role)).toHaveCount(0)
 }
 
