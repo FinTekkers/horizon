@@ -11,6 +11,7 @@
 import { DEFAULT_PROVIDER, FALLBACK_CHAIN, PROVIDERS, defaultModel, modelLabel, parseChoice } from '../../domain/js/providers.js'
 import { modelAgentForStep, resolveModel } from '../../domain/js/personas.js'
 import { PROVIDER_OFF } from '../../domain/js/providerRegistry.js'
+import { DEFAULT_PROVIDER_RESOLUTION } from './config.js'
 
 // A limit whose reset time is missing, unparseable or already past waits this
 // long — never 0, so no limit can turn into an immediate retry loop.
@@ -36,10 +37,14 @@ function stepModel(provider, step) {
 
 // The model a dispatch tries first: the step's "Runs on" choice (the item's,
 // else the project's default, already merged), else the default provider.
-export function chainHead(choiceValue, step) {
+// HZ-1023: that default is the server's resolved HORIZON_DEFAULT_PROVIDER
+// (claude when unset). FARM_PROVIDER is farm-only and Muse's on/off is
+// farmd's, so with either in play farmd can still run another provider than
+// this head names; that was already so for FARM_PROVIDER.
+export function chainHead(choiceValue, step, defaultProvider = DEFAULT_PROVIDER_RESOLUTION.provider) {
   const choice = parseChoice(choiceValue)
   if (choice) return { provider: choice.provider, model: choice.model ?? stepModel(choice.provider, step) }
-  return { provider: DEFAULT_PROVIDER, model: stepModel(DEFAULT_PROVIDER, step) }
+  return { provider: defaultProvider, model: stepModel(defaultProvider, step) }
 }
 
 // The models one dispatch may try, in order: the head, then the chain without

@@ -20,9 +20,11 @@ message fragments cannot drift.
 """
 
 import json
+import os
 import re
 import types
 from pathlib import Path
+from typing import NamedTuple
 
 _SOURCE_PATH = Path(__file__).resolve().parent.parent / "providers.json"
 
@@ -126,8 +128,30 @@ PROVIDERS = types.MappingProxyType(
     }
 )
 
-# The provider a step runs on when nobody chose one.
+# The catalogue's default: the provider a step runs on when nobody chose one
+# and HORIZON_DEFAULT_PROVIDER does not apply. It also keys the personas
+# `models` block, whatever the resolved default below is.
 DEFAULT_PROVIDER: str = _SOURCE["default"]
+
+# HZ-1023: the env switch that moves every new step's default provider, and
+# why resolve_default_provider() answered what it did. The reason ids are not
+# step-failure reasons, so they are not in domain/reasons.json.
+DEFAULT_PROVIDER_ENV = "HORIZON_DEFAULT_PROVIDER"
+REASON_ENV_UNSET = "env_unset"
+REASON_APPLIED = "applied"
+REASON_PROVIDER_OFF = "provider_off"
+REASON_UNKNOWN_VALUE = "unknown_value"
+DEFAULT_PROVIDER_REASONS = (REASON_ENV_UNSET, REASON_APPLIED, REASON_PROVIDER_OFF, REASON_UNKNOWN_VALUE)
+
+
+class DefaultProvider(NamedTuple):
+    """What resolve_default_provider() answers. `requested` is the provider
+    the env names, or None when it is unset or not a declared provider, so a
+    caller never holds the raw value."""
+
+    provider: str
+    reason: str
+    requested: str | None
 
 
 # Every helper takes `providers` as a parameter with a default, so a fixture
@@ -166,3 +190,25 @@ def parse_choice(value: object, providers=PROVIDERS) -> tuple[str, str | None] |
     if any(m["id"] == model_id and m["selectable"] for m in providers[name]["models"]):
         return name, model_id
     return None
+
+
+def resolve_default_provider(env=os.environ, feature_states=None, providers=PROVIDERS, default=DEFAULT_PROVIDER) -> DefaultProvider:
+    """HZ-1023: the provider a new step runs on when nobody chose one.
+
+    HORIZON_DEFAULT_PROVIDER, stripped and matched exactly, names a declared
+    provider. `feature_states` maps a domain/features.json feature id to its
+    "on"/"off" state; a provider whose feature (the entry whose id is the
+    provider's name) reads "off" is not applied. A provider with no state
+    there is not off. Unset or blank, an unknown name, or a provider that is
+    off all give the catalogue default. domain/js/providers.js's
+    resolveDefaultProvider is the twin; domain/fixtures/default-provider-cases
+    .json drives both."""
+    value = env.get(DEFAULT_PROVIDER_ENV) if env is not None else None
+    name = value.strip() if isinstance(value, str) else ""
+    if not name:
+        return DefaultProvider(default, REASON_ENV_UNSET, None)
+    if name not in providers:
+        return DefaultProvider(default, REASON_UNKNOWN_VALUE, None)
+    if (feature_states or {}).get(name) == "off":
+        return DefaultProvider(default, REASON_PROVIDER_OFF, name)
+    return DefaultProvider(name, REASON_APPLIED, name)

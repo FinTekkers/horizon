@@ -243,3 +243,24 @@ test('the Box card lists defunct processes by the parent holding them, and says 
   const unmeasured = await screen.findByRole('region', { name: 'Box' })
   expect(within(unmeasured).getByText('Defunct processes: not measured')).toBeTruthy()
 })
+
+test('HZ-1023: a default-provider note shows in the Overall region, even when another rule owns the headline', async () => {
+  user = ADMIN
+  const note = 'Farmd and the server resolve different HORIZON_DEFAULT_PROVIDER defaults: farmd Muse, server Claude.'
+  reading = { ...snapshot('amber', 'All 4 agent slots are busy'), provider: { notes: [note] } }
+  window.history.pushState({}, '', '/farm-health')
+  render(<App />)
+  const overall = await screen.findByRole('region', { name: 'Overall' })
+  expect(within(overall).getByText('All 4 agent slots are busy')).toBeTruthy()
+  expect(within(overall).getByText(note)).toBeTruthy()
+})
+
+test('HZ-1023: a note that is the headline is not shown twice', async () => {
+  user = ADMIN
+  const note = 'Farmd: HORIZON_DEFAULT_PROVIDER is not a known provider. Steps run on Claude.'
+  reading = { ...snapshot('amber', note), provider: { notes: [note] } }
+  window.history.pushState({}, '', '/farm-health')
+  render(<App />)
+  const overall = await screen.findByRole('region', { name: 'Overall' })
+  expect(within(overall).getAllByText(note)).toHaveLength(1)
+})

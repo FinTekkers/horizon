@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from domain.py import features as domain_features
+from domain.py import providers as domain_providers
 
 from . import design_backend
 from .providers import muse
@@ -86,6 +87,27 @@ def run_detection(entries, detects=DETECTS, timeout_s: float = domain_features.D
         result = box.get("result")
         results[fid] = result if result is not None else {"failed": domain_features.FAILED_SLOW}
     return results
+
+
+def provider_states(env=None, detects=DETECTS) -> dict[str, str]:
+    """HZ-1023: {provider name: "on" | "off"} for each farmd feature whose id
+    is a provider in domain/providers.json (Muse), detected now and in this
+    thread, for farm/config.py's default_provider(). Each such detect is a
+    path lookup, so a step pays nothing for it. Never raises: a detect that
+    raises reads off."""
+    entries = [e for e in domain_features.entries_for(PROCESS) if e["id"] in domain_providers.PROVIDERS]
+    detections: dict[str, dict] = {}
+    for entry in entries:
+        fn = detects.get(entry["id"])
+        if fn is None:
+            continue
+        try:
+            ok, reason = fn()
+            detections[entry["id"]] = {"ok": ok is True, "reason": reason if isinstance(reason, str) else None}
+        except Exception:
+            detections[entry["id"]] = {"failed": domain_features.FAILED_RAISED}
+    states = domain_features.evaluate(entries, os.environ if env is None else env, detections)
+    return {fid: s["state"] for fid, s in states.items()}
 
 
 _snapshot: dict = {"features": [], "detectedAt": None}

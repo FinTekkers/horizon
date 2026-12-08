@@ -18,6 +18,7 @@ from domain.py import provider_registry
 from domain.py import providers as domain_providers
 from domain.py.personas import MODELS, resolve_model
 
+from . import config
 from .config import FARM_PROVIDER, MAX_TURNS, STATE_DIR, STEP_TIMEOUT_S
 from .providers import claude, muse
 from .providers.base import AgentError, AgentExhaustedError, AgentMessageTooLargeError, AgentModelUnavailableError, AgentUsageLimitedError, ProviderUnavailableError
@@ -65,8 +66,11 @@ DEFAULT_PROVIDER = domain_providers.DEFAULT_PROVIDER
 
 def _selected_provider_name() -> str:
     # Read at call time so a restarted agent (or a test) can flip providers
-    # without re-importing config.
-    return os.environ.get("FARM_PROVIDER", FARM_PROVIDER)
+    # without re-importing config. HZ-1023: a set FARM_PROVIDER keeps its
+    # precedence; unset, the resolved default (HORIZON_DEFAULT_PROVIDER, else
+    # the catalogue's claude) runs.
+    farm_provider = os.environ.get("FARM_PROVIDER")
+    return farm_provider if farm_provider is not None else config.default_provider().provider
 
 
 def effective_provider(override: str | None) -> str:
@@ -150,19 +154,30 @@ def _selected_provider(name: str | None = None, *, provider_locked: bool = False
     # An explicit name (HZ-102: a persona-forced provider override) always
     # wins over FARM_PROVIDER for this one call; omitting it keeps the
     # env-selected default unchanged for every other caller.
+    explicit = name
     name = name or _selected_provider_name()
     provider = _PROVIDERS.get(name)
     if provider is None:
         raise AgentError(f"unknown provider '{name}' — expected one of {sorted(_PROVIDERS)}")
-    if provider_locked and name != DEFAULT_PROVIDER:
-        # HZ-1022: the same readable refusal as an unavailable provider, and
-        # it says so when the refused provider is off here too. That is a
-        # filesystem lookup, so only a locked call (never boot) pays for it.
-        why = _unavailable_reason(provider)
-        raise ProviderUnavailableError(
-            f"step is provider-locked — refusing to dispatch to '{name}' (only '{DEFAULT_PROVIDER}' is allowed), "
-            "whether requested explicitly or via a bare FARM_PROVIDER override" + (f"; {why}" if why else "")
-        )
+    if provider_locked:
+        # HZ-1023: a locked step runs the resolved default — Muse when
+        # HORIZON_DEFAULT_PROVIDER applies it (conflict_resolver.py's locked
+        # call moves with it, deliberately). A provider pinned in code
+        # (Claude Design's provider="claude") stays allowed, so only an
+        # explicit name that is neither, or a bare FARM_PROVIDER that differs
+        # from the resolved default, is refused. With the variable unset both
+        # are the catalogue default, exactly as before.
+        resolved = config.default_provider().provider
+        allowed = {resolved, DEFAULT_PROVIDER} if explicit else {resolved}
+        if name not in allowed:
+            # HZ-1022: the same readable refusal as an unavailable provider, and
+            # it says so when the refused provider is off here too. That is a
+            # filesystem lookup, so only a locked call (never boot) pays for it.
+            why = _unavailable_reason(provider)
+            raise ProviderUnavailableError(
+                f"step is provider-locked — refusing to dispatch to '{name}' (only '{resolved}' is allowed), "
+                "whether requested explicitly or via a bare FARM_PROVIDER override" + (f"; {why}" if why else "")
+            )
     return name, provider
 
 
@@ -202,9 +217,15 @@ def assert_provider_auth(name: str | None = None) -> None:
     an unknown name raises AgentError.
 
     Never pass provider_locked=True here: that refusal looks the refused
-    provider's binary up (HZ-1022), and boot must not depend on it."""
-    _, provider = _selected_provider(name)
+    provider's binary up (HZ-1022), and boot must not depend on it.
+
+    HZ-1023: with no name, when HORIZON_DEFAULT_PROVIDER moves the default off
+    the catalogue's provider, that provider is checked too: Claude Design
+    pins it whatever the default is."""
+    selected, provider = _selected_provider(name)
     provider.assert_subscription_auth()
+    if name is None and selected != DEFAULT_PROVIDER and config.default_provider().provider != DEFAULT_PROVIDER:
+        _PROVIDERS[DEFAULT_PROVIDER].assert_subscription_auth()
 
 
 def _next_unavailable_candidate(

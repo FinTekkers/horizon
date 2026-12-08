@@ -66,8 +66,12 @@
 //                          name. Unset ⇒ an sl repo shows as plain text, never a guessed link
 //   HORIZON_SL_ISSUE_URL_TEMPLATE  an sl item's web link, with {repo} and {n} (the item's
 //                          number). Unset, or no {n} ⇒ an sl item shows no link
+//   HORIZON_DEFAULT_PROVIDER  the provider every new step defaults to (HZ-1023), e.g. muse.
+//                          Read once at boot. Set the same value in /etc/horizon/farm.env:
+//                          Farm health warns when farmd and the server disagree. Unset ⇒ claude
 
 import { ITEM_KINDS, agentStepIndexes, isServerStep } from '../../domain/js/lifecycle.js'
+import { DEFAULT_PROVIDER_ENV, REASON_UNKNOWN_VALUE, resolveDefaultProvider } from '../../domain/js/providers.js'
 
 export const WEBHOOK_SECRET = process.env.GITHUB_WEBHOOK_SECRET || null
 
@@ -87,6 +91,15 @@ export const WEBHOOK_URL = `${UI_URL}/api/webhooks/github`
 // Agent farm (farm/ Python daemon). FARM_URL unset -> mock agents run in-process.
 export const FARM_URL = process.env.FARM_URL || null
 export const FARM_SHARED_SECRET = process.env.FARM_SHARED_SECRET || 'dev-secret'
+// HZ-1023: the default provider the server's env asks for, read once at boot,
+// as { provider, reason, requested }. Muse's on/off is a farmd feature the
+// server cannot see at boot, so it is not consulted here; Farm health
+// resolves again with farmd's reading. An unknown value logs one line that
+// names the variable, never its value.
+export const DEFAULT_PROVIDER_RESOLUTION = Object.freeze(resolveDefaultProvider(process.env))
+if (DEFAULT_PROVIDER_RESOLUTION.reason === REASON_UNKNOWN_VALUE) {
+  console.warn(`[config] ${DEFAULT_PROVIDER_ENV} is not a known provider — running ${DEFAULT_PROVIDER_RESOLUTION.provider}`)
+}
 // Which step indexes the farm handles. Default: every agent step (HZ-117:
 // derived from domain/js/lifecycle.js's STEPS, never a hand-maintained literal),
 // including Deploy — HZ-22 wires the DevOps role in for deep post-deploy

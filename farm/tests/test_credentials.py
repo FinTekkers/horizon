@@ -277,3 +277,9 @@ def test_tenant_forward_has_no_secret_shaped_name():
     assert not credentials.TENANT_FORWARD & (credentials.GATE_APPROVING | tmux_mgr.AGENT_NEVER_NEEDS)
     assert not {"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_WEBHOOK_SECRET"} & credentials.TENANT_FORWARD
     assert {"FARM_PORT", "HORIZON_URL", "PATH"} <= credentials.TENANT_FORWARD
+
+
+def test_tenant_forward_carries_the_default_provider_switch():
+    """HZ-1023: without it, a tenant step would stay on claude while every
+    other step runs the provider HORIZON_DEFAULT_PROVIDER names."""
+    assert "HORIZON_DEFAULT_PROVIDER" in credentials.TENANT_FORWARD

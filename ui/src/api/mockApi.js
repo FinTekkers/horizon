@@ -874,6 +874,8 @@ export async function getFarmHealth() {
         whenOff: 'Design rounds draw Horizon pages',
       },
     ],
+    // HZ-1023: no default-provider notes with HORIZON_DEFAULT_PROVIDER unset.
+    provider: { notes: [] },
   }
 }
 

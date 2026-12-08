@@ -134,6 +134,9 @@ os.environ.pop("FARM_MODEL_OVERRIDE", None)
 # every model-unavailable fallback the suite asserts. Tests set them themselves.
 os.environ.pop("HORIZON_PROVIDERS_OFF", None)
 os.environ.pop("HORIZON_CHAIN_SKIP_UNAVAILABLE", None)
+# HZ-1023: the owner's default-provider switch would move every unlocked and
+# locked step the suite runs. Tests that exercise it set it themselves.
+os.environ.pop("HORIZON_DEFAULT_PROVIDER", None)
 # HZ-569: this suite runs inside a check, which tags it with the check's run
 # id (farm/run_reaper.py). A test run_checks() that inherited that tag would
 # be a nested run of the outer check, and a timeout in it would reap the
