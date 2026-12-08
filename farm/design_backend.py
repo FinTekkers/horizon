@@ -30,6 +30,8 @@ import tempfile
 from datetime import datetime, timezone
 from typing import NamedTuple
 
+from domain.py import features as domain_features
+
 from . import config, design_canvas, screenshot_runner
 from .checks import scrub
 
@@ -100,9 +102,9 @@ def format_claude_line(project_id: str, round_no: int) -> str:
 
 
 def chosen() -> str:
-    """The box's chosen tool, read at call time. Raises ConfigError for a
-    value that is not one of TOOLS."""
-    raw = os.environ.get(ENV, "").strip().lower()
+    """The box's chosen tool, read at call time through the feature registry
+    (HZ-1021). Raises ConfigError for a value that is not one of TOOLS."""
+    raw = domain_features.read_switch("design_backend").lower()
     if not raw:
         return DEFAULT
     if raw not in TOOLS:

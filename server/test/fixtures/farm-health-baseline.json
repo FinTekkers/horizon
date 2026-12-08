@@ -1,0 +1,126 @@
+{
+  "state": "green",
+  "reason": "All services up, slots free and box figures normal",
+  "collectedAt": "2026-12-07T10:00:00.000Z",
+  "farm": {
+    "status": "running",
+    "since": "2026-12-07T09:00:00Z"
+  },
+  "capacity": {
+    "agents": {
+      "busy": 1,
+      "limit": 4,
+      "waiting": 0
+    },
+    "express": {
+      "busy": 0,
+      "limit": 1,
+      "waiting": 0
+    },
+    "pm": {
+      "busy": 0,
+      "limit": 1,
+      "waiting": 0
+    },
+    "checks": {
+      "busy": 0,
+      "limit": 2,
+      "waiting": 0
+    }
+  },
+  "waitingCount": 0,
+  "running": [],
+  "waiting": [],
+  "checkHolders": [],
+  "zombies": null,
+  "box": {
+    "load": [
+      0.5,
+      0.4,
+      0.3
+    ],
+    "vcpus": 4,
+    "machine": "m7g.xlarge",
+    "memTotalBytes": 16384000000,
+    "memAvailableBytes": 8192000000,
+    "memAvailablePct": 50,
+    "diskTotalBytes": 4096000,
+    "diskAvailBytes": 2375680,
+    "diskUsedPct": 40.8,
+    "swapTotalBytes": 0,
+    "swapUsedPct": 0,
+    "uptimeS": 3600
+  },
+  "services": [
+    {
+      "name": "horizon-server",
+      "unit": "horizon-server",
+      "detail": ":3001",
+      "state": "active",
+      "up": true
+    },
+    {
+      "name": "nginx",
+      "unit": "nginx",
+      "detail": null,
+      "state": "active",
+      "up": true
+    },
+    {
+      "name": "postgresql",
+      "unit": "postgresql@16-main",
+      "detail": null,
+      "state": "active",
+      "up": true
+    },
+    {
+      "name": "whatsapp-bridge",
+      "unit": "whatsapp-bridge",
+      "detail": null,
+      "state": "active",
+      "up": true
+    },
+    {
+      "name": "earlyoom",
+      "unit": "earlyoom",
+      "detail": null,
+      "state": "active",
+      "up": true
+    }
+  ],
+  "recent": [
+    {
+      "kind": "server_restart",
+      "target": null,
+      "tag": null,
+      "at": "2026-12-07T09:30:00Z"
+    },
+    {
+      "kind": "farm_restart",
+      "target": null,
+      "tag": null,
+      "at": "2026-12-07T09:00:00Z"
+    }
+  ],
+  "notDispatched": [],
+  "design": {
+    "status": "ok",
+    "chosen": "studio",
+    "tool": "studio",
+    "fallbackFrom": null,
+    "reason": null,
+    "htmlReady": true,
+    "htmlReason": null,
+    "probe": {
+      "state": "none",
+      "checkedAt": null,
+      "label": null,
+      "fresh": null
+    },
+    "maxAgeS": 604800,
+    "projectsStatus": "ok",
+    "projects": [],
+    "roundsStatus": "ok",
+    "rounds": []
+  }
+}

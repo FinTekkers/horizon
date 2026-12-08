@@ -87,6 +87,16 @@ checks the server sends this body byte-for-byte;
 `farm/tests/test_golden_cases_prompt.py` renders it into the prompt. One file,
 so a key mismatch between the two sides fails a test.
 
+## farm-health-baseline.json
+
+HZ-1021: `toPublic(collectOnce(stubDeps()))` from
+`server/test/helpers/farmHealthStubDeps.mjs`, written on `268b9d40` before the
+feature registry changed any production file. Every input is a fixed stub (no
+`/proc`, no systemctl, no DB, no clock), so it is the same on every host.
+`farm-health-features.test.mjs` compares today's body, minus its new
+`features` key, against it field for field. Never regenerate it to make that
+test pass: a difference means an existing Farm health field changed.
+
 ## hz-1016-golden-cases-outcome.json
 
 HZ-1016: the outcome `farm/step_agent.py`'s `_execute_golden_cases` returns

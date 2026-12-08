@@ -423,6 +423,34 @@ button { font-family: var(--font-sans); }
 .farm-health__design-file { display: block; font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .farm-health__design-table td { vertical-align: top; overflow-wrap: anywhere; }
 .farm-health__design-defs { white-space: nowrap; }
+/* HZ-1021: Features, one read-only row per registry entry, after Design steps. */
+.farm-health__features-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted-strong); }
+.farm-health__features { list-style: none; margin: 0; padding: 0; }
+.farm-health__feature,
+.farm-health__features-head {
+  display: grid; grid-template-columns: minmax(0, 1.4fr) 64px minmax(0, 2.2fr) minmax(0, 1.9fr) minmax(0, 1.5fr);
+  gap: 14px; padding: 10px 8px; align-items: start;
+}
+.farm-health__features-head {
+  padding-top: 4px; padding-bottom: 6px; font-size: 12px; font-weight: 700; color: var(--muted-strong);
+  text-transform: uppercase; letter-spacing: 0.04em;
+}
+.farm-health__feature { border-top: 1px solid var(--subtle); font-size: 14px; }
+.farm-health__feature code { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 5px; border-radius: 5px; background: var(--subtle); overflow-wrap: anywhere; }
+.farm-health__feature-name { font-weight: 700; color: var(--deep); }
+.farm-health__feature-by { display: block; font-size: 12px; font-weight: 400; color: var(--muted-strong); }
+.farm-health__feature-why { color: var(--ink); overflow-wrap: anywhere; }
+.farm-health__feature-why--warn { color: var(--admin-warning-text); }
+.farm-health__feature-switch { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
+.farm-health__feature-home { font-size: 12px; color: var(--muted-strong); font-family: var(--font-mono); overflow-wrap: anywhere; }
+.farm-health__feature-off { color: var(--text-secondary); }
+.farm-health__offkind {
+  display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 6px; font-size: 11px; font-weight: 700;
+  background: var(--chip); color: var(--deep); text-transform: lowercase;
+}
+.farm-health__feature-label {
+  display: none; font-size: 11px; font-weight: 700; color: var(--muted-strong); text-transform: uppercase; letter-spacing: 0.04em;
+}
 
 .admin { padding: 22px 28px 48px; max-width: 720px; }
 .admin__title { font: 800 24px var(--font-sans); letter-spacing: -0.5px; margin-bottom: 18px; }
@@ -2269,6 +2297,11 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   .farm-health__design-table thead { display: none; }
   .farm-health__design-table tr { display: block; padding: 10px 0; border-top: 1px solid var(--subtle); }
   .farm-health__design-table td { display: block; padding: 2px 0; border-top: 0; }
+  /* HZ-1021: each feature row stacks, name and state first. */
+  .farm-health__features-head { display: none; }
+  .farm-health__feature { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 12px 2px; }
+  .farm-health__feature > :nth-child(n+3) { grid-column: 1 / -1; }
+  .farm-health__feature-label { display: block; }
 
   /* One slim row: logo, compact project switcher, avatar. Board, Tracker and
      Approvals live in the bottom nav instead. */

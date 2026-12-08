@@ -34,6 +34,20 @@ async function expectRedPage(page) {
   const design = page.getByRole('region', { name: 'Design steps' })
   await expect(design.getByText('Design status unknown.')).toBeVisible()
   await expect(design.getByRole('heading', { name: 'Projects with the design sub-step' })).toBeVisible()
+  await expectFeatures(page)
+}
+
+// HZ-1021: one read-only row per feature registry entry. The only entry is
+// farmd's design_backend, and with no farmd to ask it reads off.
+async function expectFeatures(page) {
+  const features = page.getByRole('region', { name: 'Features' })
+  const row = features.getByTestId('farm-health-feature-design_backend')
+  await expect(row).toContainText('farmd did not answer', { timeout: 20_000 })
+  await expect(features.getByRole('listitem')).toHaveCount(1)
+  await expect(row.getByText('off', { exact: true })).toBeVisible()
+  await expect(row.getByText('FARM_DESIGN_BACKEND', { exact: true })).toBeVisible()
+  await expect(row.getByText('/etc/horizon/farm.env', { exact: true })).toBeVisible()
+  for (const role of ['button', 'textbox', 'checkbox', 'switch']) await expect(features.getByRole(role)).toHaveCount(0)
 }
 
 test('an admin opens Farm health from the account menu; it reads red, and a reload keeps the page', async ({ page }) => {
@@ -60,7 +74,7 @@ test('on a phone the page keeps every section, one card a row', async ({ page })
   await page.setViewportSize({ width: 390, height: 1700 })
   await page.goto('/farm-health')
   await expectRedPage(page)
-  for (const name of ['Capacity', 'Running now', 'Box', 'Capacity slots', 'Services', 'Recent', 'Design steps']) {
+  for (const name of ['Capacity', 'Running now', 'Box', 'Capacity slots', 'Services', 'Recent', 'Design steps', 'Features']) {
     await expect(page.getByRole('heading', { level: 2, name, exact: true })).toBeVisible()
   }
   // HZ-574: with no farm to ask, the Capacity slots card says so rather than

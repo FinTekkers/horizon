@@ -1,0 +1,18 @@
+{
+  "$comment": "HZ-1021: the optional-feature registry. One entry per feature an env switch turns on or changes. Farm health shows one read-only row per entry: its state and why, the switch's NAME (never its value) and the one file that switch lives in. Read by domain/py/features.py and domain/js/features.js; each process detects only its own entries (farm/features.py for farmd, server/src/features.js for the server). Adding a feature is one entry here plus one detect function in that process's file.",
+  "detectTimeoutMs": 2000,
+  "homes": { "farmd": "/etc/horizon/farm.env", "server": "/etc/horizon/server.env" },
+  "features": [
+    {
+      "id": "design_backend",
+      "name": "Design rounds tool",
+      "switch": "FARM_DESIGN_BACKEND",
+      "home": "/etc/horizon/farm.env",
+      "process": "farmd",
+      "offState": "fallback",
+      "requiresSwitch": false,
+      "whenOff": "Design rounds draw Horizon pages",
+      "description": "Which tool draws a design sub-step's round on this box: studio (the default when unset), claude or html. Read by farm/design_backend.py."
+    }
+  ]
+}

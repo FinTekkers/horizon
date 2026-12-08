@@ -860,6 +860,20 @@ export async function getFarmHealth() {
         { itemId: 'US-327', round: 1, kind: 'skip', tool: null, fallbackFrom: null, why: 'No UI change', at: ago(5400) },
       ],
     },
+    // HZ-1021: one row per feature registry entry; the same fallback as above.
+    features: [
+      {
+        id: 'design_backend',
+        name: 'Design rounds tool',
+        process: 'farmd',
+        state: 'off',
+        reason: 'Meta Studio (`meta`) is not installed on this box',
+        switch: 'FARM_DESIGN_BACKEND',
+        home: '/etc/horizon/farm.env',
+        offState: 'fallback',
+        whenOff: 'Design rounds draw Horizon pages',
+      },
+    ],
   }
 }
 

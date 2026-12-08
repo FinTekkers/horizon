@@ -1048,6 +1048,29 @@ nothing.
   it can look shipped when nothing shipped. Use `sl` only for test repos (`TASK_DRIVER=stub`, or `tasks`
   against scratch Tasks).
 
+## 2q. Optional features (HZ-1021)
+
+Each optional feature is one entry in `domain/features.json`: its switch, the
+one file that switch lives in, and what the box does while the feature is off.
+Farm health's **Features** card shows one read-only row per entry: on or off,
+why, the switch's name and its file. It never shows a value, and it has no
+control: to change a feature, set its switch in the file named and restart the
+service that reads it (`horizon-farm` for `farm.env`, `horizon-server` for
+`server.env`).
+
+**Each switch lives in exactly one home.** farmd reads and detects the
+`farm.env` switches, the server the `server.env` ones; never set a switch in
+both files. With none of these switches set, the box behaves exactly as it did
+before the registry.
+
+| Home | Switch | Unset ⇒ | Off-state |
+|---|---|---|---|
+| `/etc/horizon/farm.env` | `FARM_DESIGN_BACKEND` | `studio`: design rounds draw with Meta Studio | `fallback`: a chosen tool that cannot run here draws Horizon pages |
+
+Detection runs in the background with a 2 s limit per check, so it never holds
+up startup. A check that fails or runs slow reads off with a reason. While
+farmd is down, its rows read off, "farmd did not answer".
+
 ## 3. Confirm the repo is pull-only
 
 `/opt/horizon` must be able to `git fetch`/`checkout` from `origin`, but must

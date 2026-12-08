@@ -95,6 +95,15 @@ navigate them like any other file.
   - `FARM_MODEL_OVERRIDE` on the farm host is the one emergency lever: it
     replaces every Claude call's model and never reaches Muse.
 
+- **Changing the feature registry** (HZ-1021) — a new optional feature, its
+  switch, its home or its off-state — means editing **`domain/features.json`**
+  plus one detect function in the process that owns the switch:
+  `farm/features.py`'s `DETECTS` for a `farm.env` switch, `server/src/features.js`'s
+  `DETECTS` for a `server.env` one. Both readers (`py/features.py`,
+  `js/features.js`) evaluate states with the same rules and reason strings, and
+  `fixtures/features-cases.json` drives both. Farm health shows one read-only
+  row per entry; each switch's home is listed in `infra/host/DEPLOY.md` §2q.
+
 - **Adding or changing a *helper*** means editing `js/lifecycle.js` or
   `py/steps.py` **directly**. Edit the binding you mean; there is no indirection
   between you and it.

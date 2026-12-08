@@ -33,6 +33,7 @@ from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
 from . import design_backend, project_agent_inbox, task_driver
 from . import config as farm_config
+from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
 from .task_files import read_launchable_task
 from .vcs import sl as sl_vcs
@@ -1995,6 +1996,17 @@ def farm_design():
         return {"error": "design status unavailable"}
 
 
+@app.get("/farm/features")
+def farm_features_route():
+    # HZ-1021: Farm health's Features rows for farmd's own features, from the
+    # background detection's cache (ids, states and reasons; never a switch's
+    # value). Read-only, and never a 500.
+    try:
+        return farm_features.snapshot()
+    except Exception:
+        return {"error": "features unavailable"}
+
+
 @app.post("/farm/start")
 async def farm_start(request: Request):
     body = await request.json()
@@ -3803,6 +3815,8 @@ threading.Thread(target=_reconcile_loop, daemon=True).start()
 threading.Thread(target=_test_runs_outbox_loop, daemon=True).start()
 threading.Thread(target=_run_sweep_loop, daemon=True).start()
 threading.Thread(target=_knowledge_loop, daemon=True).start()
+# HZ-1021: feature detection in the background; boot never waits on a detect.
+farm_features.start_background()
 # HZ-604: in a thread, not inline — the boot tick may reap many worktrees.
 if farm_config.CLEANUP_INTERVAL_S > 0:
     threading.Thread(target=_cleanup_loop, name="farmd-cleanup", daemon=True).start()

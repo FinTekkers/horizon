@@ -10,7 +10,8 @@
 // a timeout, and a minimal env) over the units buildServiceRows takes from
 // the deploy_target table and BOX_UNITS, one GET of farmd's /farm/status, and
 // (HZ-969) one GET of farmd's /farm/design plus reads of each project's
-// steps.json and the last substep_round rows.
+// steps.json and the last substep_round rows, and (HZ-1021) one GET of farmd's
+// /farm/features.
 //
 // What reaches the browser is decided by toPublic, an allowlist: it copies
 // named keys only and never spreads an input object, so farmd's `sessions`,
@@ -36,6 +37,8 @@ import { loadSubsteps } from './substeps.js'
 import * as store from './store.js'
 import { msOf, sqlTime } from './sqlTime.js'
 import { STEPS } from '../../domain/js/lifecycle.js'
+import { FEATURES, STATE_ON, STATE_OFF, toRows } from '../../domain/js/features.js'
+import { serverStates } from './features.js'
 
 // HZ-595: box units that are not deploy targets, in the order they are shown
 // after the targets' rows. No ports or protocols: nothing here says which.
@@ -274,6 +277,8 @@ export const defaultDeps = {
   // HZ-969: each project's design sub-step, and the last design rounds.
   designProjects: () => designProjectsOf(store.listProjects({ checks: false })),
   designRounds: () => recentDesignRounds(DESIGN_ROUNDS_LIMIT),
+  // HZ-1021: the server's own features, from its startup detection.
+  serverFeatures: () => serverStates(),
 }
 
 // ---- HZ-969: design steps ----
@@ -338,6 +343,33 @@ export function designWhy(text) {
     return probeWhy(PROBE_LABELS.find(([re]) => re.test(text))?.[1] ?? PROBE_LABEL_OTHER)
   }
   return redact(text.replace(EMAIL_RE, '[email]').replace(TOKEN_RE, '[redacted]'))
+}
+
+// ---- HZ-1021: features ----
+
+export const REASON_FARMD_SILENT = 'farmd did not answer'
+
+// The snapshot's `features`: one row per registry entry. A farmd feature takes
+// only its state and reason from farmd's /farm/features, by id; with no usable
+// body (farmd down, no FARM_URL, an error, a body with no features array) each
+// reads off. A server feature takes its state from the server's own detection.
+export function featuresOf(farmRaw, serverRaw, manifest = FEATURES) {
+  const farmRows = farmRaw && typeof farmRaw === 'object' && farmRaw.error == null && Array.isArray(farmRaw.features) ? farmRaw.features : null
+  const farmById = new Map()
+  for (const row of farmRows || []) {
+    if (row && typeof row.id === 'string' && !farmById.has(row.id)) farmById.set(row.id, row)
+  }
+  const server = serverRaw && typeof serverRaw === 'object' ? serverRaw : {}
+  const states = {}
+  for (const f of manifest) {
+    if (f.process === 'farmd') {
+      if (!farmRows) states[f.id] = { state: STATE_OFF, reason: REASON_FARMD_SILENT }
+      else if (farmById.has(f.id)) states[f.id] = farmById.get(f.id)
+    } else if (Object.hasOwn(server, f.id)) {
+      states[f.id] = server[f.id]
+    }
+  }
+  return toRows(manifest, states)
 }
 
 const pick = (set, v) => (typeof v === 'string' && set.has(v) ? v : null)
@@ -408,7 +440,7 @@ export async function collectOnce(deps = defaultDeps) {
     // A deploy_target read that fails still leaves the box units to check.
   }
   const units = buildServiceRows(targets)
-  const [loadText, memText, machineText, disk, probe, farmRaw, designRaw] = await Promise.all([
+  const [loadText, memText, machineText, disk, probe, farmRaw, designRaw, featuresRaw] = await Promise.all([
     settle(deps.readFile('/proc/loadavg')),
     settle(deps.readFile('/proc/meminfo')),
     settle(deps.readFile('/sys/class/dmi/id/product_name')),
@@ -416,6 +448,7 @@ export async function collectOnce(deps = defaultDeps) {
     settle(deps.execProbe('systemctl', ['is-active', ...units.map((u) => u.unit)], SYSTEMCTL_TIMEOUT_MS)),
     deps.farmConfigured() ? settle(deps.farmFetch('/farm/status', undefined, { timeoutMs: FARM_STATUS_TIMEOUT_MS })) : null,
     deps.farmConfigured() ? settle(deps.farmFetch('/farm/design', undefined, { timeoutMs: FARM_STATUS_TIMEOUT_MS })) : designReadingForTest,
+    deps.farmConfigured() ? settle(deps.farmFetch('/farm/features', undefined, { timeoutMs: FARM_STATUS_TIMEOUT_MS })) : null,
   ])
 
   const load = parseLoadavg(loadText)
@@ -562,6 +595,7 @@ export async function collectOnce(deps = defaultDeps) {
     recent,
     notDispatched,
     design: designOf(designRaw, readDep(deps.designProjects), readDep(deps.designRounds)),
+    features: featuresOf(featuresRaw, readDep(deps.serverFeatures)),
   }
 }
 
@@ -590,6 +624,22 @@ const pubHolder = (h) => ({
 // The snapshot's design block, through designOf again: named keys only.
 const pubDesign = (d) =>
   designOf(d?.status === 'ok' ? d : null, d?.projectsStatus === 'ok' ? d.projects : null, d?.roundsStatus === 'ok' ? d.rounds : null)
+
+// The snapshot's feature rows: named keys only, each capped. Only manifest
+// fields and a state and reason ever reach here, never a switch's value.
+const FEATURE_OFF_STATES = new Set(['hidden', 'fallback', 'message'])
+const pubFeatures = (rows) =>
+  (Array.isArray(rows) ? rows : []).map((f) => ({
+    id: str(f?.id, 60),
+    name: str(f?.name, 100),
+    process: str(f?.process, 20),
+    state: f?.state === STATE_ON ? STATE_ON : STATE_OFF,
+    reason: str(f?.reason) || '',
+    switch: str(f?.switch, 60),
+    home: str(f?.home, 60),
+    offState: pick(FEATURE_OFF_STATES, f?.offState),
+    whenOff: str(f?.whenOff),
+  }))
 
 export function toPublic(snapshot) {
   const s = snapshot || {}
@@ -647,6 +697,7 @@ export function toPublic(snapshot) {
       message: str(n?.message, 300),
     })),
     design: pubDesign(s.design),
+    features: pubFeatures(s.features),
   }
 }
 

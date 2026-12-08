@@ -5,8 +5,8 @@
 //   - an admin's body holds only allowlisted keys, at every depth, and a fake
 //     secret planted in every host, service, farmd and deploy input is absent;
 //   - the collector only runs `systemctl is-active …` (no sudo) and GETs
-//     farmd's /farm/status and (HZ-969) /farm/design with no body, and the
-//     route has no other method;
+//     farmd's /farm/status, (HZ-969) /farm/design and (HZ-1021)
+//     /farm/features with no body, and the route has no other method;
 //   - requests read the cache: they never collect.
 
 import { test } from 'node:test'
@@ -211,6 +211,7 @@ const SHAPE = {
     roundsStatus: null,
     rounds: [['at', 'fallbackFrom', 'itemId', 'kind', 'round', 'tool', 'why']],
   },
+  features: [['home', 'id', 'name', 'offState', 'process', 'reason', 'state', 'switch', 'whenOff']],
 }
 
 // Walks the body against SHAPE: an object's keys must equal the allowlist
@@ -392,7 +393,7 @@ test('a pre-merge run waiting for a capacity slot is listed once, as Pre-merge c
   assert.equal(body.waitingCount, 2)
 })
 
-test('the collector only runs systemctl is-active and only GETs /farm/status and /farm/design', async () => {
+test('the collector only runs systemctl is-active and only GETs /farm/status, /farm/design and /farm/features', async () => {
   await farmHealth.refreshFarmHealth(deps)
   assert.ok(calls.exec.length > 0)
   for (const c of calls.exec) {
@@ -403,7 +404,7 @@ test('the collector only runs systemctl is-active and only GETs /farm/status and
     assert.ok(c.timeoutMs > 0, 'systemctl runs under a timeout')
   }
   assert.ok(calls.farm.length > 0)
-  assert.deepEqual([...new Set(calls.farm.map((c) => c.path))].sort(), ['/farm/design', '/farm/status'])
+  assert.deepEqual([...new Set(calls.farm.map((c) => c.path))].sort(), ['/farm/design', '/farm/features', '/farm/status'])
   for (const c of calls.farm) {
     // farmFetch sends a GET exactly when body is undefined.
     assert.equal(c.body, undefined)
