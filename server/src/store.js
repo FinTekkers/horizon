@@ -2835,6 +2835,49 @@ export function itemStepOutputs(id, viewer = null) {
   return stepOutputs(row.id)
 }
 
+// HZ-1015: the project agents' light list — one status line's worth of each
+// open, unabandoned item listItems({ scope: 'enabled' }) would carry. It reads
+// only the columns scopeFilter, isClosed and currentStepOf need, and none of
+// itemView's per-item reads: on a copy of the live DB (1,136 items) the full
+// listItems with stepOutputs took 3.2 s and made 58 MB, and blocked the one
+// server process while it ran. Detail for a named item is the per-item route.
+const selectAgentItems = db.prepare(
+  'SELECT id, title, priority, kind, cursor, project_id, pr, pr_mergeable, paused, abandoned_at FROM work_item ORDER BY id',
+)
+export function listAgentItems() {
+  const inScope = scopeFilter('enabled')
+  return selectAgentItems
+    .all()
+    .filter((row) => inScope(row) && !isClosed(row) && !isAbandoned(row))
+    .map((row) => ({
+      id: row.id,
+      title: row.title,
+      priority: row.priority,
+      // HZ-654: an `Unlinked items` item reads as no project, as in itemView.
+      project_id: hasNoProject(db, row.project_id) ? null : row.project_id,
+      currentStep: currentStepOf(row),
+      pr: row.pr,
+      pr_mergeable: row.pr_mergeable == null ? null : !!row.pr_mergeable,
+      paused: !!row.paused,
+      // itemView's activeRun, without withRunState: the concierge only asks
+      // whether a run is active. One indexed lookup per open item only.
+      activeRun: selectActiveRun.get(row.id) || null,
+    }))
+}
+
+// HZ-1015: whether a project agent may read one item's detail — the items its
+// light list carries, plus closed and abandoned ones it names. The item must
+// be in the 'enabled' scope. A project's session (projectId) reads its own
+// items and unowned ones, as scope_snapshot lists them (HZ-207); the shared
+// session (null) reads unowned items only. Another project's item is never
+// visible.
+export function agentItemVisible(id, projectId) {
+  const row = selectItemScope.get(id)
+  if (!row || !scopeFilter('enabled')(row)) return false
+  const owner = hasNoProject(db, row.project_id) ? null : row.project_id
+  return owner === null || owner === projectId
+}
+
 // HZ-656: scopeFilter('enabled', viewer) for boardView.viewSnapshot, which cuts
 // a member's board from the owner's item views. A view's project_id is null
 // for an `Unlinked items` row, which the viewer predicate hides either way.

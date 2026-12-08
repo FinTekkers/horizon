@@ -280,6 +280,10 @@ const READ_CASES = {
   // HZ-992: a project agent's scoped reads. ISOA-1 is no Plan: 422 not_a_plan.
   'GET /api/farm/projects/:id/items/:itemId/plan': { expect: 'exempt', url: `/api/farm/projects/${A}/items/ISOA-1/plan`, own: { headers: FARM, status: 422 } },
   'GET /api/farm/projects/:id/held-pieces': { expect: 'exempt', url: `/api/farm/projects/${A}/held-pieces`, own: { headers: FARM, status: 200 } },
+  // HZ-1015: a named item's detail. ISOA-1 is project A's, so the shared
+  // session's unowned route answers 404 not_found.
+  'GET /api/farm/projects/:id/items/:itemId': { expect: 'exempt', url: `/api/farm/projects/${A}/items/ISOA-1`, own: { headers: FARM, status: 200 } },
+  'GET /api/farm/unowned-items/:itemId': { expect: 'exempt', url: '/api/farm/unowned-items/ISOA-1', own: { headers: FARM, status: 404 } },
   // HZ-992: owner:strict, as /api/project-imports — every non-owner gets 403.
   // The owner's read reaches the stubbed farm, which answers 200.
   'GET /api/project-agents/:id/messages/:turnId': { expect: 'self', url: `/api/project-agents/${A}/messages/t_iso001`, self: { session: 403, token: 403 }, owner: 200 },

@@ -219,9 +219,75 @@ def fetch_snapshot(farmd_url: str = FARMD) -> dict:
     # FARM_SHARED_SECRET. HZ-140 took that credential away from every agent
     # session, this one included, so farmd (which does hold it) makes the call
     # and the concierge asks farmd over loopback with no credential at all.
-    res = httpx.get(f"{farmd_url}/internal/snapshot", timeout=15)
+    #
+    # HZ-1015: scope=agent is the light snapshot — one status line per open
+    # item. scope=enabled carried every item's step outputs (58 MB, up to
+    # 31 s on the live server), so turns timed out here. A named item's detail
+    # comes from with_named_details.
+    res = httpx.get(f"{farmd_url}/internal/snapshot", params={"scope": "agent"}, timeout=15)
     res.raise_for_status()
     return res.json()
+
+
+def _fetch_item_detail(farmd_url: str, project_id: int | None, item_id: str) -> dict | None:
+    """One item's detail through farmd; None when the server refuses it
+    (another project's item, or no such item) or is down. One request, no
+    retry: a failed read leaves the turn with the item's list line."""
+    path = f"/internal/unowned-items/{item_id}" if project_id is None else f"/internal/projects/{project_id}/items/{item_id}"
+    try:
+        res = httpx.get(f"{farmd_url}{path}", timeout=15)
+    except httpx.HTTPError as exc:
+        log(f"detail read for {item_id} errored: {exc}")
+        return None
+    if res.status_code != 200:
+        log(f"detail read for {item_id} -> {res.status_code}")
+        return None
+    return res.json()
+
+
+def named_item_ids(text: str, snapshot: dict, project_id: int | None) -> list[str]:
+    """The items a message names, at most 3 — exactly the ones _prompt then
+    shows detail for. First each listed item whose id is in the text, in
+    list order (the _prompt rule); then, in text order, each other item key
+    with a connected prefix (a closed or abandoned item the light list leaves
+    out), which with_named_details appends after the listed ones. A key of
+    another project is left out: scoped_context refuses it."""
+    lowered = text.lower()
+    candidates = [str(it["id"]) for it in snapshot.get("items") or [] if it.get("id") and str(it["id"]).lower() in lowered]
+    seen = {c.upper() for c in candidates}
+    prefixes = concierge_routing.prefix_map(snapshot)
+    for match in concierge_routing.KEY_RE.finditer(text):
+        key = f"{match.group(1).upper()}-{match.group(2)}"
+        if match.group(1).upper() in prefixes and key not in seen:
+            seen.add(key)
+            candidates.append(key)
+    named = []
+    for key in candidates:
+        owner = concierge_routing.owner_of(key, snapshot)
+        if project_id is not None and owner is not None and owner != project_id:
+            continue
+        named.append(key)
+    return named[:3]
+
+
+def with_named_details(snapshot: dict, text: str, project_id: int | None, farmd_url: str = FARMD) -> dict:
+    """HZ-1015: the snapshot the prompt is built from, with each named item's
+    detail (outcome, metric, PR, release, stepOutputs) merged into its item.
+    A named item the light list leaves out (closed or abandoned) is appended,
+    so it still gets detail. Returns a new dict; `snapshot` is not changed."""
+    items = list(snapshot.get("items") or [])
+    index = {str(it.get("id", "")).upper(): i for i, it in enumerate(items)}
+    for key in named_item_ids(text, snapshot, project_id):
+        detail = _fetch_item_detail(farmd_url, project_id, key)
+        if not detail or not detail.get("id"):
+            continue
+        at = index.get(str(detail["id"]).upper())
+        if at is None:
+            index[str(detail["id"]).upper()] = len(items)
+            items.append(detail)
+        else:
+            items[at] = {**items[at], **detail}
+    return {**snapshot, "items": items}
 
 
 def _item_line(item: dict) -> str:
@@ -821,7 +887,8 @@ def process_message(
     try:
         project_id = concierge_routing.session_project_id(route, fetched)
         extra, refusals = scoped_context(project_id, msg.text, fetched, farmd_url)
-        prompt = build_prompt(msg, route.snapshot, extra)
+        # HZ-1015: detail goes into the snapshot the prompt reads, not `fetched`.
+        prompt = build_prompt(msg, with_named_details(route.snapshot, msg.text, project_id, farmd_url), extra)
         (reply, actions, notes, gate_options), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, fetched))
     except Exception as exc:
         _fail(msg, transport, state, exc)
@@ -886,6 +953,9 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         # A hand-off's text is the script's own, naming the sending Plan; only
         # the owner's text is checked for another project's item or repo.
         extra, refusals = ([], []) if turn["source"] == "handoff" else scoped_context(project_id, turn["text"], snapshot, farmd_url)
+        # HZ-1015: a named closed item joins `scoped`, so it is listed and may
+        # be acted on, as when the snapshot carried closed items.
+        scoped = with_named_details(scoped, turn["text"], project_id, farmd_url)
         prompt = build_turn_prompt(turn, project, scoped, extra)
         (reply, actions, notes, _gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot))
     except Exception as exc:
