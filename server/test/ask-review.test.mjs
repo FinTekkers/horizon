@@ -19,6 +19,8 @@ process.env.FARM_URL = 'http://farm.test'
 process.env.FARM_RUN_STATE_POLL_MS = String(60 * 60 * 1000)
 process.env.GITHUB_TOKEN = 'ghp_TEST_ASK_REVIEW'
 delete process.env.GITHUB_WEBHOOK_SECRET
+// The box default is unset here, as on horizon-server: Muse (HZ-1025).
+delete process.env.HORIZON_REVIEW_DEFAULT_PROVIDER
 
 const stub = splitGithubStub()
 globalThis.fetch = stub.fetch
@@ -28,6 +30,7 @@ const store = await import('../src/store.js')
 const orchestrator = await import('../src/orchestrator.js')
 const askReview = await import('../src/askReview.js')
 const { stepLabel } = await import('../src/asks.js')
+const config = await import('../src/config.js')
 const { composeIssueBody } = await import('../src/github.js')
 const { requiredStepIndex, endIndex, PLAN_DRAFT_STEP_INDEX, STEPS } = await import('../../domain/js/lifecycle.js')
 const { defaultModel, PROVIDERS } = await import('../../domain/js/providers.js')
@@ -165,6 +168,71 @@ test('through the sweep: default, override, setting equal to the author; unknown
     assert.notEqual(body.provider, author)
   }
   retire(unknownSetting.askId, unknownAuthor.askId)
+})
+
+// ---- HZ-1025: the box default HORIZON_REVIEW_DEFAULT_PROVIDER, and off ----
+
+test('HORIZON_REVIEW_DEFAULT_PROVIDER: unset or blank is Muse, a set value is passed on; unset here, the default is Muse', () => {
+  assert.equal(config.parseReviewDefault(undefined), 'muse')
+  assert.equal(config.parseReviewDefault(''), 'muse')
+  assert.equal(config.parseReviewDefault('   '), 'muse')
+  assert.equal(config.parseReviewDefault('claude'), 'claude')
+  assert.equal(config.parseReviewDefault('off'), 'off')
+  assert.equal(config.REVIEW_DEFAULT_PROVIDER, 'muse')
+  assert.equal(askReview.chooseReviewer({ authorProvider: 'claude' }).provider, 'muse')
+})
+
+test('box default claude: a NULL project setting is reviewed on Claude, never on the author; a bad default names the env, not the project', () => {
+  const pick = (authorProvider, projectSetting, defaultProvider) => askReview.chooseReviewer({ authorProvider, projectSetting, defaultProvider })
+  assert.deepEqual(pick('muse', null, 'claude'), { provider: 'claude' })
+  assert.deepEqual(pick('claude', null, 'claude'), { provider: 'muse' })
+  const bad = pick('claude', null, 'gemini')
+  assert.equal(bad.wait, 'HORIZON_REVIEW_DEFAULT_PROVIDER is not a declared provider')
+  assert.doesNotMatch(bad.wait, /project|gemini/)
+  assert.match(pick('claude', 'gemini', 'claude').wait, /the project's ask review provider “gemini” is not a declared provider/)
+})
+
+test('a project setting wins over the box default, whether unset, claude or off', () => {
+  for (const defaultProvider of [undefined, 'claude', 'off']) {
+    assert.deepEqual(askReview.chooseReviewer({ authorProvider: 'claude', projectSetting: 'muse', defaultProvider }), { provider: 'muse' }, String(defaultProvider))
+  }
+  const off = askReview.chooseReviewer({ authorProvider: 'muse', projectSetting: 'off', defaultProvider: 'claude' })
+  assert.deepEqual(off, { wait: askReview.REVIEW_OFF_PROJECT_MESSAGE })
+  assert.ok(!('provider' in off))
+})
+
+test('off: a fixed message naming the setting it came from, checked before the author; case does not matter', () => {
+  const pick = (authorProvider, projectSetting, defaultProvider) => askReview.chooseReviewer({ authorProvider, projectSetting, defaultProvider })
+  assert.equal(askReview.REVIEW_OFF_ENV_MESSAGE, 'Ask review is off: HORIZON_REVIEW_DEFAULT_PROVIDER is off.')
+  assert.equal(askReview.REVIEW_OFF_PROJECT_MESSAGE, "Ask review is off: this project's ask_review_provider is off.")
+  assert.deepEqual(pick('claude', null, 'off'), { wait: askReview.REVIEW_OFF_ENV_MESSAGE })
+  assert.deepEqual(pick('claude', 'off', undefined), { wait: askReview.REVIEW_OFF_PROJECT_MESSAGE })
+  assert.deepEqual(pick(null, null, 'off'), { wait: askReview.REVIEW_OFF_ENV_MESSAGE })
+  assert.deepEqual(pick('gemini', null, 'off'), { wait: askReview.REVIEW_OFF_ENV_MESSAGE })
+  // Case rule: values are lower-cased before they are compared.
+  assert.deepEqual(pick('claude', null, 'OFF'), { wait: askReview.REVIEW_OFF_ENV_MESSAGE })
+  assert.deepEqual(pick('claude', ' Off ', undefined), { wait: askReview.REVIEW_OFF_PROJECT_MESSAGE })
+  assert.deepEqual(pick('claude', 'Muse', undefined), { provider: 'muse' })
+  assert.deepEqual(pick('muse', null, 'Claude'), { provider: 'claude' })
+})
+
+test('through the sweep: a project set to off dispatches nothing and shows the fixed off message, no provider error', async () => {
+  const f = farm()
+  setProjectReviewer('off')
+  const { itemId, askId } = seedAsk({ provider: 'claude' })
+  try {
+    await askReview.reviewAsks({ review: f.review })
+    assert.equal(f.callsFor(askId).length, 0)
+    assert.equal(reviewRow(askId).wait_reason, askReview.REVIEW_OFF_PROJECT_MESSAGE)
+    const review = shown(itemId, askId).review
+    assert.equal(review.status, 'awaiting')
+    assert.equal(review.verdict, null)
+    assert.equal(review.wait_reason, askReview.REVIEW_OFF_PROJECT_MESSAGE)
+    assert.doesNotMatch(review.wait_reason, /not a declared provider|usage-limited|503/)
+  } finally {
+    setProjectReviewer(null)
+    retire(askId)
+  }
 })
 
 test('a step reply with two asks starts their reviews through the change signal, once each, never on the author', async () => {

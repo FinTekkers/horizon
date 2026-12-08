@@ -1851,8 +1851,9 @@ if (!db.prepare('PRAGMA table_info(ask_review)').all().some((column) => column.n
   db.exec('ALTER TABLE ask_review ADD COLUMN contradiction_json TEXT')
 }
 
-// HZ-729: the provider a project's asks are reviewed on. NULL = Muse. Set at
-// DB level until an Admin control exists.
+// HZ-729: the provider a project's asks are reviewed on. NULL = the box
+// default (HORIZON_REVIEW_DEFAULT_PROVIDER, else Muse); 'off' turns ask review
+// off (HZ-1025). Set at DB level until an Admin control exists.
 if (!db.prepare('PRAGMA table_info(project)').all().some((column) => column.name === 'ask_review_provider')) {
   db.exec('ALTER TABLE project ADD COLUMN ask_review_provider TEXT')
 }

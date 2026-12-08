@@ -1,6 +1,7 @@
 // HZ-729: every open ask gets one independent review before anyone can accept
 // it. The reviewer runs on a provider other than the ask's author — the
-// project's `ask_review_provider`, else Muse — and checks the draft for fit
+// project's `ask_review_provider`, else the box default
+// HORIZON_REVIEW_DEFAULT_PROVIDER, else Muse — and checks the draft for fit
 // with the project rules, overlap with open work and shape. Its verdict is
 // accept, amend (with the edited draft) or escalate, with reasons.
 //
@@ -22,8 +23,12 @@
 // No fallback: one provider is chosen or nothing runs. When that provider is
 // usage-limited, not authenticated, or cannot be chosen at all, the review
 // stays 'awaiting' with a stated reason and a later sweep tries again.
+//
+// HZ-1025: "off", from either setting, turns ask review off. The review stays
+// 'awaiting' with a fixed message naming that setting; nothing is dispatched.
 
 import { db } from './db.js'
+import { REVIEW_DEFAULT_PROVIDER } from './config.js'
 import * as store from './store.js'
 import { farmFetch } from './orchestrator.js'
 import { PARENT_DISMISSED_SQL, stepLabel, validateAsk } from './asks.js'
@@ -37,8 +42,13 @@ import { DEFAULT_PROVIDER, PROVIDERS, defaultModel, parseChoice, providerNames }
 import { resolveModel } from '../../domain/js/personas.js'
 import { PLAN_DRAFT_STEP_INDEX, STEPS, isClosed } from '../../domain/js/lifecycle.js'
 
-// The owner's ruling: Muse reviews unless the project names another provider.
-export const REVIEW_DEFAULT_PROVIDER = 'muse'
+// The owner's ruling: Muse reviews unless the project names another provider
+// or the box sets HORIZON_REVIEW_DEFAULT_PROVIDER (config.js). "off" from
+// either stops review with one of these fixed messages — setting names only,
+// never a value.
+export const REVIEW_OFF = 'off'
+export const REVIEW_OFF_ENV_MESSAGE = 'Ask review is off: HORIZON_REVIEW_DEFAULT_PROVIDER is off.'
+export const REVIEW_OFF_PROJECT_MESSAGE = "Ask review is off: this project's ask_review_provider is off."
 // The reviewer's model is the PM's on Claude, as for a Caretaker ruling.
 const REVIEW_MODEL_AGENT = 'pm'
 // Every key the body sent to farmd may carry — the draft, the project rules,
@@ -143,16 +153,24 @@ function parseJson(text, fallback) {
 }
 
 // { provider } or { wait } — never the author's provider. The target is the
-// project's setting, else Muse; when that is the author's, the first other
-// provider in domain/providers.json's declared order. Anything unknown waits.
-export function chooseReviewer({ authorProvider, projectSetting = null, providers = PROVIDERS }) {
+// project's setting, else the box default (HORIZON_REVIEW_DEFAULT_PROVIDER,
+// else Muse); both are trimmed and lower-cased. "off" waits with a fixed
+// message before anything else is checked. When the target is the author's,
+// the first other provider in domain/providers.json's declared order.
+// Anything unknown waits.
+const settingOf = (value) => (typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : null)
+
+export function chooseReviewer({ authorProvider, projectSetting = null, defaultProvider = REVIEW_DEFAULT_PROVIDER, providers = PROVIDERS }) {
+  const setting = settingOf(projectSetting)
+  const target = setting ?? settingOf(defaultProvider) ?? 'muse'
+  if (target === REVIEW_OFF) return { wait: setting ? REVIEW_OFF_PROJECT_MESSAGE : REVIEW_OFF_ENV_MESSAGE }
   const names = providerNames(providers)
   if (typeof authorProvider !== 'string' || !names.includes(authorProvider)) {
     return { wait: 'the provider that wrote this ask is unknown, so a different one cannot be chosen' }
   }
-  const setting = typeof projectSetting === 'string' && projectSetting.trim() ? projectSetting.trim() : null
-  const target = setting ?? REVIEW_DEFAULT_PROVIDER
-  if (!names.includes(target)) return { wait: `the project's ask review provider “${target}” is not a declared provider` }
+  if (!names.includes(target)) {
+    return { wait: setting ? `the project's ask review provider “${target}” is not a declared provider` : 'HORIZON_REVIEW_DEFAULT_PROVIDER is not a declared provider' }
+  }
   if (target !== authorProvider) return { provider: target }
   const other = names.find((name) => name !== authorProvider)
   return other ? { provider: other } : { wait: `no provider other than ${labelOf(authorProvider)} is declared` }
