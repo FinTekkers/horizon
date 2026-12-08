@@ -4,7 +4,8 @@
 // valuation-service and ledger-models, and for any item labelled quant. A
 // ui-service item does not get it, and an item made before the file keeps its
 // snapshot. The sub-step's persona rides the /steps/run body, and the farm
-// composes the qa_quant.md role from that same body.
+// composes the qa_quant.md role from that same body. Since 6 Dec the file also
+// gives ui-service items the "Design the screens" sub-step (HO-850/851).
 //
 // HZ-1014 metric lines 1 and 4: the same file also adds "Design the screens"
 // at anchor 1 for new FinTekkers/ui-service items only; other FinTekkers repos
@@ -43,7 +44,7 @@ globalThis.fetch = async (url, opts) => {
 const REPO_ROOT = join(import.meta.dirname, '../..')
 const STEPS_FILE = join(REPO_ROOT, 'farm/projects/fintekkers/steps.json')
 const SUBSTEP_ID = 'quant-golden-cases'
-const DESIGN_ID = 'design-screens'
+const DESIGN_SUBSTEP_ID = 'design-screens'
 
 const { db } = await import('../src/db.js')
 const store = await import('../src/store.js')
@@ -102,7 +103,7 @@ test('the committed file loads two entries: the quant golden_cases sub-step and 
       applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
     },
     {
-      id: DESIGN_ID,
+      id: DESIGN_SUBSTEP_ID,
       label: 'Design the screens',
       kind: 'opening',
       anchor: 1,
@@ -138,7 +139,7 @@ test('a quant-labelled item in another FinTekkers repo gets it', () => {
 
 test('a ui-service UI item does not, when it names no calculator, engine or measures path, and gets only the design sub-step at anchor 1', () => {
   sync('FinTekkers/ui-service', 3, 'Show duration on the positions page', 'Touches `src/components/Positions.tsx` only.', ['ui'])
-  assert.deepEqual(snapshotIds('UI-3'), [DESIGN_ID])
+  assert.deepEqual(snapshotIds('UI-3'), [DESIGN_SUBSTEP_ID])
   const [design] = JSON.parse(itemRow('UI-3').substeps_json)
   assert.deepEqual([design.kind, design.anchor, design.output, design.label], ['opening', 1, 'design', 'Design the screens'])
 })
@@ -147,7 +148,7 @@ test('new VS, LM, LS and MDI items do not get the design sub-step', () => {
   sync('FinTekkers/market-data-inputs', 4, 'Fetch BTC closes daily', 'Add a BTC source in `src/sources/btc.py`.')
   assert.equal(itemRow('MDI-4').substeps_json, null)
   for (const id of ['VS-164', 'LM-1', 'LS-2']) {
-    assert.ok(!snapshotIds(id).includes(DESIGN_ID), `${id}: ${snapshotIds(id)}`)
+    assert.ok(!snapshotIds(id).includes(DESIGN_SUBSTEP_ID), `${id}: ${snapshotIds(id)}`)
   }
 })
 

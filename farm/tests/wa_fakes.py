@@ -11,6 +11,7 @@ import json
 import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 from farm.whatsapp.transport import Inbound, TransportError
 
@@ -85,6 +86,18 @@ class StubHorizon:
       id and no held piece; or a fixed (status, body) tuple. Both serve the
       farmd /internal/projects/... path and the server's
       /api/farm/projects/... path it forwards to.
+    details: HZ-1015's named-item detail read, {(project_id, item_id): body}
+      for /internal/projects/<pid>/items/<id> and {(None, item_id): body} for
+      the shared session's /internal/unowned-items/<id> (and their server
+      twins); any other pair answers 404 not_found, as the server does. An
+      int body is answered as that status with an error body.
+    snapshot: HZ-1015's full snapshot body (projects and items); None serves
+      {"items": items}.
+    snapshot_failures: how many snapshot reads answer 500 before the stub
+      serves the snapshot again.
+
+    HZ-1015: GETs route on the URL's path; `requests` records the path and
+    `queries` records (path, parsed query) for each GET.
 
     HZ-790: like the server, /feedback and /priority answer 401
     login_required to a caller with no session (no cookie, no bearer token);
@@ -104,6 +117,9 @@ class StubHorizon:
         note_result=None,
         plans=None,
         change_set_result=None,
+        details=None,
+        snapshot=None,
+        snapshot_failures=0,
     ):
         self.items = items or []
         self.feedback_rerun = feedback_rerun
@@ -130,6 +146,10 @@ class StubHorizon:
         self.plans = plans or {}
         self.change_set_result = change_set_result
         self.change_sets: list[tuple[int, dict]] = []  # (project_id, payload)
+        self.details = details or {}
+        self.snapshot = snapshot
+        self.snapshot_failures = snapshot_failures
+        self.queries: list[tuple[str, dict[str, list[str]]]] = []
         self._create_seq = 0
         stub = self
 
@@ -146,20 +166,30 @@ class StubHorizon:
                 self.wfile.write(body)
 
             def do_GET(self):
-                stub.requests.append(("GET", self.path, {}))
-                stub.auth_headers.append((self.path, stub._header_names(self.headers)))
-                if self.path == "/api/items":
+                url = urlsplit(self.path)
+                path = url.path
+                stub.requests.append(("GET", path, {}))
+                stub.queries.append((path, parse_qs(url.query)))
+                stub.auth_headers.append((path, stub._header_names(self.headers)))
+                if path == "/api/items":
                     return self._reply(200, {"items": stub.items})
                 # HZ-140: the concierge reads its snapshot through farmd's
                 # loopback API, holding no credential of its own. This stub
                 # plays both farmd and the Node server, so it serves the
                 # farmd route the concierge actually calls...
-                if self.path == "/internal/snapshot":
-                    return self._reply(200, {"items": stub.items})
                 # ...and the secret-gated server route farmd forwards to.
-                if self.path == "/api/farm/snapshot":
-                    return self._reply(200, {"items": stub.items})
-                parts = self.path.strip("/").split("/")
+                if path in ("/internal/snapshot", "/api/farm/snapshot"):
+                    if stub.snapshot_failures > 0:
+                        stub.snapshot_failures -= 1
+                        return self._reply(500, {"error": "boom"})
+                    return self._reply(200, stub.snapshot if stub.snapshot is not None else {"items": stub.items})
+                parts = path.strip("/").split("/")
+                # /internal/projects/<pid>/items/<id> (and its server twin)
+                if len(parts) in (5, 6) and parts[-4] == "projects" and parts[-2] == "items":
+                    return self._reply(*stub._detail((int(parts[-3]), parts[-1])))
+                # /internal/unowned-items/<id> (and its server twin)
+                if len(parts) in (3, 4) and parts[-2] == "unowned-items":
+                    return self._reply(*stub._detail((None, parts[-1])))
                 # /internal/projects/<pid>/items/<id>/plan (and its server twin)
                 if len(parts) in (6, 7) and parts[-5] == "projects" and parts[-3] == "items" and parts[-1] == "plan":
                     key = (int(parts[-4]), parts[-2])
@@ -231,6 +261,14 @@ class StubHorizon:
     def posts(self, suffix=None):
         posts = [(p, body) for (m, p, body) in self.requests if m == "POST"]
         return [x for x in posts if suffix is None or x[0].endswith(suffix)]
+
+    def _detail(self, key):
+        body = self.details.get(key)
+        if body is None:
+            return 404, {"error": "not_found"}
+        if isinstance(body, int):
+            return body, {"error": "boom"}
+        return 200, body
 
     def _handle_create_item(self, payload):
         self.created_items.append(payload)

@@ -6,6 +6,11 @@
 // One button approves the whole set (v1 has no per-case approve). Every value
 // renders as React text: the cases are agent output, so no raw HTML.
 
+import { NO_BLOCK_ERROR, SEND_BACK_TEXT } from '../../../domain/js/goldenCases.js'
+
+// HZ-1016: a sub-step that wrote no block is told as what to do about it.
+const errorText = (error) => (error === NO_BLOCK_ERROR ? SEND_BACK_TEXT : error)
+
 const show = (value) => (typeof value === 'string' ? value : JSON.stringify(value))
 
 function inputsText(inputs) {
@@ -87,7 +92,7 @@ export default function GoldenCasesTable({ goldenCases, onApproveAll = null, bus
       {errors.length > 0 && (
         <ul className="golden-cases__errors" role="alert">
           {errors.map((error, i) => (
-            <li key={i}>{error}</li>
+            <li key={i}>{errorText(error)}</li>
           ))}
         </ul>
       )}
