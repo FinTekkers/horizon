@@ -138,5 +138,77 @@
       "no golden-cases block"
     ],
     "cases": []
+  },
+  "runsOn": {
+    "0": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "1": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "2": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "4": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "6": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "7": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "8": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "9": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "11": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    },
+    "12": {
+      "value": "default",
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "label": "Claude · Opus 5.5",
+      "source": "farm"
+    }
   }
 }
