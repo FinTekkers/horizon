@@ -25,6 +25,7 @@ import { db } from './db.js'
 import { STEPS, itemKindOf, laneSkips, requiredStepIndex, stepIndexOf, stepsFor } from '../../domain/js/lifecycle.js'
 import { currentSubstep, substepsOf } from '../../domain/js/substeps.js'
 import { parseDesignVerdict } from '../../domain/js/designVerdict.js'
+import { skipsOf } from '../../domain/js/designCanvas.js'
 
 export const DESIGN_OUTPUT = 'design'
 export const GUARDRAILS_STEP_INDEX = requiredStepIndex('Set guardrails')
@@ -136,11 +137,11 @@ export function returnTarget(item) {
 // ---- rounds ----
 
 const selectRounds = db.prepare(
-  'SELECT round, kind, run_id, brief, what_changed, override_reason, design_tool, design_system, fallback_from, created_by, created_at FROM substep_round WHERE item_id = ? AND substep_id = ? ORDER BY round',
+  'SELECT round, kind, run_id, brief, what_changed, override_reason, design_tool, design_system, fallback_from, design_skipped, created_by, created_at FROM substep_round WHERE item_id = ? AND substep_id = ? ORDER BY round',
 )
 const selectMaxRound = db.prepare('SELECT COALESCE(MAX(round), 0) AS n FROM substep_round WHERE item_id = ? AND substep_id = ?')
 const insertRound = db.prepare(
-  'INSERT INTO substep_round (item_id, substep_id, round, kind, run_id, brief, what_changed, override_reason, design_tool, design_system, fallback_from, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  'INSERT INTO substep_round (item_id, substep_id, round, kind, run_id, brief, what_changed, override_reason, design_tool, design_system, fallback_from, design_skipped, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
 )
 
 // The number the sub-step's next round gets.
@@ -150,12 +151,25 @@ export function nextRound(itemId, substepId) {
 
 // One round, numbered after the last, in one transaction. Returns its number.
 // HZ-938: designTool, designSystem and fallbackFrom say which tool drew a run
-// round (orchestrator.js designProvenance checks them first).
+// round (orchestrator.js designProvenance checks them first). HZ-1033:
+// designSkipped is the waterfall's skip codes, in order.
 export function recordRound(
   itemId,
   substepId,
-  { kind, runId = null, brief, whatChanged = null, overrideReason = null, designTool = null, designSystem = null, fallbackFrom = null, who = 'Horizon' },
+  {
+    kind,
+    runId = null,
+    brief,
+    whatChanged = null,
+    overrideReason = null,
+    designTool = null,
+    designSystem = null,
+    fallbackFrom = null,
+    designSkipped = [],
+    who = 'Horizon',
+  },
 ) {
+  const skipped = skipsOf(designSkipped).map((s) => s.code)
   if (!ROUND_KINDS.includes(kind)) throw new Error(`substep_round: unknown kind ${kind}`)
   return db.transaction(() => {
     const round = nextRound(itemId, substepId)
@@ -171,10 +185,21 @@ export function recordRound(
       designTool,
       designSystem,
       fallbackFrom,
+      skipped.length ? JSON.stringify(skipped) : null,
       String(who ?? 'Horizon'),
     )
     return round
   })()
+}
+
+// A stored design_skipped as its known codes, in order; [] for NULL or bad JSON.
+function skippedOf(text) {
+  if (typeof text !== 'string') return []
+  try {
+    return skipsOf(JSON.parse(text)).map((s) => s.code)
+  } catch {
+    return []
+  }
 }
 
 // SQLite's datetime('now') is UTC with no zone; served as ISO.
@@ -191,6 +216,7 @@ export function listRounds(itemId, substepId) {
     designTool: row.design_tool ?? null,
     designSystem: row.design_system ?? null,
     fallbackFrom: row.fallback_from ?? null,
+    designSkipped: skippedOf(row.design_skipped),
     runId: row.run_id ?? null,
     createdBy: row.created_by,
     createdAt: isoUtc(row.created_at),
@@ -206,7 +232,7 @@ export function latestRound(itemId, substepId) {
 // design round. `why` is the override reason for a forced round, else the
 // brief; Farm health redacts it (farmHealth.js designOf) before it is shown.
 const selectRecentRounds = db.prepare(
-  'SELECT item_id, round, kind, brief, override_reason, design_tool, fallback_from, created_at FROM substep_round ORDER BY created_at DESC, id DESC LIMIT ?',
+  'SELECT item_id, round, kind, brief, override_reason, design_tool, fallback_from, design_skipped, created_at FROM substep_round ORDER BY created_at DESC, id DESC LIMIT ?',
 )
 
 export function recentDesignRounds(limit = 10) {
@@ -216,6 +242,7 @@ export function recentDesignRounds(limit = 10) {
     kind: row.kind,
     tool: row.design_tool ?? null,
     fallbackFrom: row.fallback_from ?? null,
+    skipped: skippedOf(row.design_skipped),
     why: (row.kind === 'forced' ? row.override_reason : row.brief) ?? null,
     at: isoUtc(row.created_at),
   }))

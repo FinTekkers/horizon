@@ -37,6 +37,7 @@ import { loadSubsteps } from './substeps.js'
 import * as store from './store.js'
 import { msOf, sqlTime } from './sqlTime.js'
 import { STEPS } from '../../domain/js/lifecycle.js'
+import { skipsOf } from '../../domain/js/designCanvas.js'
 import { FEATURES, STATE_ON, STATE_OFF, toRows } from '../../domain/js/features.js'
 import { serverStates } from './features.js'
 import {
@@ -301,7 +302,7 @@ export const defaultDeps = {
 
 const DESIGN_ROUNDS_LIMIT = 10
 const MAX_APPLIES = 20
-const DESIGN_CHOSEN = new Set(['studio', 'claude', 'html', 'invalid'])
+const DESIGN_CHOSEN = new Set(['studio', 'claude', 'html', 'invalid', 'waterfall'])
 const DESIGN_TOOLS = new Set(['studio', 'claude', 'html'])
 const PROBE_STATES = new Set(['none', 'passed', 'failed', 'unreadable'])
 const PROJECT_DESIGN = new Set(['on', 'off', 'unknown'])
@@ -440,6 +441,10 @@ export function providerNotesOf(farmd, server) {
 }
 
 const pick = (set, v) => (typeof v === 'string' && set.has(v) ? v : null)
+// HZ-1033: farmd's skipped tools as [{ tool, code }], known codes only, each
+// tool its code's own; farmd's reason text is dropped (the page shows
+// designCanvas.js SKIP_TEXT for a code).
+const skipsFrom = (list) => skipsOf(Array.isArray(list) ? list.map((s) => s?.code) : []).map(({ tool, code }) => ({ tool, code }))
 const strList = (list) => (Array.isArray(list) ? list.filter((v) => typeof v === 'string').slice(0, MAX_APPLIES).map((v) => v.slice(0, 200)) : [])
 
 // The snapshot's `design`: farmd's /farm/design reading (null when farmd is
@@ -453,6 +458,7 @@ export function designOf(raw, projects, rounds) {
     chosen: ok ? pick(DESIGN_CHOSEN, raw.chosen) : null,
     tool: ok ? pick(DESIGN_TOOLS, raw.tool) : null,
     fallbackFrom: ok ? pick(DESIGN_TOOLS, raw.fallbackFrom) : null,
+    skipped: ok ? skipsFrom(raw.skipped) : [],
     reason: ok ? str(raw.reason) : null,
     htmlReady: ok && typeof raw.htmlReady === 'boolean' ? raw.htmlReady : null,
     htmlReason: ok ? str(raw.htmlReason) : null,
@@ -481,6 +487,7 @@ export function designOf(raw, projects, rounds) {
       kind: typeof r?.kind === 'string' && ROUND_KINDS.includes(r.kind) ? r.kind : null,
       tool: pick(DESIGN_TOOLS, r?.tool),
       fallbackFrom: pick(DESIGN_TOOLS, r?.fallbackFrom),
+      skipped: skipsOf(r?.skipped).map((s) => s.code),
       why: designWhy(r?.why),
       at: str(r?.at, 40),
     })),

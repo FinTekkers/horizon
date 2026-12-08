@@ -3478,11 +3478,12 @@ class _DesignToolMissing(Exception):
 
 
 def _execute_design(task: dict) -> dict:
-    """HO-850: one round of a design sub-step. HZ-938: drawn with the tool the
-    box's FARM_DESIGN_BACKEND names (farm/design_backend.py) — Meta Studio, a
-    Claude Design project or a Horizon page. A chosen tool that cannot run on
-    this box draws a Horizon page instead, and the result's `artifacts.design`
-    says which tool drew the round and which one it fell back from. Any other
+    """HO-850: one round of a design sub-step. HZ-938: drawn with the tool
+    farm/design_backend.py resolves — Meta Studio, a Claude Design project or
+    a Horizon page. HZ-1033: with FARM_DESIGN_BACKEND unset, the first tool
+    of its waterfall that can run on this box; a pinned tool that cannot run
+    draws a Horizon page instead. The result's `artifacts.design` says which
+    tool drew the round and which were skipped or fallen back from. Any other
     tool error fails the run, as it always has."""
     # A design tool runs as the box's owner, so a tenant's item never reaches
     # one (the same line web-page visuals keep, visual_page_section).
@@ -3496,8 +3497,10 @@ def _execute_design(task: dict) -> dict:
         try:
             return _design_studio(task, resolved)
         except _DesignToolMissing as exc:
-            resolved = design_backend.fallback(design_backend.STUDIO, str(exc))
-    if resolved.fallback_from:
+            resolved = design_backend.after_studio_missing(resolved, str(exc))
+    if resolved.waterfall and resolved.skipped:
+        log(f"design: {resolved.reason}; drawing with {resolved.tool}")
+    elif resolved.fallback_from:
         log(f"design: {resolved.fallback_from} cannot run on this box ({resolved.reason}); drawing a Horizon page")
     if resolved.tool == design_backend.CLAUDE:
         return _design_claude(task, resolved)
@@ -3624,6 +3627,8 @@ def _design_model(task: dict):
 
 
 def _fallback_note(resolved) -> str | None:
+    if resolved.waterfall:
+        return " ".join(f"Skipped `{tool}`: {reason}." for tool, _code, reason in resolved.skipped) or None
     if not resolved.fallback_from:
         return None
     return f"Drawn as a Horizon page: {resolved.reason}."
@@ -3669,7 +3674,10 @@ def _design_html(task: dict, resolved) -> dict:
     item_id = str(item["id"])
     ok, why = design_backend.html_availability()
     if not ok:
-        before = f"{resolved.fallback_from} cannot run on this box ({resolved.reason}), and " if resolved.fallback_from else ""
+        if resolved.waterfall:
+            before = f"{resolved.reason}, and " if resolved.skipped else ""
+        else:
+            before = f"{resolved.fallback_from} cannot run on this box ({resolved.reason}), and " if resolved.fallback_from else ""
         raise AgentError(f"{design_canvas.DESIGN_FAILED}: {before}a Horizon page cannot be drawn: {why}")
     current = visual_page.stored_file(item_id, visual_page.PAGE_NAME, visual_page.DESIGN_SLOT)
     try:

@@ -129,3 +129,60 @@ test('an unknown design reading reads Design status unknown in this section only
   expect(screen.getByRole('region', { name: 'Overall' })).toBeTruthy()
   expect(screen.getByRole('region', { name: 'Services' })).toBeTruthy()
 })
+
+// HZ-1033 metric 5: with FARM_DESIGN_BACKEND unset the tool card shows the
+// waterfall — the tool rounds use now and each earlier tool with its reason.
+test('metric 5: a waterfall ending on Horizon pages names the tool and both skip reasons', async () => {
+  const section = await renderDesign({
+    chosen: 'waterfall',
+    tool: 'html',
+    fallbackFrom: 'claude',
+    skipped: [
+      { tool: 'claude', code: 'claude_probe_stale' },
+      { tool: 'studio', code: 'studio_not_installed' },
+    ],
+    reason: null,
+    probe: { state: 'passed', checkedAt: '2026-11-13T14:10:00Z', label: null, fresh: false },
+  })
+  expect(within(section).getByText('On, drawing Horizon pages')).toBeTruthy()
+  expect(toolLine(section).textContent).toBe('Waterfall → Claude Design and Studio skipped → drawing Horizon pages')
+  const tool = within(section).getByRole('region', { name: 'Tool in use' })
+  const rungs = within(within(tool).getByRole('list', { name: 'Design tools in order' })).getAllByRole('listitem')
+  expect(rungs.map((li) => li.textContent)).toEqual([
+    '1Claude DesignSkipped: the Claude Design probe on this box is out of date',
+    '2StudioSkipped: Meta Studio (meta) is not installed on this box',
+    '3Horizon pageRounds use this now',
+  ])
+  expect(tool.textContent).toContain('FARM_DESIGN_BACKEND is unset (unset means the waterfall)')
+  expect(tool.textContent).toContain('Run the Claude Design probe again; a pass turns it on for 7 days.')
+  const probe = within(section).getByRole('region', { name: 'Claude Design probe' })
+  expect(probe.textContent).toContain('No, because it is older than 7 days')
+})
+
+test('metric 5: a waterfall drawing with Claude Design marks the later tools not reached', async () => {
+  const section = await renderDesign({
+    chosen: 'waterfall',
+    tool: 'claude',
+    fallbackFrom: null,
+    skipped: [],
+    reason: null,
+    probe: { state: 'passed', checkedAt: '2026-11-20T09:00:00Z', label: null, fresh: true },
+  })
+  expect(within(section).getByText('On, drawing with Claude Design')).toBeTruthy()
+  expect(toolLine(section).textContent).toBe('Waterfall → drawing with Claude Design')
+  const rungs = within(within(section).getByRole('list', { name: 'Design tools in order' })).getAllByRole('listitem')
+  expect(rungs.map((li) => li.textContent)).toEqual([
+    '1Claude DesignRounds use this now · probe passed 20 Nov, 09:00 UTC',
+    '2StudioNot reached',
+    '3Horizon pageNot reached · ready',
+  ])
+})
+
+test('a waterfall round in the history names the tools it skipped', async () => {
+  const section = await renderDesign({
+    rounds: [{ itemId: 'HZ-1033', round: 1, kind: 'run', tool: 'studio', fallbackFrom: null, skipped: ['claude_probe_missing'], why: 'b', at: '2026-11-22T12:31:00Z' }],
+  })
+  const [row] = within(within(section).getByRole('region', { name: 'Last design rounds' })).getAllByRole('row').slice(1)
+  expect(row.textContent).toContain('skipped Claude Design')
+  expect(row.textContent).not.toContain('fell back')
+})

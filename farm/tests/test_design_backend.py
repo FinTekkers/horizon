@@ -222,6 +222,8 @@ def test_meta_missing_partway_into_a_studio_round_draws_a_horizon_page(monkeypat
 
 
 def test_a_tool_switch_between_rounds_makes_a_new_link_and_records_the_new_tool(monkeypatch, agent, capture):
+    # HZ-1033: unset now means the waterfall; this case is about a pinned Studio.
+    monkeypatch.setenv(design_backend.ENV, "studio")
     replies, _ = agent
     replies += [_reply(), _page_reply()]
     monkeypatch.setattr(design_canvas, "run_studio", FakeStudio())
@@ -373,3 +375,237 @@ def test_the_design_slot_and_the_visual_slot_keep_their_own_pages(capture):
     assert "visual" in visual_page.stored_file("HO-9", visual_page.PAGE_NAME).read_text()
     assert "design" in visual_page.stored_file("HO-9", visual_page.PAGE_NAME, visual_page.DESIGN_SLOT).read_text()
     assert visual_page.stored_file("HO-9", "../page.html", visual_page.DESIGN_SLOT) is None
+
+
+# ---- HZ-1033: unset means the waterfall, Claude Design -> Studio -> Horizon page ----
+
+NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
+LEAKY_REASON = "authorization failed for sk-ant-api03-LEAKLEAKLEAK at /home/ubuntu/.claude/creds"
+
+
+def _probe_at(ok=True, at=NOW - timedelta(hours=1), reason=None):
+    design_backend.write_probe({"ok": ok, "reason": reason, "checkedAt": at.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(at, datetime) else at})
+
+
+def _set_probe(state, farm_home):
+    if state == "passing":
+        _probe_at()
+    elif state == "failed":
+        _probe_at(ok=False, reason="no design-system authorization")
+    elif state == "stale":
+        _probe_at(at=NOW - timedelta(days=8))
+    elif state == "unreadable":
+        path = farm_home / "state" / design_backend.PROBE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json")
+
+
+@pytest.fixture
+def meta(monkeypatch):
+    """Whether `meta` is installed; Studio itself must never be started to decide."""
+    state = {"installed": False}
+    monkeypatch.setattr(design_canvas, "tool_available", lambda: state["installed"])
+    return state
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["meta", "no-meta"])
+@pytest.mark.parametrize("probe", ["passing", "missing", "failed", "stale"])
+def test_the_waterfall_picks_by_probe_state_and_meta(probe, installed, meta, farm_home):
+    meta["installed"] = installed
+    _set_probe(probe, farm_home)
+    resolved = design_backend.resolve(NOW)
+    expected = "claude" if probe == "passing" else "studio" if installed else "html"
+    assert resolved.tool == expected
+    assert resolved.waterfall is True
+    assert resolved.fallback_from == ("claude" if expected == "html" else None)
+    assert [tool for tool, _, _ in resolved.skipped] == list(design_backend.WATERFALL[: design_backend.WATERFALL.index(expected)])
+
+
+@pytest.mark.parametrize(
+    ("record", "tool", "code"),
+    [
+        ("unreadable", "studio", "claude_probe_unreadable"),
+        ("bad-checked-at", "studio", "claude_probe_stale"),
+        ("future", "studio", "claude_probe_stale"),
+        ("exactly-max-age", "claude", None),
+        ("one-second-over", "studio", "claude_probe_stale"),
+    ],
+)
+def test_the_waterfall_probe_edges(record, tool, code, meta, farm_home):
+    meta["installed"] = True
+    if record == "unreadable":
+        _set_probe("unreadable", farm_home)
+    elif record == "bad-checked-at":
+        _probe_at(at="yesterday")
+    elif record == "future":
+        _probe_at(at=NOW + timedelta(hours=1))
+    elif record == "exactly-max-age":
+        _probe_at(at=NOW - timedelta(seconds=design_backend.PROBE_MAX_AGE_S))
+    else:
+        _probe_at(at=NOW - timedelta(seconds=design_backend.PROBE_MAX_AGE_S + 1))
+    resolved = design_backend.resolve(NOW)
+    assert resolved.tool == tool
+    assert [c for _, c, _ in resolved.skipped] == ([code] if code else [])
+
+
+@pytest.mark.parametrize(
+    ("probe", "code", "reason"),
+    [
+        ("missing", "claude_probe_missing", "no Claude Design probe has run on this box"),
+        ("unreadable", "claude_probe_unreadable", "the Claude Design probe record on this box can't be read"),
+        ("failed", "claude_probe_failed", "the Claude Design probe failed on this box: needs `/design-login`"),
+        ("stale", "claude_probe_stale", "the Claude Design probe on this box is out of date; run it again"),
+    ],
+)
+def test_each_skip_code_has_its_exact_reason(probe, code, reason, meta, farm_home):
+    _set_probe(probe, farm_home)
+    resolved = design_backend.resolve(NOW)
+    assert resolved.skipped == (
+        ("claude", code, reason),
+        ("studio", "studio_not_installed", "Meta Studio (`meta`) is not installed on this box"),
+    )
+
+
+def test_a_waterfall_round_lists_each_skipped_tool_in_order(monkeypatch, meta, agent, capture):
+    _probe(ok=False, reason=LEAKY_REASON)
+    _no_studio(monkeypatch)
+    agent[0].append(_page_reply())
+    out = step_agent._execute_design(_task())
+    design = out["artifacts"]["design"]
+    assert design == {
+        "tool": "html",
+        "system": "horizon-production",
+        "fallback_from": "claude",
+        "skipped": [
+            {"tool": "claude", "code": "claude_probe_failed", "reason": "the Claude Design probe failed on this box: needs `/design-login`"},
+            {"tool": "studio", "code": "studio_not_installed", "reason": "Meta Studio (`meta`) is not installed on this box"},
+        ],
+    }
+    md = out["artifacts"]["artifact_md"]
+    assert "Skipped `claude`: the Claude Design probe failed on this box: needs `/design-login`." in md
+    assert "Skipped `studio`: Meta Studio (`meta`) is not installed on this box." in md
+    for leak in ("sk-ant", "LEAKLEAK", "/home/"):
+        assert leak not in json.dumps(design) and leak not in md
+
+
+def test_a_waterfall_round_drawn_by_studio_lists_the_claude_skip(monkeypatch, meta, agent):
+    meta["installed"] = True
+    monkeypatch.setattr(design_canvas, "run_studio", FakeStudio())
+    agent[0].append(_reply())
+    out = step_agent._execute_design(_task())
+    assert out["artifacts"]["design"] == {
+        "tool": "studio",
+        "system": "fds",
+        "fallback_from": None,
+        "skipped": [{"tool": "claude", "code": "claude_probe_missing", "reason": "no Claude Design probe has run on this box"}],
+    }
+
+
+def test_a_waterfall_round_drawn_by_claude_skips_nothing(meta, agent):
+    _probe()
+    agent[0].append(_claude_reply())
+    out = step_agent._execute_design(_task())
+    assert out["artifacts"]["design"] == {"tool": "claude", "system": "claude-design", "fallback_from": None, "skipped": []}
+
+
+def test_meta_missing_mid_waterfall_round_adds_studio_to_skipped(monkeypatch, meta, agent, capture):
+    meta["installed"] = True
+
+    def gone(cmd, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", "/opt/meta/bin/meta")
+
+    monkeypatch.setattr(design_canvas.subprocess, "run", gone)
+    agent[0].append(_page_reply())
+    out = step_agent._execute_design(_task())
+    design = out["artifacts"]["design"]
+    assert design["tool"] == "html" and design["fallback_from"] == "claude"
+    assert [(s["tool"], s["code"]) for s in design["skipped"]] == [("claude", "claude_probe_missing"), ("studio", "studio_not_installed")]
+    assert "/opt/meta" not in json.dumps(design) and "FileNotFoundError" not in json.dumps(design)
+    assert len(agent[1]) == 1, "only the Horizon page's agent ran"
+
+
+def test_a_studio_error_mid_waterfall_still_fails_the_round(monkeypatch, meta, agent, capture):
+    meta["installed"] = True
+    monkeypatch.setattr(design_canvas, "run_studio", lambda args, stdin=None: (1, {"message": "rules service down"}))
+    assert design_backend.resolve().waterfall is True
+    with pytest.raises(AgentError, match="rules service down"):
+        step_agent._execute_design(_task())
+    assert agent[1] == [] and capture["calls"] == 0, "no Horizon page is drawn in its place"
+
+
+def test_a_design_sync_error_mid_waterfall_still_fails_the_round(monkeypatch, meta, agent, capture):
+    meta["installed"] = True
+    _probe()
+    _no_studio(monkeypatch)
+    agent[0].append(_claude_reply(project_id=None, error="write_files was rejected: plan expired"))
+    with pytest.raises(AgentError, match="Claude Design: write_files was rejected"):
+        step_agent._execute_design(_task())
+    assert len(agent[1]) == 1 and capture["calls"] == 0, "neither Studio nor a Horizon page is tried"
+
+
+def test_a_waterfall_html_round_with_no_capture_worker_names_each_skip(monkeypatch, meta, agent):
+    monkeypatch.setattr(design_backend, "html_availability", lambda: (False, "the farm capture worker is not installed"))
+    with pytest.raises(AgentError, match="`claude` skipped: no Claude Design probe.*`studio` skipped: Meta Studio.*capture worker"):
+        step_agent._execute_design(_task())
+    assert agent[1] == []
+
+
+@pytest.mark.parametrize("probe", ["passing", "missing", "failed", "stale", "unreadable"])
+def test_resolve_and_status_never_run_the_probe(probe, monkeypatch, meta, farm_home):
+    _set_probe(probe, farm_home)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("deciding the tool must never run the probe, start a process or write a file")
+
+    monkeypatch.setattr(design_backend, "probe_claude", refuse)
+    monkeypatch.setattr(design_backend, "write_probe", refuse)
+    monkeypatch.setattr(design_canvas, "run_studio", refuse)
+    monkeypatch.setattr("subprocess.run", refuse)
+    monkeypatch.setattr("subprocess.Popen", refuse)
+    assert design_backend.resolve(NOW).tool in design_backend.TOOLS
+    assert design_backend.status(now=NOW)["chosen"] == design_backend.CHOSEN_WATERFALL
+
+
+def test_an_api_key_never_turns_claude_on(monkeypatch, meta):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    assert design_backend.resolve().tool == "html"
+    assert design_backend.resolve().skipped[0][1] == "claude_probe_missing"
+
+
+def test_an_api_key_with_a_fresh_probe_fails_the_round_through_the_refusal(monkeypatch, meta, agent, capture):
+    _probe()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    assert design_backend.resolve().tool == "claude"
+    with pytest.raises(AgentError, match="ANTHROPIC_API_KEY"):
+        step_agent._execute_design(_task())
+    assert agent[1] == [] and capture["calls"] == 0
+
+
+def test_no_token_or_path_from_the_probe_reaches_provenance_or_status(meta):
+    _probe(ok=False, reason=LEAKY_REASON)
+    resolved = design_backend.resolve()
+    body = design_backend.status()
+    assert body["chosen"] == "waterfall" and body["tool"] == "html" and body["fallbackFrom"] == "claude"
+    assert [(s["tool"], s["code"]) for s in body["skipped"]] == [("claude", "claude_probe_failed"), ("studio", "studio_not_installed")]
+    for text in (json.dumps(resolved.provenance()["skipped"]), json.dumps(body["skipped"]), json.dumps(body)):
+        for leak in ("sk-ant", "LEAKLEAK", "/home/"):
+            assert leak not in text
+
+
+def test_a_pinned_tool_lists_no_skips_in_status(monkeypatch, meta):
+    monkeypatch.setenv(design_backend.ENV, "studio")
+    body = design_backend.status()
+    assert (body["chosen"], body["tool"], body["fallbackFrom"], body["skipped"]) == ("studio", "html", "studio", [])
+    assert "skipped" not in design_backend.resolve().provenance()
+
+
+def test_the_skip_codes_are_the_js_contract():
+    node = shutil.which("node")
+    assert node, "node is needed to read the server's own SKIP_TEXT"
+    script = (
+        f"import {{ SKIP_TEXT, DESIGN_WATERFALL }} from {json.dumps(JS.as_uri())};"
+        "console.log(JSON.stringify({ codes: Object.fromEntries(Object.entries(SKIP_TEXT).map(([c, v]) => [c, v.tool])), order: DESIGN_WATERFALL }))"
+    )
+    out = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out["codes"] == design_backend.SKIP_CODES
+    assert out["order"] == list(design_backend.WATERFALL)

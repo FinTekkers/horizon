@@ -32,10 +32,12 @@ REASON_NO_DETECT = "no detect() is registered for it on farmd"
 
 
 def detect_design_backend() -> tuple[bool, str | None]:
-    """On when rounds draw with the chosen tool, from the same status() the
-    Design steps section shows, so the two never disagree."""
+    """On when rounds draw with the pinned tool, or (HZ-1033) with the tool
+    the waterfall reaches without falling back to a Horizon page, from the
+    same status() the Design steps section shows, so the two never disagree.
+    Off names why: the pinned tool's reason, or each tool skipped."""
     status = design_backend.status()
-    if status["tool"] is not None and status["tool"] == status["chosen"]:
+    if status["tool"] is not None and status["fallbackFrom"] is None:
         return True, f"drawing with `{status['tool']}`"
     return False, status["reason"]
 

@@ -253,3 +253,71 @@ test('a design value that does not check out is dropped with an event, never rec
   const events = db.prepare('SELECT text FROM event WHERE item_id = ?').all(id).map((e) => e.text)
   assert.ok(events.some((t) => t.startsWith(`did not record which tool drew “${DESIGN.label}”`)), events.join('\n'))
 })
+
+// HZ-1033 guardrail 4: a waterfall round stores its skip codes only. The
+// farm's reason text — here carrying a token and a host path — never reaches
+// substep_round, the item payload or the item's events.
+test('a waterfall round stores its skip codes in order and never the farm’s reason text', async () => {
+  const id = 'D-4'
+  const LEAKS = ['sk-ant-test123', '/home/ubuntu/x']
+  db.prepare("INSERT INTO work_item (id, title, priority, cursor, project_id, substeps_json) VALUES (?, 'Waterfall', 'Medium', ?, ?, ?)").run(id, FIRST_GATE, projectId, SNAPSHOT)
+  db.prepare("INSERT INTO step_run (item_id, step_index, attempt, agent, status, artifact) VALUES (?, 1, 1, 'PM', 'done', 'm')").run(id)
+  assert.equal((await sendBackToDesign(id)).statusCode, 200)
+  assert.ok(await waitForPost(id, 1, { substep: true }))
+  await orchestrator.completeFarmRun(runs(id).at(-1).id, {
+    summary: 'r',
+    artifacts: {
+      artifact_md: `**Design page:** [Open the design page](/api/items/${id}/design-page) · round 1\n\nNew design page.`,
+      design: {
+        tool: 'html',
+        system: 'horizon-production',
+        fallback_from: 'claude',
+        skipped: [
+          { tool: 'claude', code: 'claude_probe_failed', reason: `the probe failed: ${LEAKS[0]} at ${LEAKS[1]}` },
+          { tool: 'studio', code: 'studio_not_installed', reason: `no meta under ${LEAKS[1]}` },
+        ],
+      },
+    },
+  })
+  orchestrator.cancel(id)
+  const row = db.prepare('SELECT * FROM substep_round WHERE item_id = ?').get(id)
+  assert.equal(row.design_tool, 'html')
+  assert.equal(row.fallback_from, 'claude')
+  assert.equal(row.design_skipped, '["claude_probe_failed","studio_not_installed"]')
+  const res = await get('/api/items')
+  const sub = res.json().items.find((it) => it.id === id).substeps.find((s) => s.id === DESIGN.id)
+  assert.deepEqual(sub.rounds.at(-1).designSkipped, ['claude_probe_failed', 'studio_not_installed'])
+  const events = db.prepare('SELECT text FROM event WHERE item_id = ?').all(id).map((e) => e.text)
+  assert.ok(events.some((t) => t.startsWith(`“${DESIGN.label}”: drawn with Horizon page; skipped Claude Design (`)), events.join('\n'))
+  for (const leak of LEAKS) {
+    assert.ok(!JSON.stringify(row).includes(leak), `${leak} is stored`)
+    assert.ok(!res.body.includes(leak), `${leak} is served`)
+    assert.ok(!events.join('\n').includes(leak), `${leak} is in an event`)
+  }
+})
+
+test('a skip list the waterfall could not make rejects the round’s provenance', async () => {
+  const { designProvenance } = orchestrator
+  const md = `**Design page:** [Open the design page](/api/items/D-5/design-page) · round 1`
+  const studioMd = canvasArtifact(2, 'New canvas.')
+  const claude = { tool: 'claude', code: 'claude_probe_missing', reason: 'r' }
+  const studio = { tool: 'studio', code: 'studio_not_installed', reason: 'r' }
+  const html = (skipped, from = 'claude') => ({ design: { tool: 'html', system: 'horizon-production', fallback_from: from, skipped } })
+  assert.deepEqual(designProvenance(html([claude, studio]), md).skipped, ['claude_probe_missing', 'studio_not_installed'])
+  assert.deepEqual(designProvenance({ design: { tool: 'studio', system: 'fds', fallback_from: null, skipped: [claude] } }, studioMd).skipped, ['claude_probe_missing'])
+  assert.deepEqual(designProvenance({ design: { tool: 'studio', system: 'fds', fallback_from: null } }, studioMd).skipped, [], 'a pinned or older farm sends none')
+  for (const [name, artifacts, artifactMd] of [
+    ['not a list', html({ claude }), md],
+    ['unknown code', html([{ tool: 'claude', code: 'claude_was_busy', reason: 'r' }]), md],
+    ['tool not the code’s', html([{ tool: 'studio', code: 'claude_probe_missing', reason: 'r' }], 'studio'), md],
+    ['out of order', html([studio, claude], 'studio'), md],
+    ['a tool twice', html([claude, { ...claude, code: 'claude_probe_stale' }]), md],
+    ['too many', html([claude, studio, studio]), md],
+    ['the round’s own tool', { design: { tool: 'studio', system: 'fds', fallback_from: null, skipped: [studio] } }, studioMd],
+    ['fallback_from not the first skip', html([claude, studio], 'studio'), md],
+  ]) {
+    const got = designProvenance(artifacts, artifactMd)
+    assert.equal(got.problem, 'bad skipped', name)
+    assert.deepEqual([got.tool, got.fallbackFrom, got.skipped], [null, null, []], name)
+  }
+})

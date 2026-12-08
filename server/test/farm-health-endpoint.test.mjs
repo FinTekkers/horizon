@@ -60,6 +60,11 @@ const DESIGN_READING = {
   probe: { state: 'failed', checkedAt: '2026-10-23T09:00:00Z', label: 'needs `/design-login`', fresh: true, reason: SECRET, org: SECRET },
   maxAgeS: 604800,
   env: { FARM_DESIGN_BACKEND: SECRET },
+  // HZ-1033: only each known code and its tool reach the body, never the reason.
+  skipped: [
+    { tool: 'claude', code: 'claude_probe_failed', reason: SECRET },
+    { tool: 'claude', code: SECRET, reason: SECRET },
+  ],
 }
 
 const calls = { exec: [], farm: [] }
@@ -132,7 +137,7 @@ const deps = {
     { name: 'Horizon', file: 'farm/projects/horizon/steps.json', definitions: 'on', design: 'on', label: 'Design the screens', repos: ['FinTekkers/horizon'], labels: [], paths: [], token: SECRET },
   ],
   designRounds: () => [
-    { itemId: 'HZ-9', round: 1, kind: 'run', tool: 'html', fallbackFrom: 'studio', why: 'Design needed', at: '2026-10-23T09:30:00Z', brief: SECRET, createdBy: SECRET },
+    { itemId: 'HZ-9', round: 1, kind: 'run', tool: 'html', fallbackFrom: 'studio', skipped: ['claude_probe_missing', SECRET], why: 'Design needed', at: '2026-10-23T09:30:00Z', brief: SECRET, createdBy: SECRET },
   ],
 }
 
@@ -201,6 +206,7 @@ const SHAPE = {
     chosen: null,
     tool: null,
     fallbackFrom: null,
+    skipped: [['code', 'tool']],
     reason: null,
     htmlReady: null,
     htmlReason: null,
@@ -209,7 +215,7 @@ const SHAPE = {
     projectsStatus: null,
     projects: [['definitions', 'design', 'file', 'label', 'labels', 'name', 'paths', 'repos']],
     roundsStatus: null,
-    rounds: [['at', 'fallbackFrom', 'itemId', 'kind', 'round', 'tool', 'why']],
+    rounds: [['at', 'fallbackFrom', 'itemId', 'kind', 'round', 'skipped', 'tool', 'why']],
   },
   features: [['home', 'id', 'name', 'offState', 'process', 'reason', 'state', 'switch', 'whenOff']],
   // HZ-1023: a list of strings.
@@ -227,7 +233,7 @@ function assertShape(value, shape, where) {
     assert.deepEqual(Object.keys(value).sort(), [...shape].sort(), `keys at ${where}`)
     for (const k of shape) {
       if (k === 'load') assert.ok(value.load.every((n) => typeof n === 'number'), `${where}.load`)
-      else if (['repos', 'labels', 'paths'].includes(k)) assert.ok(value[k].every((v) => typeof v === 'string'), `${where}.${k}`)
+      else if (['repos', 'labels', 'paths', 'skipped'].includes(k)) assert.ok(value[k].every((v) => typeof v === 'string'), `${where}.${k}`)
       else assert.ok(value[k] === null || typeof value[k] !== 'object', `${where}.${k} is a leaf`)
     }
     return
@@ -303,7 +309,8 @@ test("an admin's response holds only allowlisted keys, at every depth, and no pl
   assert.deepEqual([body.design.chosen, body.design.tool, body.design.fallbackFrom], ['studio', 'html', 'studio'])
   assert.deepEqual(body.design.probe, { state: 'failed', checkedAt: '2026-10-23T09:00:00Z', label: 'needs `/design-login`', fresh: true })
   assert.deepEqual(body.design.projects[0].repos, ['FinTekkers/horizon'])
-  assert.deepEqual(body.design.rounds[0], { itemId: 'HZ-9', round: 1, kind: 'run', tool: 'html', fallbackFrom: 'studio', why: 'Design needed', at: '2026-10-23T09:30:00Z' })
+  assert.deepEqual(body.design.rounds[0], { itemId: 'HZ-9', round: 1, kind: 'run', tool: 'html', fallbackFrom: 'studio', skipped: ['claude_probe_missing'], why: 'Design needed', at: '2026-10-23T09:30:00Z' })
+  assert.deepEqual(body.design.skipped, [{ tool: 'claude', code: 'claude_probe_failed' }])
 })
 
 test('Running now plus agent-lane check-slot waiters equals the agents-busy count (HZ-574)', async () => {

@@ -1,5 +1,6 @@
 import { useClockTick } from '../useClockTick'
 import { DETECT_TIMEOUT_MS, REASON_RAISED, reasonSlow } from '../../../domain/js/features.js'
+import { DESIGN_WATERFALL, SKIP_TEXT } from '../../../domain/js/designCanvas.js'
 
 // HZ-563: Farm health, for admins — the farm's slots, what is running and
 // waiting, the box and its services, and recent deploys and restarts. Laid
@@ -204,6 +205,8 @@ function CheckSlots({ data, now, onOpenItem }) {
 // Read-only, from the snapshot's `design` block: the tool farmd's resolve()
 // picks, the Claude Design probe record, each project's design sub-step and
 // the last design rounds. A part that could not be read says so here only.
+// HZ-1033: with FARM_DESIGN_BACKEND unset the tool card shows the waterfall,
+// one row per tool, and each skip's fixed reason (designCanvas.js SKIP_TEXT).
 
 const CHOSEN_NAMES = { studio: 'Studio', claude: 'Claude', html: 'Horizon pages' }
 const TOOL_NAMES = { studio: 'Studio', claude: 'Claude Design', html: 'Horizon pages' }
@@ -237,6 +240,7 @@ function designBadge(design) {
   if (design.status !== 'ok') return ['muted', 'Unknown']
   if (design.chosen === 'invalid') return ['red', 'Design rounds fail']
   if (design.tool === 'html' && design.htmlReady === false) return ['red', "Horizon pages can't be drawn"]
+  if (design.chosen === 'waterfall') return design.tool === 'html' ? ['amber', 'On, drawing Horizon pages'] : ['green', `On, drawing with ${TOOL_NAMES[design.tool] || design.tool}`]
   if (design.fallbackFrom) return ['amber', `On, drawing Horizon pages instead of ${TOOL_NAMES[design.fallbackFrom]}`]
   return ['green', `On, drawing with ${TOOL_NAMES[design.tool] || design.tool}`]
 }
@@ -248,7 +252,71 @@ function Ticked({ text }) {
     .map((part, i) => (part.startsWith('`') && part.endsWith('`') && part.length > 2 ? <code key={i}>{part.slice(1, -1)}</code> : part))
 }
 
+const skipNames = (skipped) => skipped.map((s) => ROUND_TOOL_NAMES[s.tool] || s.tool).join(' and ')
+
+// The tool card under the waterfall: the tool rounds use now, each earlier
+// tool with why it is skipped, and later tools as not reached.
+function WaterfallCard({ design }) {
+  const skipped = (design.skipped || []).filter((s) => Object.hasOwn(SKIP_TEXT, s?.code))
+  const htmlMissing = design.tool === 'html' && design.htmlReady === false
+  const drawing = design.tool === 'html' ? 'drawing Horizon pages' : `drawing with ${TOOL_NAMES[design.tool] || design.tool}`
+  let line = skipped.length ? `Waterfall → ${skipNames(skipped)} skipped → ${drawing}` : `Waterfall → ${drawing}`
+  if (htmlMissing) line += ', but the capture worker is missing'
+  const checked = dayTime(design.probe?.checkedAt)
+  return (
+    <section aria-labelledby="farm-health-design-tool" className="farm-health__card">
+      <h3 id="farm-health-design-tool" className="farm-health__h3 farm-health__design-title">
+        Tool in use
+      </h3>
+      <p className={`farm-health__design-tool farm-health__design-tool--${htmlMissing ? 'red' : design.tool === 'html' ? 'amber' : 'green'}`} data-testid="farm-health-design-tool">
+        {line}
+      </p>
+      <ol className="farm-health__ladder" aria-label="Design tools in order">
+        {DESIGN_WATERFALL.map((tool, i) => {
+          const skip = skipped.find((s) => s.tool === tool)
+          const used = tool === design.tool
+          let state
+          if (used) state = `Rounds use this now${tool === 'claude' && checked ? ` · probe passed ${checked}` : ''}`
+          else if (skip) state = <>Skipped: <Ticked text={SKIP_TEXT[skip.code].text} /></>
+          else state = `Not reached${tool === 'html' && typeof design.htmlReady === 'boolean' ? (design.htmlReady ? ' · ready' : ' · capture worker missing') : ''}`
+          return (
+            <li key={tool} className={`farm-health__rung farm-health__rung--${used ? 'used' : skip ? 'skipped' : 'idle'}`} data-testid={`farm-health-design-rung-${tool}`}>
+              <span className="farm-health__rung-n">{i + 1}</span>
+              <span className="farm-health__rung-name">{ROUND_TOOL_NAMES[tool]}</span>
+              <span className="farm-health__rung-state">{state}</span>
+            </li>
+          )
+        })}
+      </ol>
+      <dl className="farm-health__design-facts">
+        <dt>Setting</dt>
+        <dd>
+          <code>FARM_DESIGN_BACKEND</code> is unset (unset means the waterfall)
+        </dd>
+        {skipped.some((s) => s.tool === 'claude') && (
+          <>
+            <dt>To use Claude Design</dt>
+            <dd>Run the Claude Design probe again; a pass turns it on for {maxAgeDays(design)} days.</dd>
+          </>
+        )}
+        {htmlMissing && design.htmlReason && (
+          <>
+            <dt>Capture worker</dt>
+            <dd>
+              <Ticked text={design.htmlReason} />
+            </dd>
+          </>
+        )}
+      </dl>
+      <p className="farm-health__foot">
+        To pin one tool, set <code>FARM_DESIGN_BACKEND</code> in the farm&apos;s env. This page only reads it.
+      </p>
+    </section>
+  )
+}
+
 function ToolCard({ design }) {
+  if (design.chosen === 'waterfall') return <WaterfallCard design={design} />
   const invalid = design.chosen === 'invalid'
   const htmlMissing = design.tool === 'html' && design.htmlReady === false
   let line
@@ -267,7 +335,7 @@ function ToolCard({ design }) {
       <dl className="farm-health__design-facts">
         <dt>Setting</dt>
         <dd>
-          <code>FARM_DESIGN_BACKEND</code> {invalid ? 'names no tool' : <>reads <code>{design.chosen}</code></>} (unset means <code>studio</code>)
+          <code>FARM_DESIGN_BACKEND</code> {invalid ? 'names no tool' : <>reads <code>{design.chosen}</code></>} (pins one tool; unset means the waterfall)
         </dd>
         {!invalid && (
           <>
@@ -318,7 +386,7 @@ function ProbeCard({ design }) {
   const until = Number.isFinite(Date.parse(probe.checkedAt)) ? dayTime(new Date(Date.parse(probe.checkedAt) + days * 86400000).toISOString()) : null
   let turnsOn = 'Yes'
   if (design.tool !== 'claude') {
-    if (design.chosen !== 'claude') turnsOn = 'Not chosen on this box'
+    if (design.chosen !== 'claude' && design.chosen !== 'waterfall') turnsOn = 'Not chosen on this box'
     else if (probe.state === 'failed') turnsOn = 'No, because the last probe failed'
     else if (stale) turnsOn = `No, because it is older than ${days} days`
     else turnsOn = 'No, no probe has passed'
@@ -467,7 +535,11 @@ function RoundsCard({ design, onOpenItem }) {
                 <td className="farm-health__muted">{dayTime(r.at, '') || '—'}</td>
                 <td>
                   {ROUND_TOOL_NAMES[r.tool] || (r.kind === 'skip' ? 'None' : 'Not recorded')}
-                  {r.fallbackFrom && <span className="farm-health__design-file">fell back from {TOOL_NAMES[r.fallbackFrom]}</span>}
+                  {r.skipped?.length > 0 ? (
+                    <span className="farm-health__design-file">skipped {skipNames(r.skipped.filter((code) => Object.hasOwn(SKIP_TEXT, code)).map((code) => SKIP_TEXT[code]))}</span>
+                  ) : (
+                    r.fallbackFrom && <span className="farm-health__design-file">fell back from {TOOL_NAMES[r.fallbackFrom]}</span>
+                  )}
                 </td>
                 <td>
                   <span className={`farm-health__tag farm-health__tag--${r.kind === 'skip' ? 'amber' : 'green'}`}>{ROUND_RESULTS[r.kind] || '—'}</span>

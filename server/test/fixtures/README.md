@@ -96,6 +96,8 @@ feature registry changed any production file. Every input is a fixed stub (no
 `farm-health-features.test.mjs` compares today's body, minus its new
 `features` key, against it field for field. Never regenerate it to make that
 test pass: a difference means an existing Farm health field changed.
+HZ-1033 added one key by hand: `design.skipped` (`[]` here, as the stub's
+farmd reading names no skipped tool). No existing field changed.
 
 ## hz-1016-golden-cases-outcome.json
 

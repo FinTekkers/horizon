@@ -88,8 +88,8 @@ test('metric 4: recordRound rows come back newest first; none reads []', () => {
   assert.deepEqual(
     rounds.map(({ at, ...r }) => r),
     [
-      { itemId: 'HZ9692', round: 1, kind: 'skip', tool: null, fallbackFrom: null, why: 'No UI change' },
-      { itemId: 'HZ9691', round: 1, kind: 'run', tool: 'html', fallbackFrom: 'studio', why: 'Design needed: adds a new section' },
+      { itemId: 'HZ9692', round: 1, kind: 'skip', tool: null, fallbackFrom: null, skipped: [], why: 'No UI change' },
+      { itemId: 'HZ9691', round: 1, kind: 'run', tool: 'html', fallbackFrom: 'studio', skipped: [], why: 'Design needed: adds a new section' },
     ],
   )
   assert.match(rounds[0].at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/)
@@ -132,4 +132,43 @@ test('guardrail 4: extra raw keys given to designOf and toPublic are dropped', (
   assert.deepEqual(Object.keys(pub.probe).sort(), ['checkedAt', 'fresh', 'label', 'state'])
   // An enum outside its set reads null, never the raw word.
   assert.equal(farmHealth.designOf({ ...raw, tool: 'figma' }, [], []).tool, null)
+})
+
+// HZ-1033 guardrail 4: farmd's skipped tools reach the snapshot as { tool,
+// code } only — its reason text, with a token and a host path, is dropped, and
+// an unknown code is dropped whole. A waterfall round's stored codes come back
+// with the round.
+test('guardrail 4: the waterfall’s skips keep only known codes and never farmd’s reason text', () => {
+  const raw = {
+    chosen: 'waterfall',
+    tool: 'html',
+    fallbackFrom: 'claude',
+    skipped: [
+      { tool: 'claude', code: 'claude_probe_failed', reason: 'probe failed: sk-ant-api03-LEAKLEAK at /home/ubuntu/.claude' },
+      { tool: 'studio', code: 'studio_on_fire', reason: '/home/ubuntu/meta' },
+      { tool: 'claude', code: 'studio_not_installed', reason: 'x' },
+    ],
+    reason: null,
+    probe: {},
+  }
+  const design = farmHealth.designOf(raw, [], [])
+  assert.equal(design.chosen, 'waterfall')
+  assert.deepEqual(design.skipped, [
+    { tool: 'claude', code: 'claude_probe_failed' },
+    { tool: 'studio', code: 'studio_not_installed' },
+  ])
+  const pub = farmHealth.toPublic({ design: { ...design, status: 'ok' } }).design
+  assert.deepEqual(pub.skipped, design.skipped)
+  for (const leak of ['sk-ant', 'LEAKLEAK', '/home/', 'studio_on_fire']) assert.ok(!JSON.stringify(pub).includes(leak), leak)
+
+  addItem('HZ10331')
+  recordRound('HZ10331', DESIGN.id, {
+    kind: 'run',
+    brief: 'b',
+    designTool: 'html',
+    designSystem: 'horizon-production',
+    fallbackFrom: 'claude',
+    designSkipped: ['claude_probe_stale', 'studio_not_installed'],
+  })
+  assert.deepEqual(recentDesignRounds()[0].skipped, ['claude_probe_stale', 'studio_not_installed'])
 })

@@ -108,6 +108,7 @@
     "chosen": "studio",
     "tool": "studio",
     "fallbackFrom": null,
+    "skipped": [],
     "reason": null,
     "htmlReady": true,
     "htmlReason": null,
