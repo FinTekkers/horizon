@@ -232,11 +232,12 @@ export function insertAsk(
 
 // HZ-730: a finished HZ-729 review of one ask (server/src/db.js's ask_review),
 // as the review sweep writes it. `amendedDraft` is the reviewer's edited
-// draft, for verdict 'amend'.
-export function insertAskReview(db, { askId, verdict = 'accept', status = 'done', reasons = ['Fits the project.'], amendedDraft = null, contradiction = null }) {
+// draft, for verdict 'amend'. HZ-1025: `waitReason` is an awaiting review's
+// stated reason (status 'awaiting', verdict null).
+export function insertAskReview(db, { askId, verdict = 'accept', status = 'done', reasons = ['Fits the project.'], amendedDraft = null, contradiction = null, waitReason = null }) {
   db.prepare(
-    "INSERT INTO ask_review (ask_id, provider, status, verdict, reasons_json, amended_draft_json, contradiction_json) VALUES (?, 'muse', ?, ?, ?, ?, ?)",
-  ).run(askId, status, verdict, JSON.stringify(reasons), amendedDraft ? JSON.stringify(amendedDraft) : null, contradiction ? JSON.stringify(contradiction) : null)
+    "INSERT INTO ask_review (ask_id, provider, status, verdict, reasons_json, amended_draft_json, contradiction_json, wait_reason) VALUES (?, 'muse', ?, ?, ?, ?, ?, ?)",
+  ).run(askId, status, verdict, JSON.stringify(reasons), amendedDraft ? JSON.stringify(amendedDraft) : null, contradiction ? JSON.stringify(contradiction) : null, waitReason)
 }
 
 // Same salted-scrypt scheme as server/src/auth.js's per-account gate PIN.
