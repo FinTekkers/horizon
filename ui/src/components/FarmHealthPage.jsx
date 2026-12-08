@@ -608,6 +608,7 @@ function Sections({ data, now, onOpenItem }) {
       : 'Farm not running'
   const agentsWaiting = capacity.agents.waiting
   const expressName = capacity.express.limit === 1 ? 'Express slot' : 'Express slots'
+  const providerNotes = (Array.isArray(data.provider?.notes) ? data.provider.notes : []).filter((note) => note && note !== data.reason)
 
   return (
     <>
@@ -617,6 +618,12 @@ function Sections({ data, now, onOpenItem }) {
           {HEALTH_LABELS[data.state]}
         </span>
         <span className="farm-health__overall-reason">{data.reason}</span>
+        {/* HZ-1023: default-provider notes stay visible when another rule owns the headline. */}
+        {providerNotes.map((note) => (
+          <span key={note} className="farm-health__overall-reason">
+            {note}
+          </span>
+        ))}
         <span className="farm-health__spacer" />
         <span className="farm-health__overall-meta">
           {farmLine}
