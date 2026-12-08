@@ -112,7 +112,19 @@ test('the UI fixture is this served item', () => {
   // It is checked here against domain/ and left out of the UI fixture, so the
   // fixture never holds a copy of the table (domain-one-declaration.test.mjs).
   // HZ-799: so do `moves`, whose lines name steps by label — moveItem.js's.
-  const { steps, moves, ...served } = stable(store.itemViewById('AC-1'))
+  // HZ-1035: so does `runsOn`, whose labels and models come from
+  // domain/providers.json — no model id lives outside domain/
+  // (test_model_call_sites.py). Each change step's value is store's resolver's.
+  const { steps, moves, runsOn, ...served } = stable(store.itemViewById('AC-1'))
+  const item = store.getItem('AC-1')
+  assert.deepEqual(
+    runsOn,
+    Object.fromEntries(
+      stepsFor('change')
+        .filter((step) => step.kind === 'agent' && step.providerOverrideEligible === true)
+        .map((step) => [String(step.index), store.resolveRunsOn(step.index, { itemChoices: store.providerChoicesFromRow(item) })]),
+    ),
+  )
   assert.deepEqual(
     steps,
     stepsFor('change').map((step) => ({ index: step.index, key: step.key, label: step.label, kind: step.kind })),
