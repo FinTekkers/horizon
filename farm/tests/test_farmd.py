@@ -587,6 +587,35 @@ def test_farm_status_reports_the_check_limiter_as_disabled_when_switched_off(tmp
     assert checks_block == {"limit": 0, "busy": 0, "waiting": [], "holders": []}
 
 
+def test_farm_status_reports_its_resolved_default_provider(tmp_path, monkeypatch):
+    """HZ-1023 metric 5: Farm health's farmd/server mismatch check reads this
+    key, so a rename or a dropped key would silently remove the warning."""
+    from farm import features as farm_features
+
+    monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
+    monkeypatch.setenv("HORIZON_DEFAULT_PROVIDER", "muse")
+    monkeypatch.setattr(farm_features, "provider_states", lambda *a, **k: {"muse": "on"})
+
+    body = client.get("/farm/status").json()
+
+    assert body["default_provider"] == {"provider": "muse", "reason": "applied", "requested": "muse"}
+
+
+def test_farm_status_default_provider_is_none_when_resolving_fails(tmp_path, monkeypatch):
+    """HZ-1023: a resolver failure blanks the key; /farm/status never 500s on it."""
+    monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
+
+    def boom():
+        raise RuntimeError("resolver broke")
+
+    monkeypatch.setattr(farmd.farm_config, "default_provider", boom)
+
+    resp = client.get("/farm/status")
+
+    assert resp.status_code == 200
+    assert resp.json()["default_provider"] is None
+
+
 def test_farm_status_lists_the_run_holding_a_check_slot(tmp_path, monkeypatch):
     """HZ-574 metric 1, through the route: while another process holds a
     check slot, /farm/status's checks.holders names it — slot, item, run,

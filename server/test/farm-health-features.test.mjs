@@ -99,8 +99,10 @@ test('metric 2: with no FARM_URL, /farm/features is never fetched and farmd rows
 test('metric 2: with no new env set, everything but features matches the pre-registry baseline field for field', async () => {
   for (const f of FEATURES) delete process.env[f.switch]
   for (const farmPaths of [paths(farmdRows()), { '/farm/status': STATUS_READING, '/farm/design': DESIGN_READING }]) {
-    const { features, ...rest } = await publicBody(stubDeps({ farmPaths }))
+    // HZ-1023: `provider` is newer than the baseline too; unset, it holds no notes.
+    const { features, provider, ...rest } = await publicBody(stubDeps({ farmPaths }))
     assert.deepEqual(rest, BASELINE)
+    assert.deepEqual(provider, { notes: [] })
     assert.ok(Array.isArray(features) && features.length === FEATURES.length)
   }
 })

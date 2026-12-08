@@ -1982,7 +1982,21 @@ def farm_status():
         "memory": check_slots.memory_status(),
         # HZ-670: {count, parents: [{ppid, count}], at} from the cleanup tick.
         "zombies": _zombies,
+        # HZ-1023: the default provider a new step starts on here, and why.
+        "default_provider": _default_provider_status(),
     }
+
+
+def _default_provider_status() -> dict | None:
+    """HZ-1023: {provider, reason, requested} from farmd's own env, resolved
+    now, for Farm health's notes and its farmd/server mismatch check.
+    `requested` is a declared provider name or None, never the env value.
+    None if resolving fails, so /farm/status never 500s on it."""
+    try:
+        resolved = farm_config.default_provider()
+    except Exception:
+        return None
+    return {"provider": resolved.provider, "reason": resolved.reason, "requested": resolved.requested}
 
 
 @app.get("/farm/design")

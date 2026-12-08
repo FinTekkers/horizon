@@ -26,7 +26,7 @@ import fs from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { FARM_HEALTH_POLL_MS, FARM_URL } from './config.js'
+import { DEFAULT_PROVIDER_RESOLUTION, FARM_HEALTH_POLL_MS, FARM_URL } from './config.js'
 import { execProbe } from './deployDryRun.js'
 import { listTargets } from './deployTargets.js'
 import { farmFetch } from './orchestrator.js'
@@ -39,6 +39,16 @@ import { msOf, sqlTime } from './sqlTime.js'
 import { STEPS } from '../../domain/js/lifecycle.js'
 import { FEATURES, STATE_ON, STATE_OFF, toRows } from '../../domain/js/features.js'
 import { serverStates } from './features.js'
+import {
+  DEFAULT_PROVIDER_ENV,
+  DEFAULT_PROVIDER_REASONS,
+  REASON_APPLIED,
+  REASON_PROVIDER_OFF,
+  defaultProviderMismatchNote,
+  defaultProviderNote,
+  providerNames,
+  resolveDefaultProvider,
+} from '../../domain/js/providers.js'
 
 // HZ-595: box units that are not deploy targets, in the order they are shown
 // after the targets' rows. No ports or protocols: nothing here says which.
@@ -126,7 +136,8 @@ const round1 = (n) => (n == null ? null : Math.round(n * 10) / 10)
 // ---- the rules ----
 
 // inputs: { farm: {status}, services: [{name, up}], capacity: {agents: {busy, limit}},
-//           waitingCount, box: {load1, vcpus, memAvailablePct, diskUsedPct} }
+//           waitingCount, box: {load1, vcpus, memAvailablePct, diskUsedPct},
+//           provider: {notes: [string]} }
 // Red rules run first, so red wins; the reason is the first rule that matched.
 export function deriveHealth(inputs) {
   const farmStatus = inputs?.farm?.status
@@ -163,6 +174,9 @@ export function deriveHealth(inputs) {
   if (disk != null && disk > THRESHOLDS.diskAmberPct) {
     return { state: 'amber', reason: `Disk is ${Math.round(disk)}% used, above ${THRESHOLDS.diskAmberPct}%` }
   }
+  // HZ-1023: the lowest amber rule. The page lists every note under the headline too.
+  const providerNotes = Array.isArray(inputs?.provider?.notes) ? inputs.provider.notes.filter((n) => typeof n === 'string' && n) : []
+  if (providerNotes.length > 0) return { state: 'amber', reason: providerNotes[0] }
   return { state: 'green', reason: 'All services up, slots free and box figures normal' }
 }
 
@@ -279,6 +293,8 @@ export const defaultDeps = {
   designRounds: () => recentDesignRounds(DESIGN_ROUNDS_LIMIT),
   // HZ-1021: the server's own features, from its startup detection.
   serverFeatures: () => serverStates(),
+  // HZ-1023: the default provider the server's env asked for at boot.
+  serverDefaultProvider: () => DEFAULT_PROVIDER_RESOLUTION,
 }
 
 // ---- HZ-969: design steps ----
@@ -370,6 +386,57 @@ export function featuresOf(farmRaw, serverRaw, manifest = FEATURES) {
     }
   }
   return toRows(manifest, states)
+}
+
+// ---- HZ-1023: default provider ----
+
+const MAX_PROVIDER_NOTES = 3
+
+// A {provider, reason, requested} resolution, checked field by field, or null:
+// farmd down, an older farmd with no default_provider key, or a malformed one.
+// Only declared provider names and the four reason ids pass, so nothing farmd
+// sends is ever echoed.
+export function defaultProviderOf(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const names = providerNames()
+  const known = (v) => typeof v === 'string' && names.includes(v)
+  if (!known(raw.provider) || !DEFAULT_PROVIDER_REASONS.includes(raw.reason)) return null
+  return { provider: raw.provider, reason: raw.reason, requested: known(raw.requested) ? raw.requested : null }
+}
+
+// The server's resolution with Muse's on/off taken from farmd, the box that
+// detects it: farmd's /farm/features rows, then farmd's own fresh answer on
+// top. With nothing from farmd, the boot resolution stands.
+export function serverDefaultProviderOf(boot, farmd, featuresRaw) {
+  const server = defaultProviderOf(boot)
+  if (server?.reason !== REASON_APPLIED) return server
+  const states = Object.create(null)
+  const rows = featuresRaw && typeof featuresRaw === 'object' && featuresRaw.error == null && Array.isArray(featuresRaw.features) ? featuresRaw.features : []
+  for (const row of rows) {
+    if (row && typeof row.id === 'string' && (row.state === 'on' || row.state === 'off')) states[row.id] = row.state
+  }
+  if (farmd?.reason === REASON_PROVIDER_OFF && farmd.requested) states[farmd.requested] = 'off'
+  if (farmd?.reason === REASON_APPLIED) states[farmd.provider] = 'on'
+  return resolveDefaultProvider({ [DEFAULT_PROVIDER_ENV]: server.requested }, states)
+}
+
+// The snapshot's `provider.notes`: farmd's note, the server's note (one note
+// when both say the same) and a mismatch warning when both answered and
+// resolve different providers. At most three, never an env value.
+export function providerNotesOf(farmd, server) {
+  const notes = []
+  const add = (note) => {
+    if (note && !notes.includes(note)) notes.push(note)
+  }
+  const same = farmd && server && farmd.provider === server.provider && farmd.reason === server.reason && farmd.requested === server.requested
+  if (same) {
+    add(defaultProviderNote(farmd, 'Farmd and server'))
+  } else {
+    add(defaultProviderNote(farmd, 'Farmd'))
+    add(defaultProviderNote(server, 'Server'))
+  }
+  if (farmd && server) add(defaultProviderMismatchNote(farmd, server))
+  return notes.slice(0, MAX_PROVIDER_NOTES)
 }
 
 const pick = (set, v) => (typeof v === 'string' && set.has(v) ? v : null)
@@ -572,12 +639,16 @@ export async function collectOnce(deps = defaultDeps) {
     // A failed read leaves the rest of the snapshot intact.
   }
 
+  const farmDefault = defaultProviderOf(farmRaw?.default_provider)
+  const provider = { notes: providerNotesOf(farmDefault, serverDefaultProviderOf(readDep(deps.serverDefaultProvider), farmDefault, featuresRaw)) }
+
   const health = deriveHealth({
     farm,
     services,
     capacity,
     waitingCount,
     box: { load1: load?.[0], vcpus: box.vcpus, memAvailablePct: box.memAvailablePct, diskUsedPct: box.diskUsedPct },
+    provider,
   })
 
   return {
@@ -596,6 +667,7 @@ export async function collectOnce(deps = defaultDeps) {
     notDispatched,
     design: designOf(designRaw, readDep(deps.designProjects), readDep(deps.designRounds)),
     features: featuresOf(featuresRaw, readDep(deps.serverFeatures)),
+    provider,
   }
 }
 
@@ -698,6 +770,12 @@ export function toPublic(snapshot) {
     })),
     design: pubDesign(s.design),
     features: pubFeatures(s.features),
+    provider: {
+      notes: (Array.isArray(s.provider?.notes) ? s.provider.notes : [])
+        .slice(0, MAX_PROVIDER_NOTES)
+        .map((n) => str(n, 300))
+        .filter(Boolean),
+    },
   }
 }
 

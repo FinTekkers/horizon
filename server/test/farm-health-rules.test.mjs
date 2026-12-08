@@ -10,7 +10,7 @@ import { join } from 'node:path'
 process.env.HORIZON_DB = join(mkdtempSync(join(tmpdir(), 'horizon-farm-health-rules-')), 'test.db')
 for (const key of ['FARM_HOME', 'FARM_URL']) delete process.env[key]
 
-const { deriveHealth, buildServiceRows } = await import('../src/farmHealth.js')
+const { deriveHealth, buildServiceRows, providerNotesOf, serverDefaultProviderOf } = await import('../src/farmHealth.js')
 
 // HZ-595: deploy targets as listTargets() returns them, in rowid order.
 const TARGETS = [
@@ -132,4 +132,49 @@ test('a unit name that systemctl would read as an option gives no row (HZ-595)',
     [],
   )
   assert.deepEqual(rows.map((r) => r.unit), ['ok-unit', 'ok-extra'])
+})
+
+// ---- HZ-1023: default-provider notes ----
+
+const MUSE = { provider: 'muse', reason: 'applied', requested: 'muse' }
+const CLAUDE_UNSET = { provider: 'claude', reason: 'env_unset', requested: null }
+const MUSE_OFF = { provider: 'claude', reason: 'provider_off', requested: 'muse' }
+
+test('HZ-1023 metric 3: Muse off gives a note naming HORIZON_DEFAULT_PROVIDER and Muse off, and an amber reason', () => {
+  const notes = providerNotesOf(MUSE_OFF, CLAUDE_UNSET)
+  assert.equal(notes.length, 1)
+  assert.match(notes[0], /^Farmd: HORIZON_DEFAULT_PROVIDER asks for Muse, but Muse is off in the feature registry\. Steps run on Claude\.$/)
+  assert.deepEqual(deriveHealth({ ...normal(), provider: { notes } }), { state: 'amber', reason: notes[0] })
+  // Both sides off: one note, not two.
+  assert.deepEqual(providerNotesOf(MUSE_OFF, { ...MUSE_OFF }), [notes[0].replace(/^Farmd:/, 'Farmd and server:')])
+})
+
+test('HZ-1023 metric 4: an unknown value gives a note naming the variable as unknown', () => {
+  const notes = providerNotesOf(CLAUDE_UNSET, { provider: 'claude', reason: 'unknown_value', requested: null })
+  assert.deepEqual(notes, ['Server: HORIZON_DEFAULT_PROVIDER is not a known provider. Steps run on Claude.'])
+})
+
+test('HZ-1023 metric 5: farmd and the server resolving different defaults warn; agreeing ones do not', () => {
+  assert.deepEqual(providerNotesOf(MUSE, CLAUDE_UNSET), [
+    'Farmd and the server resolve different HORIZON_DEFAULT_PROVIDER defaults: farmd Muse, server Claude.',
+  ])
+  assert.deepEqual(providerNotesOf(MUSE, { ...MUSE }), [])
+  assert.deepEqual(providerNotesOf(CLAUDE_UNSET, { ...CLAUDE_UNSET }), [])
+  assert.deepEqual(providerNotesOf(null, MUSE), [], 'no farmd answer, no mismatch')
+  assert.deepEqual(deriveHealth({ ...normal(), provider: { notes: [] } }).state, 'green')
+})
+
+test("HZ-1023: the server resolves Muse's on/off from farmd, never from nothing", () => {
+  assert.deepEqual(serverDefaultProviderOf(MUSE, null, null), MUSE, 'farmd silent: the boot answer stands')
+  assert.deepEqual(serverDefaultProviderOf(MUSE, null, { features: [{ id: 'muse', state: 'off' }] }), MUSE_OFF)
+  assert.deepEqual(serverDefaultProviderOf(MUSE, MUSE_OFF, { features: [] }), MUSE_OFF, "farmd's own answer counts")
+  assert.deepEqual(serverDefaultProviderOf(MUSE, MUSE, { features: [{ id: 'muse', state: 'off' }] }), MUSE, "farmd's fresh answer wins over a stale row")
+  assert.deepEqual(serverDefaultProviderOf(CLAUDE_UNSET, MUSE_OFF, null), CLAUDE_UNSET)
+  assert.equal(serverDefaultProviderOf(null, MUSE, null), null)
+})
+
+test('HZ-1023: a provider note is the lowest amber rule', () => {
+  const notes = ['Farmd: HORIZON_DEFAULT_PROVIDER is not a known provider. Steps run on Claude.']
+  const busy = { ...normal(), capacity: { agents: { busy: 4, limit: 4 } }, provider: { notes } }
+  assert.equal(deriveHealth(busy).reason, 'All 4 agent slots are busy')
 })

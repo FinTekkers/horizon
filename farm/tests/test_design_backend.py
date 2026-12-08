@@ -334,6 +334,29 @@ def test_the_probe_records_why_it_failed():
     assert design_backend.claude_availability()[0] is False
 
 
+def test_the_probe_keeps_its_claude_pin_when_muse_is_the_default(monkeypatch):
+    """HZ-1023: the probe's provider="claude" on a locked call is a pin in
+    code, so the real run_agent runs it on Claude under
+    HORIZON_DEFAULT_PROVIDER=muse instead of refusing it."""
+    import types
+
+    from farm import agent_runner
+
+    seen = []
+
+    def run(prompt, **kwargs):
+        seen.append(kwargs)
+        return {"result": json.dumps({"ok": True, "project_id": PROJECT, "reason": None}), "session_id": "s"}
+
+    fake_claude = types.SimpleNamespace(SUPPORTS_RESUME=True, assert_subscription_auth=lambda: None, run=run)
+    monkeypatch.setitem(agent_runner._PROVIDERS, "claude", fake_claude)
+    monkeypatch.setenv("HORIZON_DEFAULT_PROVIDER", "muse")
+    assert agent_runner.effective_provider(None) == "muse"
+    record = design_backend.probe_claude()
+    assert record["ok"] is True, record["reason"]
+    assert len(seen) == 1
+
+
 def test_the_probe_refuses_with_an_api_key_set(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     record = design_backend.probe_claude(run=lambda *a, **k: pytest.fail("no agent runs with an API key set"))

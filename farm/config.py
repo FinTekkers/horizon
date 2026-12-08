@@ -114,6 +114,9 @@ CHECK_SUBPROCESS_SCRUB = frozenset(
         # sets it; a value inherited from an outer targeted run (Horizon's
         # suite calls run_checks) must never narrow an inner run.
         "HORIZON_FAILED_TESTS",
+        # HZ-1023: the step agent reads it to pick its provider; the checked
+        # repo's own suite asserts the unset default (claude).
+        "HORIZON_DEFAULT_PROVIDER",
     }
 )
 
@@ -213,6 +216,41 @@ CONFLICT_SCOPED_ENABLED = os.environ.get("FARM_CONFLICT_SCOPED_ENABLED", "1").st
 # "claude" is the default, keeping today's behaviour completely unchanged
 # when nothing is configured. See docs/providers/muse-code.md for "muse".
 FARM_PROVIDER = os.environ.get("FARM_PROVIDER", "claude")
+
+# HZ-1023: whether default_provider() has logged an unknown
+# HORIZON_DEFAULT_PROVIDER yet in this process. Only the log is once per
+# process; the answer itself is never cached.
+_unknown_default_logged = False
+
+
+def default_provider():
+    """HZ-1023: the provider a new step runs on when nobody chose one and no
+    FARM_PROVIDER is set, as domain/py/providers.py's DefaultProvider
+    (provider, reason, requested). Read at CALL time, like farm_home(): each
+    step is its own step_agent process, so a changed env reaches only steps
+    started after it, and a running step keeps the provider it started on.
+    Muse's on/off comes from the feature registry (farm/features.py). An
+    unknown value logs one line per process that names the variable, never
+    its value."""
+    global _unknown_default_logged
+    # Lazy: farm.features imports farm modules that import this one.
+    from domain.py import providers as domain_providers
+
+    from . import features as farm_features
+
+    resolved = domain_providers.resolve_default_provider(os.environ)
+    if resolved.reason == domain_providers.REASON_APPLIED:
+        # Only then is the registry asked (HZ-1022: the unset path never looks Muse up).
+        resolved = domain_providers.resolve_default_provider(os.environ, farm_features.provider_states())
+    if resolved.reason == domain_providers.REASON_UNKNOWN_VALUE and not _unknown_default_logged:
+        _unknown_default_logged = True
+        print(
+            f"[config] {domain_providers.DEFAULT_PROVIDER_ENV} is not a known provider — running {resolved.provider}",
+            flush=True,
+        )
+    return resolved
+
+
 # The real binary resolves as a bare "muse" under the farm's PATH via the
 # /usr/local/bin/muse symlink — see docs/providers/muse-code.md. Most tests
 # mock farm/providers/muse.py's _stream (farm/tests/test_providers_muse.py);
