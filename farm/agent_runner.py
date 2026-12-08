@@ -173,6 +173,25 @@ def _unavailable_reason(provider) -> str | None:
     return hook() if callable(hook) else None
 
 
+def _refuse_unavailable(provider) -> None:
+    """HZ-1022: a provider that is off on this box is refused before any
+    subprocess starts, with its readable reason. Never rerouted."""
+    unavailable = _unavailable_reason(provider)
+    if unavailable:
+        raise ProviderUnavailableError(unavailable)
+
+
+def refuse_unavailable_provider(override: str | None, *, provider_locked: bool = False) -> None:
+    """HZ-1022: raise run_agent()'s ProviderUnavailableError for this call
+    now, so a caller can refuse a step before its own setup (a worktree's git)
+    starts any subprocess. An unknown name is left to run_agent()."""
+    provider = _PROVIDERS.get(effective_provider(override))
+    if provider is None:
+        return
+    _selected_provider(override, provider_locked=provider_locked)
+    _refuse_unavailable(provider)
+
+
 def assert_provider_auth(name: str | None = None) -> None:
     """The HZ-5 boot-time/request-time cost guardrail, for whichever
     provider is configured — farmd calls this instead of a Claude-specific
@@ -379,11 +398,7 @@ def run_agent(
     skills. They reach the provider only when set.
     """
     name, provider_module = _selected_provider(provider, provider_locked=provider_locked)
-    # HZ-1022: a provider that is off on this box is refused before any
-    # subprocess starts, with its readable reason. Never rerouted.
-    unavailable = _unavailable_reason(provider_module)
-    if unavailable:
-        raise ProviderUnavailableError(unavailable)
+    _refuse_unavailable(provider_module)
     if disallowed_tools and not getattr(provider_module, "ENFORCES_DENY_RULES", False):
         raise AgentError(f"provider '{name}' cannot enforce deny rules (disallowed_tools) — refusing this call")
     if add_dirs and not getattr(provider_module, "READS_ADD_DIRS", False):

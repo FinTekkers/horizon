@@ -48,6 +48,7 @@ from .agent_runner import (
     effective_provider,
     parse_agent_reply,
     reads_add_dirs,
+    refuse_unavailable_provider,
     run_agent,
     salvage_truncated_reply,
     stamp_notes,
@@ -4294,6 +4295,10 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
     )
     # HZ-972: a quant persona's run reads its project's registry and store.
     read_dirs = quant_dirs(task, [resolve(persona_agent, personas.get(persona_agent), overlay)] if persona_agent else [], provider_override)
+
+    # HZ-1022: a step run_agent() would refuse (its provider off here, or a
+    # locked step sent elsewhere) fails now, before the worktree's git runs.
+    refuse_unavailable_provider(provider_override, provider_locked=provider_locked)
 
     # HZ-447: a bundle step reads no worktree, so none is set up for it.
     bundle_step = _reads_bundle(kind, label)
