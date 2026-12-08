@@ -110,6 +110,27 @@ def test_farm_features_never_shows_a_switch_value(value, tmp_path, monkeypatch):
         assert "studio" not in res.text.replace("Meta Studio", "")
 
 
+def test_a_waterfall_ending_on_horizon_pages_reads_off_naming_each_skip(tmp_path, monkeypatch):
+    """HZ-1033: the feature row keeps a reason when the waterfall falls through."""
+    monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
+    monkeypatch.delenv(design_backend.ENV, raising=False)
+    monkeypatch.setattr(design_backend, "html_availability", lambda: (True, None))
+    monkeypatch.setattr(design_backend.design_canvas, "tool_available", lambda: False)
+    ok, reason = farm_features.detect_design_backend()
+    assert ok is False
+    assert reason == (
+        "`claude` skipped: no Claude Design probe has run on this box; "
+        "`studio` skipped: Meta Studio (`meta`) is not installed on this box"
+    )
+
+
+def test_a_waterfall_drawing_with_studio_reads_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
+    monkeypatch.delenv(design_backend.ENV, raising=False)
+    monkeypatch.setattr(design_backend.design_canvas, "tool_available", lambda: True)
+    assert farm_features.detect_design_backend() == (True, "drawing with `studio`")
+
+
 def test_the_route_never_500s(monkeypatch):
     def boom():
         raise RuntimeError("disk on fire")

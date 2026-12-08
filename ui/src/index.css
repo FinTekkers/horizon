@@ -420,6 +420,26 @@ button { font-family: var(--font-sans); }
   margin: 0; padding: 10px 14px; border-left: 3px solid var(--danger); border-radius: 6px;
   background: var(--subtle); font-size: 13px;
 }
+/* HZ-1033: the waterfall, one row per tool, in order. */
+.farm-health__ladder { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.farm-health__rung { display: grid; grid-template-columns: 26px minmax(110px, max-content) minmax(0, 1fr); gap: 4px 10px; align-items: baseline; padding: 10px 12px; font-size: 13px; }
+.farm-health__rung + .farm-health__rung { border-top: 1px solid var(--border); }
+.farm-health__rung-n {
+  width: 22px; height: 22px; border-radius: 999px; display: inline-grid; place-items: center;
+  font: 700 11px var(--font-sans); background: var(--chip); color: var(--muted-strong);
+}
+.farm-health__rung-name { font-weight: 700; color: var(--deep); }
+.farm-health__rung-state { color: var(--text-secondary); overflow-wrap: anywhere; }
+.farm-health__rung--used { background: var(--success-bg); }
+.farm-health__rung--used .farm-health__rung-n { background: var(--success-ink); color: var(--surface); }
+.farm-health__rung--used .farm-health__rung-state { color: var(--success-ink); font-weight: 700; }
+.farm-health__rung--skipped .farm-health__rung-n { background: var(--warning-bg); color: var(--warning-ink); }
+.farm-health__rung--skipped .farm-health__rung-state { color: var(--warning-ink); }
+.farm-health__rung--idle .farm-health__rung-name, .farm-health__rung--idle .farm-health__rung-state { color: var(--muted); }
+@media (max-width: 760px) {
+  .farm-health__rung { grid-template-columns: 26px minmax(0, 1fr); }
+  .farm-health__rung-state { grid-column: 2; }
+}
 .farm-health__design-file { display: block; font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .farm-health__design-table td { vertical-align: top; overflow-wrap: anywhere; }
 .farm-health__design-defs { white-space: nowrap; }
@@ -1213,6 +1233,21 @@ button { font-family: var(--font-sans); }
 .design-panel__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .design-panel__tool { color: var(--text-secondary); font-size: 12px; }
 .design-panel__fallback { color: var(--warning-ink); }
+/* HZ-1033: the tools a waterfall round skipped, in order. */
+.design-panel__tool-skips { color: var(--warning-ink); }
+.design-panel__skips-label { font-size: 11px; font-weight: 700; color: var(--muted-strong); text-transform: uppercase; letter-spacing: 0.04em; }
+.design-panel__skips { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.design-panel__skip { display: grid; grid-template-columns: 20px max-content minmax(0, 1fr); gap: 6px; align-items: baseline; }
+.design-panel__skip-n {
+  width: 18px; height: 18px; border-radius: 999px; display: inline-grid; place-items: center;
+  background: var(--warning-bg); color: var(--warning-ink); font: 700 10px var(--font-sans);
+}
+.design-panel__skip-name { font-weight: 700; color: var(--deep); text-decoration: line-through; text-decoration-color: var(--muted); }
+.design-panel__skip-why { color: var(--warning-ink); min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .design-panel__skip { grid-template-columns: 20px minmax(0, 1fr); }
+  .design-panel__skip-why { grid-column: 2; }
+}
 .step-card__round {
   margin-right: auto; padding: 1px 8px; border-radius: 999px;
   background: var(--chip); color: var(--muted-strong); font: 600 11px var(--font-sans);

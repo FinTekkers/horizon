@@ -12,7 +12,9 @@ import { designPageShotUrl, designPageUrl } from '../api'
 // every value renders as React text. HZ-938: each round names the tool that
 // drew it, and says so when the box's own tool could not run and the round was
 // drawn as a Horizon page; such a round links the item's design page (served
-// sandboxed) and shows its desktop screenshot.
+// sandboxed) and shows its desktop screenshot. HZ-1033: a waterfall round
+// lists, under its tool line, each tool skipped before it, in order, with the
+// card's fixed reason for it.
 
 const KIND_TEXT = { skip: 'Skipped', forced: 'Designed anyway' }
 
@@ -26,19 +28,51 @@ function CanvasLink({ url, children }) {
   )
 }
 
-// The card's tool line and, for a fallback round, why.
-export function ToolLine({ round, testId = 'design-tool' }) {
+// Backticked words as <code>, the rest as text.
+function ticked(text) {
+  return String(text)
+    .split(/(`[^`]+`)/)
+    .map((part, i) => (part.length > 2 && part.startsWith('`') && part.endsWith('`') ? <code key={i}>{part.slice(1, -1)}</code> : part))
+}
+
+// The card's tool line and, for a fallback round, why. HZ-1033: a waterfall
+// round's skips follow as a numbered list; `compact` (the tracker's sub-step
+// row) only names them, as the panel lists them in full.
+export function ToolLine({ round, testId = 'design-tool', compact = false }) {
   const line = toolLineOf(round)
   if (!line) return null
-  return (
+  const skipped = line.skipped
+  const tool = (
     <div className="design-panel__tool" data-testid={testId}>
       {line.text}
+      {compact && skipped.length > 0 && (
+        <span className="design-panel__tool-skips" data-testid={`${testId}-skips`}>
+          {' '}
+          · {skipped.map((s) => s.label).join(' and ')} skipped
+        </span>
+      )}
       {line.fallback && (
         <div className="design-panel__fallback" data-testid={`${testId}-fallback`}>
           {line.fallback}
         </div>
       )}
     </div>
+  )
+  if (compact || skipped.length === 0) return tool
+  return (
+    <>
+      {tool}
+      <div className="design-panel__skips-label">Skipped</div>
+      <ol className="design-panel__skips" aria-label={`Tools skipped before ${line.label}`}>
+        {skipped.map((s, i) => (
+          <li key={s.tool} className="design-panel__skip" data-testid={`${testId}-skip-${i}`}>
+            <span className="design-panel__skip-n">{i + 1}</span>
+            <span className="design-panel__skip-name">{s.label}</span>
+            <span className="design-panel__skip-why">{ticked(s.text)}</span>
+          </li>
+        ))}
+      </ol>
+    </>
   )
 }
 

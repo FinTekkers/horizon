@@ -78,6 +78,8 @@ export function latestCanvas(runs) {
 // The design page link is the server's own sandboxed route, never anything
 // else; the Claude link is https on claude.ai only, with no query or fragment.
 
+// Every tool a round can record. DESIGN_WATERFALL below is the same tools in
+// the order an unpinned box tries them (HZ-1033); this list's order means nothing.
 export const DESIGN_TOOLS = Object.freeze(['studio', 'claude', 'html'])
 export const PAGE_MARKER = '**Design page:**'
 export const PAGE_LINK_TEXT = 'Open the design page'
@@ -94,6 +96,29 @@ export const FALLBACK_TEXT = Object.freeze({
   studio: "Studio isn't available on this box; drawn as a Horizon page",
   claude: "Claude Design isn't available on this box; drawn as a Horizon page",
 })
+
+// HZ-1033: with FARM_DESIGN_BACKEND unset a round tries Claude Design, then
+// Studio, then a Horizon page (farm/design_backend.py WATERFALL), and records
+// each tool it skipped by one of these fixed codes. The card and Farm health
+// show this text for a code, never the farm's own reason.
+// farm/tests/test_design_backend.py pins the codes and their tools to the
+// farm's SKIP_CODES.
+export const DESIGN_WATERFALL = Object.freeze(['claude', 'studio', 'html'])
+export const SKIP_TEXT = Object.freeze({
+  claude_probe_missing: Object.freeze({ tool: 'claude', text: 'no Claude Design probe has run on this box' }),
+  claude_probe_unreadable: Object.freeze({ tool: 'claude', text: "the Claude Design probe record on this box can't be read" }),
+  claude_probe_failed: Object.freeze({ tool: 'claude', text: 'the Claude Design probe failed on this box' }),
+  claude_probe_stale: Object.freeze({ tool: 'claude', text: 'the Claude Design probe on this box is out of date' }),
+  studio_not_installed: Object.freeze({ tool: 'studio', text: 'Meta Studio (`meta`) is not installed on this box' }),
+})
+
+// The known codes of a stored list, in order, as [{ tool, code, text }];
+// anything else is dropped.
+export function skipsOf(codes) {
+  return (Array.isArray(codes) ? codes : [])
+    .filter((code) => typeof code === 'string' && Object.hasOwn(SKIP_TEXT, code))
+    .map((code) => ({ tool: SKIP_TEXT[code].tool, code, text: SKIP_TEXT[code].text }))
+}
 
 const PAGE_LINE_RE = new RegExp(
   `^${escape(PAGE_MARKER)} \\[${escape(PAGE_LINK_TEXT)}\\]\\((/api/items/(${PAGE_ITEM_ID_PATTERN})/design-page)\\) · round ([1-9][0-9]{0,8})$`,

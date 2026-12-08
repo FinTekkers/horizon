@@ -1065,7 +1065,7 @@ before the registry.
 
 | Home | Switch | Unset ⇒ | Off-state |
 |---|---|---|---|
-| `/etc/horizon/farm.env` | `FARM_DESIGN_BACKEND` | `studio`: design rounds draw with Meta Studio | `fallback`: a chosen tool that cannot run here draws Horizon pages |
+| `/etc/horizon/farm.env` | `FARM_DESIGN_BACKEND` | the waterfall: Claude Design when its probe passed in the last 7 days, else Meta Studio when `meta` is installed, else Horizon pages (HZ-1033); set `claude`, `studio` or `html` to pin one tool | `fallback`: a tool that cannot run here is skipped, or a pinned one draws Horizon pages |
 | `/etc/horizon/farm.env` | `FARM_MUSE_BIN` | `muse`, looked up on `PATH` | `message`: a step that needs Muse fails before it starts, with a reason naming `FARM_MUSE_BIN`; never rerouted (HZ-1022) |
 
 Detection runs in the background with a 2 s limit per check, so it never holds

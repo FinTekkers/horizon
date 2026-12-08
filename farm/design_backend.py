@@ -1,22 +1,27 @@
 """HZ-938: which tool draws a design sub-step's round on this box.
 
-Three tools, chosen per box by FARM_DESIGN_BACKEND in the farm's env:
+Three tools:
 
-- `studio` (the default): Meta Studio, farm/design_canvas.py, exactly as
-  HO-850 built it.
 - `claude`: a Claude Design project, made and updated by the agent through
   its existing Claude login (the DesignSync tool). Never ANTHROPIC_API_KEY.
   On only once `python -m farm.design_backend probe-claude` has passed on
   this box, within PROBE_MAX_AGE_S.
+- `studio`: Meta Studio, farm/design_canvas.py, exactly as HO-850 built it.
 - `html`: a self-contained HTML mock the farm checks, captures and stores in
   the item's design page slot (farm/visual_page.py, slot "design"); the
   server serves it sandboxed at /api/items/<id>/design-page.
 
-resolve() is the one place a round's tool is picked. A chosen tool that
-cannot run on this box (no `meta`, no fresh Claude probe) falls back to
-`html`, and the round records which tool it fell back from, so the server's
-card says so. Every other tool error still fails the round: a fallback never
-hides one. An unknown FARM_DESIGN_BACKEND is a config error, never a fallback.
+resolve() is the one place a round's tool is picked. HZ-1033: with
+FARM_DESIGN_BACKEND unset, a round walks WATERFALL — Claude Design, then
+Studio, then a Horizon page — and uses the first tool that can run on this
+box. Each tool passed over is recorded in order with a fixed skip code and
+its reason (SKIP_CODES; domain/js/designCanvas.js SKIP_TEXT holds the card's
+words for each code). FARM_DESIGN_BACKEND may still pin one tool: a pinned
+tool that cannot run on this box (no `meta`, no fresh Claude probe) falls
+back to `html`, and the round records which tool it fell back from. Only
+"cannot run on this box" moves a round on: every other tool error still
+fails the round. An unknown FARM_DESIGN_BACKEND is a config error, never a
+fallback. resolve() only reads the stored probe: it never runs one.
 """
 
 from __future__ import annotations
@@ -38,7 +43,10 @@ from .checks import scrub
 ENV = "FARM_DESIGN_BACKEND"
 STUDIO, CLAUDE, HTML = "studio", "claude", "html"
 TOOLS = (STUDIO, CLAUDE, HTML)
-DEFAULT = STUDIO
+# HZ-1033: the order a round tries the tools in when FARM_DESIGN_BACKEND is
+# unset (domain/js/designCanvas.js DESIGN_WATERFALL).
+WATERFALL = (CLAUDE, STUDIO, HTML)
+CHOSEN_WATERFALL = "waterfall"
 # The design system each tool draws in, recorded on every round so the owner
 # can compare boxes (server/src/designRounds.js design_system).
 SYSTEMS = {STUDIO: design_canvas.DESIGN_SYSTEM, CLAUDE: "claude-design", HTML: "horizon-production"}
@@ -61,18 +69,45 @@ PROBE_FILE = "design-claude-probe.json"
 PROBE_MAX_AGE_S = 7 * 24 * 3600
 PROBE_REASON_MAX_CHARS = 300
 
+# HZ-1033: why the waterfall passed a tool over, by fixed code -> the tool it
+# skips. domain/js/designCanvas.js SKIP_TEXT has the same codes (pinned by
+# farm/tests/test_design_backend.py); the server stores and shows only codes.
+SKIP_PROBE_MISSING = "claude_probe_missing"
+SKIP_PROBE_UNREADABLE = "claude_probe_unreadable"
+SKIP_PROBE_FAILED = "claude_probe_failed"
+SKIP_PROBE_STALE = "claude_probe_stale"
+SKIP_STUDIO_NOT_INSTALLED = "studio_not_installed"
+SKIP_CODES = {
+    SKIP_PROBE_MISSING: CLAUDE,
+    SKIP_PROBE_UNREADABLE: CLAUDE,
+    SKIP_PROBE_FAILED: CLAUDE,
+    SKIP_PROBE_STALE: CLAUDE,
+    SKIP_STUDIO_NOT_INSTALLED: STUDIO,
+}
+STUDIO_MISSING_REASON = "Meta Studio (`meta`) is not installed on this box"
+
 
 class Resolved(NamedTuple):
     tool: str
     system: str
-    # The tool the box chose when it could not run here, else None.
+    # The tool the box chose when it could not run here, else None. Under the
+    # waterfall: the first tool skipped, only when the round draws a Horizon
+    # page.
     fallback_from: str | None
     # Why the chosen tool could not run, for the log and the artifact.
     reason: str | None
+    # HZ-1033: each tool the waterfall passed over, in order: (tool, code, reason).
+    skipped: tuple[tuple[str, str, str], ...] = ()
+    # True when FARM_DESIGN_BACKEND is unset and the round walked WATERFALL.
+    waterfall: bool = False
 
     def provenance(self) -> dict:
-        """The result's `artifacts.design`."""
-        return {"tool": self.tool, "system": self.system, "fallback_from": self.fallback_from}
+        """The result's `artifacts.design`. A pinned round's is exactly as
+        before HZ-1033; a waterfall round's adds `skipped`."""
+        out = {"tool": self.tool, "system": self.system, "fallback_from": self.fallback_from}
+        if self.waterfall:
+            out["skipped"] = [{"tool": tool, "code": code, "reason": reason} for tool, code, reason in self.skipped]
+        return out
 
 
 class ConfigError(ValueError):
@@ -101,12 +136,13 @@ def format_claude_line(project_id: str, round_no: int) -> str:
     return f"{CLAUDE_MARKER} [{CLAUDE_LINK_TEXT}]({claude_project_url(project_id)}) · project `{project_id}` · round {round_no}"
 
 
-def chosen() -> str:
-    """The box's chosen tool, read at call time through the feature registry
-    (HZ-1021). Raises ConfigError for a value that is not one of TOOLS."""
+def chosen() -> str | None:
+    """The tool the box pins, read at call time through the feature registry
+    (HZ-1021), or None when unset (the waterfall). Raises ConfigError for a
+    value that is not one of TOOLS."""
     raw = domain_features.read_switch("design_backend").lower()
     if not raw:
-        return DEFAULT
+        return None
     if raw not in TOOLS:
         raise ConfigError(f"{ENV}={raw[:40]!r} is not one of {', '.join(TOOLS)}")
     return raw
@@ -135,6 +171,8 @@ def _age_s(checked_at, now: datetime) -> float | None:
 
 
 def claude_availability(now: datetime | None = None) -> tuple[bool, str | None]:
+    """A pinned `claude`'s check (as before HZ-1033); the waterfall uses
+    claude_skip()."""
     record = read_probe()
     if record is None:
         return False, "no Claude Design probe has passed on this box (run `python -m farm.design_backend probe-claude`)"
@@ -157,7 +195,7 @@ def html_availability() -> tuple[bool, str | None]:
 def availability(tool: str) -> tuple[bool, str | None]:
     """(whether `tool` can run on this box, why not)."""
     if tool == STUDIO:
-        return (True, None) if design_canvas.tool_available() else (False, "Meta Studio (`meta`) is not installed on this box")
+        return (True, None) if design_canvas.tool_available() else (False, STUDIO_MISSING_REASON)
     if tool == CLAUDE:
         return claude_availability()
     if tool == HTML:
@@ -169,12 +207,63 @@ def fallback(from_tool: str, reason: str) -> Resolved:
     return Resolved(HTML, SYSTEMS[HTML], from_tool, reason)
 
 
-def resolve() -> Resolved:
+def skips_text(skipped) -> str:
+    """The skips as one line, for the log, the artifact and Farm health."""
+    return "; ".join(f"`{tool}` skipped: {reason}" for tool, _code, reason in skipped)
+
+
+def _waterfall(tool: str, skipped) -> Resolved:
+    skipped = tuple(skipped)
+    # fallback_from keeps its HZ-938 meaning (substep_round's CHECK, the
+    # server's FALLBACK_TEXT): set only for a round that ends on `html`.
+    from_tool = skipped[0][0] if tool == HTML and skipped else None
+    return Resolved(tool, SYSTEMS[tool], from_tool, skips_text(skipped) or None, skipped, True)
+
+
+def skip_entry(tool: str, code: str, reason: str) -> tuple[str, str, str]:
+    if SKIP_CODES.get(code) != tool:
+        raise ValueError(f"skip code {code!r} is not one for {tool!r}")
+    return (tool, code, reason)
+
+
+def after_studio_missing(resolved: Resolved, reason: str) -> Resolved:
+    """`meta` went missing partway into a Studio round: the round draws a
+    Horizon page. A waterfall round adds Studio to its skips with the fixed
+    reason (the error's own text can hold a path); a pinned one falls back as
+    before."""
+    if resolved.waterfall:
+        return _waterfall(HTML, (*resolved.skipped, skip_entry(STUDIO, SKIP_STUDIO_NOT_INSTALLED, STUDIO_MISSING_REASON)))
+    return fallback(STUDIO, reason)
+
+
+def _waterfall_skip(tool: str, now: datetime | None) -> tuple[str, str] | None:
+    if tool == CLAUDE:
+        return claude_skip(now)
+    if tool == STUDIO:
+        return None if design_canvas.tool_available() else (SKIP_STUDIO_NOT_INSTALLED, STUDIO_MISSING_REASON)
+    # `html` is the last step, returned even with no capture worker, as a
+    # pinned `html` is: the round then fails naming why.
+    return None
+
+
+def resolve(now: datetime | None = None) -> Resolved:
     """The tool this round draws with. Raises ConfigError for a bad
     FARM_DESIGN_BACKEND. `html` that cannot run is returned as is: the round
-    then fails naming why, rather than pretend."""
+    then fails naming why, rather than pretend. Reads only the stored probe:
+    never runs one, starts `meta` or spends tokens."""
     tool = chosen()
-    ok, reason = availability(tool) if tool != HTML else (True, None)
+    if tool is None:
+        skipped = []
+        for step in WATERFALL:
+            skip = _waterfall_skip(step, now)
+            if skip is None:
+                return _waterfall(step, skipped)
+            skipped.append((step, *skip))
+        raise AssertionError("the waterfall ends on html, which never skips")
+    if tool == CLAUDE:
+        ok, reason = claude_availability(now)
+    else:
+        ok, reason = availability(tool) if tool != HTML else (True, None)
     if ok:
         return Resolved(tool, SYSTEMS[tool], None, None)
     return fallback(tool, reason or "it cannot run on this box")
@@ -234,28 +323,50 @@ def _claude_reason(probe: dict) -> str:
     if probe["state"] == PROBE_UNREADABLE:
         return "the Claude Design probe record on this box can't be read"
     if probe["state"] == PROBE_FAILED:
-        return f"the Claude Design probe failed: {probe['label']}"
+        return f"the Claude Design probe failed on this box: {probe['label']}"
     return "the Claude Design probe on this box is out of date; run it again"
 
 
+_PROBE_SKIP_CODES = {PROBE_NONE: SKIP_PROBE_MISSING, PROBE_UNREADABLE: SKIP_PROBE_UNREADABLE, PROBE_FAILED: SKIP_PROBE_FAILED}
+
+
+def claude_skip(now: datetime | None = None) -> tuple[str, str] | None:
+    """HZ-1033: (skip code, reason) when the waterfall must pass Claude Design
+    over, or None when the stored probe passed within PROBE_MAX_AGE_S. The
+    reason is _claude_reason()'s, never the probe's own words. A passed probe
+    whose time can't be read, or lies in the future, counts as out of date."""
+    probe = _probe_status(now or datetime.now(timezone.utc))
+    if probe["state"] == PROBE_PASSED and probe["fresh"] is True:
+        return None
+    return _PROBE_SKIP_CODES.get(probe["state"], SKIP_PROBE_STALE), _claude_reason(probe)
+
+
 def status(now: datetime | None = None) -> dict:
-    """GET /farm/design: the chosen tool, the tool rounds use (resolve()
-    itself, so the page can't disagree with a round), the probe record and
-    whether a Horizon page could be drawn. Reads only: never runs the probe,
-    starts `meta` or writes a file."""
+    """GET /farm/design: the pinned tool (or "waterfall"), the tool rounds use
+    and each tool skipped before it (resolve() itself, so the page can't
+    disagree with a round), the probe record and whether a Horizon page could
+    be drawn. Reads only: never runs the probe, starts `meta` or writes a file."""
     probe = _probe_status(now or datetime.now(timezone.utc))
     html_ready, html_reason = html_availability()
     body = {"probe": probe, "maxAgeS": PROBE_MAX_AGE_S, "htmlReady": html_ready, "htmlReason": html_reason}
     try:
         picked = chosen()
-        resolved = resolve()
+        resolved = resolve() if now is None else resolve(now)
     except ConfigError:
         # The raw value is never echoed.
-        return {"chosen": CHOSEN_INVALID, "tool": None, "fallbackFrom": None, "reason": INVALID_REASON, **body}
+        return {"chosen": CHOSEN_INVALID, "tool": None, "fallbackFrom": None, "skipped": [], "reason": INVALID_REASON, **body}
     reason = resolved.reason
-    if resolved.fallback_from == CLAUDE:
+    if resolved.fallback_from == CLAUDE and not resolved.waterfall:
         reason = _claude_reason(probe)
-    return {"chosen": picked, "tool": resolved.tool, "fallbackFrom": resolved.fallback_from, "reason": reason, **body}
+    skipped = [{"tool": tool, "code": code, "reason": why} for tool, code, why in resolved.skipped]
+    return {
+        "chosen": picked or CHOSEN_WATERFALL,
+        "tool": resolved.tool,
+        "fallbackFrom": resolved.fallback_from,
+        "skipped": skipped,
+        "reason": reason,
+        **body,
+    }
 
 
 # ---- the Claude Design probe (run by hand on a box) ----

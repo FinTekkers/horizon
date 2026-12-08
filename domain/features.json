@@ -12,7 +12,7 @@
       "offState": "fallback",
       "requiresSwitch": false,
       "whenOff": "Design rounds draw Horizon pages",
-      "description": "Which tool draws a design sub-step's round on this box: studio (the default when unset), claude or html. Read by farm/design_backend.py."
+      "description": "Pins the tool that draws a design sub-step's round on this box: claude, studio or html. Unset means the waterfall: Claude Design when its probe passed, else Studio when meta is installed, else a Horizon page. Read by farm/design_backend.py."
     },
     {
       "id": "muse",

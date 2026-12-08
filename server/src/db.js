@@ -2271,10 +2271,13 @@ db.exec(`
 // could not run there and the round was drawn as a Horizon page instead.
 // Additive: an older round keeps NULLs (the append-only trigger rules out a
 // backfill, and none is needed — the card then names no tool).
+// HZ-1033: design_skipped is the JSON array of skip codes (designCanvas.js
+// SKIP_TEXT) a waterfall round passed over, in order; NULL for none.
 for (const [name, ddl] of [
   ['design_tool', "design_tool TEXT CHECK (design_tool IN ('claude','studio','html'))"],
   ['design_system', 'design_system TEXT'],
   ['fallback_from', "fallback_from TEXT CHECK (fallback_from IN ('claude','studio'))"],
+  ['design_skipped', 'design_skipped TEXT CHECK (design_skipped IS NULL OR json_valid(design_skipped))'],
 ]) {
   if (!db.prepare('PRAGMA table_info(substep_round)').all().some((column) => column.name === name)) {
     db.exec(`ALTER TABLE substep_round ADD COLUMN ${ddl}`)

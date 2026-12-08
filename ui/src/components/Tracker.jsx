@@ -1175,7 +1175,7 @@ function SubstepRow({ item, sub, onForceSubstep = null, gateBusy = false }) {
               Open the design page ↗
             </a>
           )}
-          {status === 'done' && <ToolLine round={latestRoundOf(sub)} testId="substep-tool" />}
+          {status === 'done' && <ToolLine round={latestRoundOf(sub)} testId="substep-tool" compact />}
           {canForce && (
             <div className="step-card__actions">
               <DesignAnywayButton itemId={item.id} sub={sub} onSubmit={onForceSubstep} disabled={gateBusy} />
