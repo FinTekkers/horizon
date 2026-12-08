@@ -7,6 +7,11 @@
 // composes the qa_quant.md role from that same body. Since 6 Dec the file also
 // gives ui-service items the "Design the screens" sub-step (HO-850/851).
 //
+// HZ-1014 metric lines 1 and 4: the same file also adds "Design the screens"
+// at anchor 1 for new FinTekkers/ui-service items only; other FinTekkers repos
+// and items made before the entry do not get it, and the quant entry is
+// unchanged. substeps-fintekkers-design.test.mjs covers its skip and run.
+//
 // Runs against the REAL farm tree (no HORIZON_FARM_DIR override), like
 // horizon-steps.test.mjs, so the committed file is what is loaded. The DB is a
 // temp file and fetch is a stub farm.
@@ -56,6 +61,7 @@ for (const [repo, prefix] of [
   ['FinTekkers/ledger-models', 'LM'],
   ['FinTekkers/ledger-service', 'LS'],
   ['FinTekkers/ui-service', 'UI'],
+  ['FinTekkers/market-data-inputs', 'MDI'],
 ]) {
   db.prepare('INSERT INTO project_repo (project_id, repo, prefix) VALUES (?, ?, ?)').run(fintekkers.id, repo, prefix)
 }
@@ -83,22 +89,29 @@ function withoutTheFile(fn) {
   }
 }
 
-// The file also carries ui-service's "Design the screens" (owner, 6 Dec;
-// HZ-1014 covers it in full). This file's subject is the quant sub-step.
-test('the committed file loads one opening golden_cases sub-step at anchor 1, persona quant, with no gate', () => {
+test('the committed file loads two entries: the quant golden_cases sub-step and the ui-service design sub-step, with no gate', () => {
   const { substeps: loaded, errors } = substeps.loadSubsteps('FinTekkers')
   assert.deepEqual(errors, [])
-  assert.deepEqual(loaded.map((s) => s.id), [SUBSTEP_ID, DESIGN_SUBSTEP_ID])
-  assert.deepEqual(loaded[0], {
-    id: SUBSTEP_ID,
-    label: 'Quant golden cases',
-    kind: 'opening',
-    anchor: 1,
-    persona: 'quant',
-    output: 'golden_cases',
-    applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
-  })
-  assert.equal(loaded.filter((s) => s.output === 'golden_cases').length, 1)
+  assert.deepEqual(loaded, [
+    {
+      id: SUBSTEP_ID,
+      label: 'Quant golden cases',
+      kind: 'opening',
+      anchor: 1,
+      persona: 'quant',
+      output: 'golden_cases',
+      applies: { labels: ['quant'], repos: [], paths: ['src/calculators/**', 'src/engine/**', '**/measures.json'] },
+    },
+    {
+      id: DESIGN_SUBSTEP_ID,
+      label: 'Design the screens',
+      kind: 'opening',
+      anchor: 1,
+      persona: null,
+      output: 'design',
+      applies: { labels: [], repos: ['FinTekkers/ui-service'], paths: [] },
+    },
+  ])
   assert.equal(STEPS[1].label, 'Define how we measure success')
   assert.doesNotMatch(readFileSync(STEPS_FILE, 'utf8'), /"gate"/)
 })
@@ -124,9 +137,32 @@ test('a quant-labelled item in another FinTekkers repo gets it', () => {
   assert.deepEqual(snapshotIds('LS-2'), [SUBSTEP_ID])
 })
 
-test('a ui-service UI item does not, when it names no calculator, engine or measures path', () => {
+test('a ui-service UI item does not, when it names no calculator, engine or measures path, and gets only the design sub-step at anchor 1', () => {
   sync('FinTekkers/ui-service', 3, 'Show duration on the positions page', 'Touches `src/components/Positions.tsx` only.', ['ui'])
-  assert.deepEqual(snapshotIds('UI-3'), [DESIGN_SUBSTEP_ID], 'only the ui-service design sub-step, never the quant one')
+  assert.deepEqual(snapshotIds('UI-3'), [DESIGN_SUBSTEP_ID])
+  const [design] = JSON.parse(itemRow('UI-3').substeps_json)
+  assert.deepEqual([design.kind, design.anchor, design.output, design.label], ['opening', 1, 'design', 'Design the screens'])
+})
+
+test('new VS, LM, LS and MDI items do not get the design sub-step', () => {
+  sync('FinTekkers/market-data-inputs', 4, 'Fetch BTC closes daily', 'Add a BTC source in `src/sources/btc.py`.')
+  assert.equal(itemRow('MDI-4').substeps_json, null)
+  for (const id of ['VS-164', 'LM-1', 'LS-2']) {
+    assert.ok(!snapshotIds(id).includes(DESIGN_SUBSTEP_ID), `${id}: ${snapshotIds(id)}`)
+  }
+})
+
+test('a ui-service item made before the design entry keeps its null snapshot on a later sync', () => {
+  withoutTheFile(() => sync('FinTekkers/ui-service', 6, 'Before the design entry', 'Touches `src/app/page.tsx`.'))
+  assert.equal(itemRow('UI-6').substeps_json, null)
+  sync('FinTekkers/ui-service', 6, 'Renamed after the design entry', 'Touches `src/app/page.tsx`.')
+  assert.equal(itemRow('UI-6').title, 'Renamed after the design entry')
+  assert.equal(itemRow('UI-6').substeps_json, null)
+})
+
+test('an LM item labelled quant gets exactly the quant sub-step and no design sub-step', () => {
+  sync('FinTekkers/ledger-models', 7, 'Define DV01 in the catalog', 'Add the measure definition.', ['quant'])
+  assert.deepEqual(snapshotIds('LM-7'), [SUBSTEP_ID])
 })
 
 test('a valuation-service or ledger-models item with no maths path and no quant label does not (LM-508, VS-169)', () => {
