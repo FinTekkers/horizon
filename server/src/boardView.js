@@ -24,8 +24,23 @@ import { planProgress } from './planProgress.js'
 // HO-879: `repoLinks`, `tokenPages` and a repo's `url` are on GET /api/projects
 // only (the board leaves them off — listProjects' `backends`); a member's items
 // and connect card need them too. A repo's `itemCount` stays the owner's: it counts every project's
-// items, so it is not added here.
-const PROJECT_FIELDS = ['id', 'name', 'enabled', 'unlinked', 'autopilot', 'autopilotEvents', 'definitionsEnabled', 'providerDefaults', 'repoLinks', 'tokenPages']
+// items, so it is not added here. HZ-1035: `runsOnDefault` and
+// `runsOnFarmDefault` sit beside `providerDefaults` — Runs on is a member's
+// to see and save.
+const PROJECT_FIELDS = [
+  'id',
+  'name',
+  'enabled',
+  'unlinked',
+  'autopilot',
+  'autopilotEvents',
+  'definitionsEnabled',
+  'providerDefaults',
+  'runsOnDefault',
+  'runsOnFarmDefault',
+  'repoLinks',
+  'tokenPages',
+]
 const REPO_FIELDS = ['repo', 'prefix', 'backend', 'url']
 
 function pick(source, keys) {

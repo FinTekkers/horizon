@@ -1193,6 +1193,13 @@ if (!db.prepare('PRAGMA table_info(project)').all().some((column) => column.name
   db.exec('ALTER TABLE project ADD COLUMN provider_defaults_json TEXT')
 }
 
+// HZ-1035: the project's default "Runs on", one choiceValues() value, under
+// the per-step overrides above. NULL = the farm default (DEFAULT_PROVIDER and
+// each agent's model), so every existing project routes exactly as before.
+if (!db.prepare('PRAGMA table_info(project)').all().some((column) => column.name === 'runs_on_default')) {
+  db.exec('ALTER TABLE project ADD COLUMN runs_on_default TEXT')
+}
+
 // HZ-535: the PIN-gated switch for a project's own definitions
 // (farm/projects/<slug>/personas.json). Additive and defaulted on: a project
 // with no such file runs exactly as before, and 0 turns every one of them off.

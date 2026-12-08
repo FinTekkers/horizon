@@ -87,6 +87,13 @@ const ROUTES = [
   { spec: '28-deploy-target-overrides', method: 'POST', url: '/api/admin/deploy-targets/pin-site/dry-run', payload: {} },
   { spec: '30-repo-marks', method: 'PUT', url: `/api/projects/${project}/repos/marks`, payload: { repo: 'pin-co/site', noChecks: true, noDeploy: true } },
   { spec: '36-project-step-provider', method: 'PUT', url: `/api/projects/${project}/step-providers/0`, payload: { provider: 'muse' } },
+  // HZ-1035: Settings → Runs on's one Save.
+  {
+    spec: '36-project-step-provider',
+    method: 'PUT',
+    url: `/api/projects/${project}/runs-on`,
+    payload: { changes: [{ target: 'default', from: 'default', to: 'muse' }] },
+  },
   { spec: '56-project-definitions', method: 'POST', url: `/api/projects/${project}/definitions-enabled`, payload: { enabled: false } },
 ]
 
@@ -112,7 +119,7 @@ function snapshot() {
 }
 
 test('the table names every route of every trimmed e2e spec', () => {
-  assert.equal(ROUTES.length, 12)
+  assert.equal(ROUTES.length, 13)
   assert.deepEqual([...new Set(ROUTES.map((r) => r.spec))], SPECS)
 })
 

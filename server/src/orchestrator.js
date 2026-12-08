@@ -85,6 +85,7 @@ import {
   stepSlug,
   providerDefaultsFromRow,
   resolveStepProviders,
+  runsOnDefaultFromRow,
   staleStepChoices,
   approvedPlanCheck,
   currentRunPlan,
@@ -1920,10 +1921,12 @@ export function kick(id, opts = {}) {
 }
 
 // HZ-422: the step's "Runs on" choices as the farm is sent them — the item's,
-// else the project's default.
+// else the project's step override, else (HZ-1035) the project's default.
 function stepChoicesFor(item) {
-  const project = hasNoProject(db, item.project_id) ? null : db.prepare('SELECT provider_defaults_json FROM project WHERE id = ?').get(item.project_id)
-  return resolveStepProviders(item.providerChoices, providerDefaultsFromRow(project))
+  const project = hasNoProject(db, item.project_id)
+    ? null
+    : db.prepare('SELECT provider_defaults_json, runs_on_default FROM project WHERE id = ?').get(item.project_id)
+  return resolveStepProviders(item.providerChoices, providerDefaultsFromRow(project), runsOnDefaultFromRow(project))
 }
 
 // HZ-662: true while the item's project refuses dispatch. Writes the item's
@@ -2832,7 +2835,7 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
     hasNoProject(db, item.project_id)
       ? null
       : db
-          .prepare('SELECT id, name, provider_defaults_json, definitions_enabled, isolation, github_token_ref, run_user FROM project WHERE id = ?')
+          .prepare('SELECT id, name, provider_defaults_json, runs_on_default, definitions_enabled, isolation, github_token_ref, run_user FROM project WHERE id = ?')
           .get(item.project_id)
   // HZ-188: an implement run on a PR GitHub reports as conflicted (a
   // resolve-conflicts escalation, or any other send-back while main has moved
@@ -2885,7 +2888,7 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
       // usage-limit fallback overrides this task's copy only — the stored
       // choice is never rewritten.
       providerChoices: {
-        ...resolveStepProviders(item.providerChoices, providerDefaultsFromRow(project)),
+        ...resolveStepProviders(item.providerChoices, providerDefaultsFromRow(project), runsOnDefaultFromRow(project)),
         ...(runsOn ? { [stepIndex]: entryKey(runsOn) } : {}),
       },
       ...releaseFields,

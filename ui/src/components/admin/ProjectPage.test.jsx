@@ -1,7 +1,7 @@
 // HZ-764 metric 3: a project's Agents tab lists only the steps whose "Runs on"
-// overrides the default; the Settings tab still lists every step, through the
-// same component and the same save. Also the repository page's long help sits
-// behind More.
+// overrides the default. HZ-1035: the Settings tab no longer lists every step —
+// it is the Runs on form (ProjectRunsOn.test.jsx). Also the repository page's
+// long help sits behind More.
 
 import { expect, test, vi, afterEach } from 'vitest'
 import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
@@ -14,6 +14,7 @@ vi.mock('../../api', () => ({
   setProjectDefinitionsEnabled: vi.fn(),
   setProjectVisualPagesEnabled: vi.fn(),
   setProjectStepProvider: vi.fn(async () => ({ ok: true })),
+  setProjectRunsOn: vi.fn(async () => ({ ok: true })),
   addRepoToProject: vi.fn(),
   disconnectRepo: vi.fn(),
   fixRepoWebhook: vi.fn(),
@@ -64,14 +65,15 @@ test('with one step overriding the default, the Agents tab lists that step and n
   await waitFor(() => expect(api.setProjectStepProvider).toHaveBeenCalledWith(4, OVERRIDDEN.index, 'claude'))
 })
 
-test('with no override the Agents tab says every step uses the default; Settings lists every step', () => {
+test('with no override the Agents tab says every step uses the default; Settings shows the Runs on form, no per-step select', () => {
   const { rerender } = render(<ProjectPage project={project({})} tab="agents" />)
   expect(runsOn()).toHaveLength(0)
   expect(screen.getByText('Every step uses the default.')).toBeTruthy()
 
   rerender(<ProjectPage project={project({})} tab="settings" />)
-  expect(runsOn().length).toBeGreaterThan(eligible.length)
-  for (const step of eligible) expect(screen.getByLabelText(`Alpha ${step.label} Runs on`)).toBeTruthy()
+  expect(runsOn()).toHaveLength(0)
+  expect(screen.getByRole('combobox', { name: 'Project default provider' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Add override' })).toBeTruthy()
   expect(screen.getByRole('switch', { name: 'Alpha enabled' })).toBeTruthy()
   expect(screen.getByText('Isolation').tagName).toBe('DT')
   expect(screen.getByText('internal').tagName).toBe('DD')

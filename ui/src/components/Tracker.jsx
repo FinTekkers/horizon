@@ -27,6 +27,7 @@ import {
 } from '../../../domain/js/lifecycle.js'
 import { AGENTS, stepAgentToken } from '../domain/agentTokens'
 import { PHASE_ACCENT, PHASE_ACCENT_BG, priorityColor } from '../domain/lifecycle'
+import { choiceLabel } from '../../../domain/js/providers.js'
 import { PERSONAS, PERSONA_AGENT_ROLES, PRIMARY_PERSONA_AGENT, offeredPersonas, personaFor, personaId } from '../domain/personas'
 import { itemStatus, isDependencyBlocked, ruleBlockSummary, queuedToMerge } from '../domain/status'
 import { pauseReason } from '../domain/pauseReason'
@@ -460,7 +461,10 @@ const ALLOWLIST_NOTE_STEPS = new Set([IMPLEMENT_STEP_INDEX, REVIEW_STEP_INDEX])
 function StepProviderPicker({ item, index, status, output, onSetStepProvider }) {
   const saved = item.providerChoices?.[index] ?? 'default'
   // HZ-370: the project's default for this step, used when the item has none.
-  const projectDefault = item.projectProviderDefaults?.[index]
+  // HZ-1035: else the project-wide default, named as such.
+  const stepOverride = item.projectProviderDefaults?.[index]
+  const projectDefault = stepOverride ?? item.projectRunsOnDefault
+  const projectDefaultLabel = choiceLabel(projectDefault)
   // The value being saved, shown until the item's stream carries it back (or
   // the save fails), so the select doesn't flick back to the old value.
   const [pending, setPending] = useState(null)
@@ -487,7 +491,7 @@ function StepProviderPicker({ item, index, status, output, onSetStepProvider }) 
     )
   }
   if (item.activeRun?.step_index === index) {
-    return <div className="step-card__provider">Runs on {PROVIDER_LABELS[saved] ?? PROVIDER_LABELS[projectDefault] ?? 'Claude'}</div>
+    return <div className="step-card__provider">Runs on {PROVIDER_LABELS[saved] ?? projectDefaultLabel ?? 'Claude'}</div>
   }
   if (isAbandoned(item) || !onSetStepProvider) return null
 
@@ -514,7 +518,9 @@ function StepProviderPicker({ item, index, status, output, onSetStepProvider }) 
       >
         {PROVIDER_OPTIONS.map((o) => (
           <option key={o.value} value={o.value}>
-            {o.value === 'default' && PROVIDER_LABELS[projectDefault] ? `Default (${PROVIDER_LABELS[projectDefault]}, project)` : o.label}
+            {o.value === 'default' && projectDefaultLabel
+              ? `Default (${projectDefaultLabel}, ${stepOverride ? 'project' : 'project default'})`
+              : o.label}
           </option>
         ))}
       </select>

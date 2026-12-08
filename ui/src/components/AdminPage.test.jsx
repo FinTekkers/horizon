@@ -28,6 +28,7 @@ vi.mock('../api', () => ({
   revokeApiToken: vi.fn(async () => ({ ok: true })),
   setProjectEnabled: vi.fn(async () => ({ ok: true })),
   setProjectStepProvider: vi.fn(async () => ({ ok: true })),
+  setProjectRunsOn: vi.fn(async () => ({ ok: true })),
   saveRepoChecks: vi.fn(),
   getRepoCheckDefaults: vi.fn(async () => ({
     available: true,
@@ -582,25 +583,31 @@ test('Fix webhook asks to confirm: a cancelled PIN prompt says nothing was saved
 
 // ---- HZ-413: a Task's steps 0-2 take a project default of their own ----
 
-test('Admin shows one select per item kind for the shared first step, and a Task select saves to the Task row', async () => {
+// HZ-1035: Settings → Runs on picks a step from Add override, grouped by kind.
+test('Add override offers the shared first step once per item kind, and a Task override saves to the Task row', async () => {
   const { STEPS, firstStepIndex } = await import('../../../domain/js/lifecycle.js')
   const shared = STEPS[0].label
   const { container } = render(<AdminPage sync={{}} projects={PROJECTS} onBack={() => {}} route={settingsTab(1)} />)
   const alpha = within(projectBlock(container, 'Alpha'))
-  const change = alpha.getByLabelText(`Alpha ${shared} Runs on`)
-  const task = alpha.getByLabelText(`Alpha Task ${shared} Runs on`)
+  fireEvent.click(alpha.getByRole('button', { name: 'Add override' }))
+  const change = within(alpha.getByRole('group', { name: 'Change' })).getByRole('option', { name: shared })
+  const task = within(alpha.getByRole('group', { name: 'Task' })).getByRole('option', { name: `Task ${shared}` })
   expect(change).not.toBe(task)
-  expect(alpha.getByText('Task steps')).toBeTruthy()
   for (const label of ["How we'll verify", 'Guardrails']) {
-    expect(alpha.getByLabelText(`Alpha Task ${label} Runs on`)).toBeTruthy()
+    expect(within(alpha.getByRole('group', { name: 'Task' })).getByRole('option', { name: `Task ${label}` })).toBeTruthy()
   }
 
-  fireEvent.change(task, { target: { value: 'muse' } })
-  fireEvent.click(alpha.getByRole('button', { name: 'Save' }))
+  fireEvent.click(task)
+  fireEvent.change(alpha.getByRole('combobox', { name: `Task ${shared} provider` }), { target: { value: 'muse' } })
+  fireEvent.click(alpha.getByRole('button', { name: 'Save 1 change' }))
+  fireEvent.change(within(document.body).getByLabelText('Gate PIN'), { target: { value: '1234' } })
+  fireEvent.click(within(document.body).getByRole('dialog').querySelector('button[type="submit"]'))
   const taskOutcome = firstStepIndex('task')
   expect(STEPS[taskOutcome].label).toBe(shared)
   expect(STEPS[taskOutcome].itemKind).toBe('task')
-  await waitFor(() => expect(api.setProjectStepProvider).toHaveBeenCalledWith(1, taskOutcome, 'muse'))
+  await waitFor(() =>
+    expect(api.setProjectRunsOn).toHaveBeenCalledWith(1, [{ target: taskOutcome, from: 'default', to: 'muse' }], { pin: '1234' }),
+  )
 })
 
 // ---- HZ-425: each connected repo shows its GitHub default branch ----

@@ -5938,6 +5938,57 @@ export function buildApp({
     },
   )
 
+  // HZ-1035: Admin's one Save for Runs on — the project default and any step
+  // overrides, as the exact list of changes the page's summary shows, behind
+  // one gate PIN (checked before the lookup). All or nothing: an ineligible
+  // step (deploy, a gate) or a bad value is a 400, a `from` another admin's
+  // save has since changed is a 409, and either way nothing is written.
+  const RUNS_ON_VALUE = { type: 'string', enum: ['default', ...choiceValues()] }
+  fastify.put(
+    '/api/projects/:id/runs-on',
+    {
+      config: { scope: 'member:project' },
+      schema: {
+        security: HUMAN_GATE_SECURITY,
+        params: { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } },
+        body: {
+          type: 'object',
+          required: ['changes'],
+          propertyNames: { enum: ['changes'] },
+          properties: {
+            changes: {
+              type: 'array',
+              minItems: 1,
+              // Every override-eligible step, plus the default.
+              maxItems: STEPS.filter((step) => step.kind === 'agent' && step.providerOverrideEligible).length + 1,
+              items: {
+                type: 'object',
+                required: ['target', 'from', 'to'],
+                propertyNames: { enum: ['target', 'from', 'to'] },
+                properties: {
+                  target: { anyOf: [{ type: 'string', enum: ['default'] }, { type: 'integer', minimum: 0 }] },
+                  from: RUNS_ON_VALUE,
+                  to: RUNS_ON_VALUE,
+                },
+              },
+            },
+          },
+        },
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT },
+      },
+    },
+    (request, reply) => {
+      if (!humanAuthorized(request, reply)) return
+      const { id } = request.params
+      const result = store.setProjectRunsOn(id, request.body.changes, actorOf(request))
+      if (result.error === 'not_found') return reply.code(404).send({ error: 'Project not found' })
+      if (result.error === 'stale') return reply.code(409).send({ error: result.error, target: result.target })
+      if (result.error) return reply.code(400).send({ error: result.error, target: result.target })
+      broadcast()
+      return { ok: true, projectId: id, applied: result.applied, runsOnDefault: result.runsOnDefault, providerDefaults: result.providerDefaults }
+    },
+  )
+
   // HZ-274: the WhatsApp kill switch. The concierge forwards
   // 'autopilot off <project>' here; turning Autopilot on or to shadow stays
   // Admin + PIN only. There is no mode field — this route can only write
