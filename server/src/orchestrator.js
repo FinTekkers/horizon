@@ -2032,7 +2032,7 @@ function pickRunsOn(item, stepIndex) {
 // HZ-1024: paused with failFarmRun's pause event, so ui/src/domain/
 // pauseReason.js shows its label. No run, so no attempt is used.
 function pauseForUnavailableProviders(id, err) {
-  db.prepare(`UPDATE work_item SET ${PAUSE_SET}, updated_at = datetime('now') WHERE id = ?`).run(id)
+  writeAgentPause(id)
   addEvent(id, {
     who: 'Horizon',
     text: pauseEventText(REASON.PROVIDERS_UNAVAILABLE, err.message),
@@ -4764,7 +4764,7 @@ export function failFarmRun(runId, error, reason = null, jobView = null, limit =
     return { ok: true, retried: true }
   }
 
-  db.prepare(`UPDATE work_item SET ${PAUSE_SET}, updated_at = datetime('now') WHERE id = ?`).run(id)
+  writeAgentPause(id)
   // HO-843: an owner patch whose Run plan check failed is dropped with every
   // per-command approval: the item stays at Run plan with no Approve card,
   // and the next run writes a plan that needs full approval.
@@ -4789,6 +4789,12 @@ export function failFarmRun(runId, error, reason = null, jobView = null, limit =
   notifyChange()
   emitStepEnded(id)
   return { ok: true }
+}
+
+// The item's pause write, shared by failFarmRun and the unavailable-provider
+// hold (HZ-1024), so both keep paused_at the same way (PAUSE_SET).
+function writeAgentPause(id) {
+  db.prepare(`UPDATE work_item SET ${PAUSE_SET}, updated_at = datetime('now') WHERE id = ?`).run(id)
 }
 
 // The pause event ui/src/domain/pauseReason.js parses (HZ-94), shared by
