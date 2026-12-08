@@ -212,6 +212,8 @@ const SHAPE = {
     rounds: [['at', 'fallbackFrom', 'itemId', 'kind', 'round', 'tool', 'why']],
   },
   features: [['home', 'id', 'name', 'offState', 'process', 'reason', 'state', 'switch', 'whenOff']],
+  // HZ-1023: a list of strings.
+  provider: { notes: null },
 }
 
 // Walks the body against SHAPE: an object's keys must equal the allowlist
@@ -524,4 +526,55 @@ test("HZ-969: farmd's error answer for /farm/design reads unknown", async () => 
     farmFetch: async (path, body, opts) => (path === '/farm/design' ? { error: 'design status unavailable' } : deps.farmFetch(path, body, opts)),
   })
   assert.equal(farmHealth.toPublic(snapshot).design.status, 'unknown')
+})
+
+// ---- HZ-1023: default-provider notes ----
+
+const SENTINEL_VALUE = 'zz-sentinel-9f3'
+const MUSE_APPLIED = { provider: 'muse', reason: 'applied', requested: 'muse' }
+const UNSET = { provider: 'claude', reason: 'env_unset', requested: null }
+// deps whose /farm/status carries `defaultProvider` (omitted when undefined, as an older farmd).
+const withDefaults = (farmdDefault, serverDefault) => ({
+  ...deps,
+  serverDefaultProvider: () => serverDefault,
+  farmFetch: async (path, body, opts) => {
+    const raw = await deps.farmFetch(path, body, opts)
+    return path === '/farm/status' && farmdDefault !== undefined ? { ...raw, default_provider: farmdDefault } : raw
+  },
+})
+const bodyFor = async (d) => {
+  await farmHealth.refreshFarmHealth(d)
+  const res = await get(admin.cookie)
+  assert.equal(res.statusCode, 200)
+  return { text: res.body, body: res.json() }
+}
+
+test('HZ-1023 metric 3: farmd reading Muse off reaches the response as a note naming HORIZON_DEFAULT_PROVIDER and Muse off', async () => {
+  const { body } = await bodyFor(withDefaults({ provider: 'claude', reason: 'provider_off', requested: 'muse' }, UNSET))
+  assert.match(body.provider.notes[0], /HORIZON_DEFAULT_PROVIDER/)
+  assert.match(body.provider.notes[0], /Muse is off/)
+})
+
+test('HZ-1023 metric 4: an unknown value is a note on the page, and the value never reaches the body', async () => {
+  const { resolveDefaultProvider } = await import('../../domain/js/providers.js')
+  const server = resolveDefaultProvider({ HORIZON_DEFAULT_PROVIDER: SENTINEL_VALUE })
+  const { text, body } = await bodyFor(withDefaults({ provider: SENTINEL_VALUE, reason: 'unknown_value', requested: SENTINEL_VALUE }, server))
+  assert.deepEqual(body.provider.notes, ['Server: HORIZON_DEFAULT_PROVIDER is not a known provider. Steps run on Claude.'])
+  assert.ok(!text.includes(SENTINEL_VALUE), 'the env value reached the body')
+})
+
+test('HZ-1023 metric 5: different resolved defaults warn; a farmd that is down or too old to say gives no warning', async () => {
+  const mismatch = 'Farmd and the server resolve different HORIZON_DEFAULT_PROVIDER defaults: farmd Claude, server Muse.'
+  assert.deepEqual((await bodyFor(withDefaults(UNSET, MUSE_APPLIED))).body.provider.notes, [mismatch])
+  assert.deepEqual((await bodyFor(withDefaults(MUSE_APPLIED, MUSE_APPLIED))).body.provider.notes, [])
+  assert.deepEqual((await bodyFor(withDefaults(undefined, MUSE_APPLIED))).body.provider.notes, [], 'an older farmd with no default_provider key')
+  const down = { ...withDefaults(UNSET, MUSE_APPLIED), farmFetch: async () => Promise.reject(new Error('connect ECONNREFUSED')) }
+  assert.deepEqual((await bodyFor(down)).body.provider.notes, [], 'farmd down')
+})
+
+test('HZ-1023 guardrail 1: unset on both sides, no notes and the same overall state as before', async () => {
+  const before = await farmHealth.collectOnce(deps)
+  const { body } = await bodyFor(withDefaults(UNSET, UNSET))
+  assert.deepEqual(body.provider.notes, [])
+  assert.deepEqual([body.state, body.reason], [before.state, before.reason])
 })

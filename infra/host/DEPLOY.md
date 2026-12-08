@@ -1072,6 +1072,46 @@ Detection runs in the background with a 2 s limit per check, so it never holds
 up startup. A check that fails or runs slow reads off with a reason. While
 farmd is down, its rows read off, "farmd did not answer".
 
+### Default provider (HZ-1023)
+
+`HORIZON_DEFAULT_PROVIDER=muse` moves every **new** step's default provider to
+Muse, `providerLocked` steps included (deploy, implement with no choice, the
+conflict resolver). `domain/providers.json` is not edited and its `default`
+stays `claude`. A step already running keeps the provider it started on.
+Claude Design rounds and their probe pin Claude in code and stay on it, so
+farmd's boot check still checks the Claude login too.
+
+Unlike the switches above, this one lives in **both** files: farmd dispatches
+the steps, and the server picks the usage-limit chain's first model.
+
+```bash
+# 0. Muse must actually run here first. Sandboxed Muse shell calls fail on
+#    this host under AppArmor (user namespaces); every step would fail.
+# 1. The same line in both files.
+echo 'HORIZON_DEFAULT_PROVIDER=muse' | sudo tee -a /etc/horizon/farm.env /etc/horizon/server.env >/dev/null
+# 2. Restart both.
+sudo systemctl restart horizon-farm horizon-server
+```
+
+- **Muse off.** If the feature registry reads Muse off (its `FARM_MUSE_BIN`
+  does not resolve), steps run on Claude and Farm health says why, naming
+  `HORIZON_DEFAULT_PROVIDER`.
+- **Unknown value.** Any value that is not a provider in `domain/providers.json`
+  (matched exactly, after trimming) runs Claude. farmd and the server each log
+  one line naming the variable, never its value, and Farm health shows it.
+- **Drift.** When farmd and the server resolve different defaults, Farm
+  health goes amber with a mismatch warning. Fix the file that is wrong and
+  restart its service.
+- **`FARM_PROVIDER` is unchanged.** Set, it still wins on unlocked steps. A
+  locked step still refuses a bare `FARM_PROVIDER` that differs from the
+  resolved default, so with this variable set leave `FARM_PROVIDER` unset or
+  equal to it.
+- **Web guidance repos.** Muse cannot load the Modern Web Guidance skills
+  (HZ-930), so a marked repo's implement step is refused on Muse, as it is
+  today when Muse is picked for it. Pick Claude for that step in Runs on.
+- **Rollback.** Remove the line from both files and restart both services.
+  Every new step is back on Claude; nothing in the database changes.
+
 ## 3. Confirm the repo is pull-only
 
 `/opt/horizon` must be able to `git fetch`/`checkout` from `origin`, but must

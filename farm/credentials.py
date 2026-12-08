@@ -72,6 +72,8 @@ TENANT_FORWARD = frozenset(
         # step_agent posts its result to farmd on 127.0.0.1:FARM_PORT.
         "FARM_PORT",
         "FARM_PROVIDER",
+        # HZ-1023: without it a tenant step would stay on claude.
+        "HORIZON_DEFAULT_PROVIDER",
         "FARM_RUNNER",
         "FARM_CLAUDE_BIN",
         "FARM_MODEL_OVERRIDE",

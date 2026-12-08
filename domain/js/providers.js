@@ -106,8 +106,20 @@ export const PROVIDERS = Object.freeze(
   ),
 )
 
-// The provider a step runs on when nobody chose one.
+// The catalogue's default: the provider a step runs on when nobody chose one
+// and HORIZON_DEFAULT_PROVIDER does not apply. It also keys the personas
+// `models` block, whatever the resolved default below is.
 export const DEFAULT_PROVIDER = source.default
+
+// HZ-1023: the env switch that moves every new step's default provider, and
+// why resolveDefaultProvider() answered what it did. The reason ids are not
+// step-failure reasons, so they are not in domain/reasons.json.
+export const DEFAULT_PROVIDER_ENV = 'HORIZON_DEFAULT_PROVIDER'
+export const REASON_ENV_UNSET = 'env_unset'
+export const REASON_APPLIED = 'applied'
+export const REASON_PROVIDER_OFF = 'provider_off'
+export const REASON_UNKNOWN_VALUE = 'unknown_value'
+export const DEFAULT_PROVIDER_REASONS = Object.freeze([REASON_ENV_UNSET, REASON_APPLIED, REASON_PROVIDER_OFF, REASON_UNKNOWN_VALUE])
 
 // HZ-422: the models a step falls back through when the one it runs on hits a
 // usage limit, as frozen { provider, model } in declared order. Empty when
@@ -181,4 +193,53 @@ export function choiceLabel(value, providers = PROVIDERS) {
   if (!choice) return null
   const { label } = find(providers, choice.provider)
   return choice.model ? `${label} · ${modelLabel(choice.provider, choice.model, providers)}` : label
+}
+
+// HZ-1023: the provider a new step runs on when nobody chose one, as
+// { provider, reason, requested }. HORIZON_DEFAULT_PROVIDER, trimmed and
+// matched exactly, names a declared provider. `featureStates` maps a
+// domain/features.json feature id to its 'on'/'off' state; a provider whose
+// feature (the entry whose id is the provider's name) reads 'off' is not
+// applied. A provider with no state there is not off. Unset or blank, an
+// unknown name, or a provider that is off all give the catalogue default.
+// `requested` is the provider the env names, or null when it is unset or
+// unknown, so a caller never holds the raw value. domain/py/providers.py's
+// resolve_default_provider is the twin; domain/fixtures/default-provider-cases
+// .json drives both. `env` is read only when this is called, never at import:
+// ui/src imports this module too.
+export function resolveDefaultProvider(env = process.env, featureStates = {}, providers = PROVIDERS, fallback = DEFAULT_PROVIDER) {
+  const value = env && Object.hasOwn(env, DEFAULT_PROVIDER_ENV) ? env[DEFAULT_PROVIDER_ENV] : undefined
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (!name) return { provider: fallback, reason: REASON_ENV_UNSET, requested: null }
+  if (!find(providers, name)) return { provider: fallback, reason: REASON_UNKNOWN_VALUE, requested: null }
+  const state = featureStates && Object.hasOwn(featureStates, name) ? featureStates[name] : undefined
+  if (state === 'off') return { provider: fallback, reason: REASON_PROVIDER_OFF, requested: name }
+  return { provider: name, reason: REASON_APPLIED, requested: name }
+}
+
+// HZ-1023: the one Farm health sentence for a resolution that did not apply,
+// or null. `where` says whose env it was ("Farmd", "Server"). Only the
+// variable's NAME and catalogue labels appear, never the env value.
+export function defaultProviderNote(resolution, where, providers = PROVIDERS) {
+  const label = (name) => find(providers, name)?.label ?? null
+  const runs = label(resolution?.provider)
+  if (!runs) return null
+  if (resolution.reason === REASON_UNKNOWN_VALUE) {
+    return `${where}: ${DEFAULT_PROVIDER_ENV} is not a known provider. Steps run on ${runs}.`
+  }
+  const asked = label(resolution.requested)
+  if (resolution.reason === REASON_PROVIDER_OFF && asked) {
+    return `${where}: ${DEFAULT_PROVIDER_ENV} asks for ${asked}, but ${asked} is off in the feature registry. Steps run on ${runs}.`
+  }
+  return null
+}
+
+// HZ-1023: the Farm health warning when farmd and the server resolve
+// different defaults (their env files disagree), or null when they agree.
+export function defaultProviderMismatchNote(farmd, server, providers = PROVIDERS) {
+  const label = (name) => find(providers, name)?.label ?? null
+  const a = label(farmd?.provider)
+  const b = label(server?.provider)
+  if (!a || !b || farmd.provider === server.provider) return null
+  return `Farmd and the server resolve different ${DEFAULT_PROVIDER_ENV} defaults: farmd ${a}, server ${b}.`
 }

@@ -1,0 +1,93 @@
+{
+  "$comment": "HZ-1023. One case table for HORIZON_DEFAULT_PROVIDER, asserted by server/test/domain-default-provider.test.mjs (resolveDefaultProvider) and farm/tests/test_default_provider.py (resolve_default_provider, farm/config.py's default_provider() and agent_runner._selected_provider), so all three resolve a new step's default the same way. `featureStates` is the feature registry's on/off per feature id (domain/features.json). Each `dispatch` row is one agent_runner call: `locked` is provider_locked, `explicit` the provider= name passed in code (a persona, a choice or Claude Design's pin), `farmProvider` a bare FARM_PROVIDER; `expect` is the provider that runs, or \"refused\". The sentinel value must never appear in a log or a Farm health body.",
+  "sentinel": "zz-sentinel-9f3",
+  "cases": [
+    {
+      "name": "unset: every step stays on the catalogue default",
+      "env": {},
+      "featureStates": { "muse": "on" },
+      "expect": { "provider": "claude", "reason": "env_unset", "requested": null },
+      "dispatch": [
+        { "locked": false, "explicit": null, "farmProvider": null, "expect": "claude" },
+        { "locked": true, "explicit": null, "farmProvider": null, "expect": "claude" },
+        { "locked": false, "explicit": null, "farmProvider": "muse", "expect": "muse" },
+        { "locked": true, "explicit": null, "farmProvider": "muse", "expect": "refused" },
+        { "locked": true, "explicit": "muse", "farmProvider": null, "expect": "refused" },
+        { "locked": true, "explicit": "claude", "farmProvider": null, "expect": "claude" },
+        { "locked": false, "explicit": "muse", "farmProvider": null, "expect": "muse" }
+      ]
+    },
+    {
+      "name": "blank: reads as unset",
+      "env": { "HORIZON_DEFAULT_PROVIDER": "   " },
+      "featureStates": { "muse": "on" },
+      "expect": { "provider": "claude", "reason": "env_unset", "requested": null },
+      "dispatch": [{ "locked": true, "explicit": null, "farmProvider": null, "expect": "claude" }]
+    },
+    {
+      "name": "muse with Muse on: new and locked steps run Muse",
+      "env": { "HORIZON_DEFAULT_PROVIDER": "muse" },
+      "featureStates": { "muse": "on" },
+      "expect": { "provider": "muse", "reason": "applied", "requested": "muse" },
+      "dispatch": [
+        { "locked": false, "explicit": null, "farmProvider": null, "expect": "muse" },
+        { "locked": true, "explicit": null, "farmProvider": null, "expect": "muse" },
+        { "locked": true, "explicit": "claude", "farmProvider": null, "expect": "claude" },
+        { "locked": true, "explicit": "muse", "farmProvider": null, "expect": "muse" },
+        { "locked": false, "explicit": "claude", "farmProvider": null, "expect": "claude" },
+        { "locked": true, "explicit": null, "farmProvider": "muse", "expect": "muse" }
+      ]
+    },
+    {
+      "name": "muse with Muse off in the registry: claude",
+      "env": { "HORIZON_DEFAULT_PROVIDER": "muse" },
+      "featureStates": { "muse": "off" },
+      "expect": { "provider": "claude", "reason": "provider_off", "requested": "muse" },
+      "dispatch": [
+        { "locked": false, "explicit": null, "farmProvider": null, "expect": "claude" },
+        { "locked": true, "explicit": null, "farmProvider": null, "expect": "claude" }
+      ]
+    },
+    {
+      "name": "unknown value: claude",
+      "env": { "HORIZON_DEFAULT_PROVIDER": "zz-sentinel-9f3" },
+      "featureStates": { "muse": "on" },
+      "expect": { "provider": "claude", "reason": "unknown_value", "requested": null },
+      "dispatch": [
+        { "locked": false, "explicit": null, "farmProvider": null, "expect": "claude" },
+        { "locked": true, "explicit": null, "farmProvider": null, "expect": "claude" }
+      ]
+    },
+    {
+      "name": "padded: trimmed, then applied",
+      "env": { "HORIZON_DEFAULT_PROVIDER": " muse " },
+      "featureStates": { "muse": "on" },
+      "expect": { "provider": "muse", "reason": "applied", "requested": "muse" },
+      "dispatch": [{ "locked": false, "explicit": null, "farmProvider": null, "expect": "muse" }]
+    },
+    {
+      "name": "wrong case: matched exactly, so unknown",
+      "env": { "HORIZON_DEFAULT_PROVIDER": "Muse" },
+      "featureStates": { "muse": "on" },
+      "expect": { "provider": "claude", "reason": "unknown_value", "requested": null },
+      "dispatch": [{ "locked": false, "explicit": null, "farmProvider": null, "expect": "claude" }]
+    },
+    {
+      "name": "both set: FARM_PROVIDER keeps its precedence on unlocked steps, and a locked step still refuses it",
+      "env": { "HORIZON_DEFAULT_PROVIDER": "muse" },
+      "featureStates": { "muse": "on" },
+      "expect": { "provider": "muse", "reason": "applied", "requested": "muse" },
+      "dispatch": [
+        { "locked": false, "explicit": null, "farmProvider": "claude", "expect": "claude" },
+        { "locked": true, "explicit": null, "farmProvider": "claude", "expect": "refused" }
+      ]
+    },
+    {
+      "name": "claude named explicitly: applied, nothing moves",
+      "env": { "HORIZON_DEFAULT_PROVIDER": "claude" },
+      "featureStates": { "muse": "off" },
+      "expect": { "provider": "claude", "reason": "applied", "requested": "claude" },
+      "dispatch": [{ "locked": true, "explicit": null, "farmProvider": null, "expect": "claude" }]
+    }
+  ]
+}
