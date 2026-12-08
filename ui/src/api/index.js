@@ -33,6 +33,7 @@ export const {
   setProjectDefinitionsEnabled,
   setProjectVisualPagesEnabled,
   setProjectStepProvider,
+  setProjectRunsOn,
   saveToken,
   createProject,
   addRepoToProject,

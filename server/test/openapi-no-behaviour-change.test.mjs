@@ -358,7 +358,10 @@ test('the document is small enough that no internal surface slipped in', () => {
   // HZ-992 (4 Dec 2026): 164.3 KB on main; its two approved owner-only
   // project-agent conversation routes add 2.9 KB (167.3 KB), so the line
   // moves to 170 KB. Its three /api/farm routes are internal and not published.
+  // HZ-1035 (8 Dec 2026): 169.1 KB on main; its one approved Runs on route
+  // (PUT /api/projects/:id/runs-on) adds 2.4 KB (171.5 KB), so the line moves
+  // to 175 KB.
   const bytes = Buffer.byteLength(JSON.stringify(spec))
   assert.ok(bytes > 5_000, `the document is only ${bytes} bytes — it is probably empty`)
-  assert.ok(bytes < 170_000, `the document is ${bytes} bytes; check what was added`)
+  assert.ok(bytes < 175_000, `the document is ${bytes} bytes; check what was added`)
 })

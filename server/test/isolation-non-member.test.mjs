@@ -399,6 +399,7 @@ const WRITE_CASES = {
   'PUT /api/tenant/projects/:id/repos/checks': { expect: '404', url: `/api/tenant/projects/${A}/repos/checks`, body: { repo: REPO_A, test: 'npm test' }, owner: 404 },
   'PUT /api/projects/:id/repos/marks': { expect: '404', url: `/api/projects/${A}/repos/marks`, body: { repo: REPO_A, noDeploy: true }, owner: 200 },
   'PUT /api/projects/:id/step-providers/:stepIndex': { expect: '404', url: `/api/projects/${A}/step-providers/0`, body: { provider: 'default' }, owner: 200 },
+  'PUT /api/projects/:id/runs-on': { expect: '404', url: `/api/projects/${A}/runs-on`, body: { changes: [{ target: 0, from: 'default', to: 'claude' }] }, owner: 200 },
   // 409 validation_in_progress: the owner's walk holds the slot, as a real run spawns the farm's checks.
   'POST /api/projects/:id/validate': { expect: '404', url: `/api/projects/${A}/validate`, body: {}, owner: 409 },
   // An unknown file: a real one would commit to this checkout's farm/ dir.
