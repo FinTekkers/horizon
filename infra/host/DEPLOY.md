@@ -1072,6 +1072,34 @@ Detection runs in the background with a 2 s limit per check, so it never holds
 up startup. A check that fails or runs slow reads off with a reason. While
 farmd is down, its rows read off, "farmd did not answer".
 
+## 2r. Skip providers this box can't run (HZ-1024)
+
+Two env variables stop steps spending retries on a provider the box can never
+run (Muse with no binary, say). They are not `domain/features.json` switches:
+unlike those, **both** live in **both** homes.
+
+| Variable | Meaning |
+|---|---|
+| `HORIZON_PROVIDERS_OFF` | Comma list of provider names this box can't run, e.g. `muse`. Trimmed, case-insensitive; an unknown name is ignored. A provider not listed is on. |
+| `HORIZON_CHAIN_SKIP_UNAVAILABLE` | Turns the skip on. **Any non-empty value enables it, `0` included.** Unset or empty: nothing changes. |
+
+With the skip on, the server's step chain (the owner's "Runs on" choice, then
+`fallbackChain`) drops every listed provider before it picks a model, and the
+farm's model-unavailable fallback never retries on one. Each skip is one log
+line naming the provider and `listed in HORIZON_PROVIDERS_OFF` —
+`journalctl -u horizon-server` (`chain skip: …`) and the agent log
+(`model unavailable: skipped …`). Nothing shows on screen. When every provider
+a step may use is off — or a provider-locked step's one provider is — the item
+pauses, "No provider this box can run", and no attempt is used; it never
+switches to another provider.
+
+**Set both variables in `/etc/horizon/server.env` and `/etc/horizon/farm.env`
+together, or in neither.** With only one unit set, the server and the farm
+choose providers differently. Ship with both unset, then set both and restart
+`horizon-server` and `horizon-farm`. Off switch: unset
+`HORIZON_CHAIN_SKIP_UNAVAILABLE` in both files and restart both; an item paused
+for no provider resumes once a provider is on.
+
 ## 3. Confirm the repo is pull-only
 
 `/opt/horizon` must be able to `git fetch`/`checkout` from `origin`, but must

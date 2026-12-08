@@ -202,7 +202,8 @@ import {
   waitForStoredResults,
 } from './storedTestResults.js'
 import { declares } from '../../domain/js/providers.js'
-import { chainHead, effectiveChain, entryKey, entryLabel, formatResetTime, pickModel, resetMs } from './usageLimits.js'
+import { chainHead, effectiveChain, entryKey, entryLabel, formatResetTime, pickModel, resetMs, skipUnavailable } from './usageLimits.js'
+import { chainSkipEnabled, providerState } from '../../domain/js/providerRegistry.js'
 import {
   deployUnsupportedReason,
   hasGithubIssue,
@@ -255,6 +256,10 @@ const heldForDeploy = new Map()
 // item's event is written once per new reason, not on every kick. Memory-only:
 // a restart writes it once more. Cleared when the reason clears.
 const isolationHolds = new Map()
+
+// HZ-1024: "<item id>:<step index>" -> the providers its chain last skipped,
+// so a skip is logged once, not on every kick of the same step. Memory-only.
+const chainSkipsLogged = new Map()
 
 // HZ-422: item id -> the timer that kicks it once its usage-limit wait ends.
 // Memory-only: boot's rearmUsageWaits() arms them again from the column.
@@ -1864,6 +1869,7 @@ export function kick(id, opts = {}) {
   const attempt = next.attempt
   const autoRetryCount = next.keepsAttempt ? next.autoRetryCount : opts.autoRetryCount || 0
   const toFarm = FARM_URL && FARM_STEP_INDEXES.has(stepIndex)
+  const picksModel = stepPicksModel(step, toFarm)
   // HZ-570: review waits for the implement run's test results while farmd may
   // still deliver them, and re-runs the checks if a restart lost them.
   if (toFarm && stepIndex === REVIEW_STEP_INDEX && holdForTestResults(id, attempt, opts)) return
@@ -1875,7 +1881,14 @@ export function kick(id, opts = {}) {
   // None free: the item waits for the earliest reset, and no run is written,
   // so no attempt is used.
   // HO-837: nor for a code-run step, which calls no model.
-  const pick = toFarm && step.runsIn !== 'job' && !step.codeRun ? pickRunsOn(item, stepIndex) : null
+  // HZ-1024: every provider it may run on is off on this box — paused, and
+  // no run is written.
+  const picked = picksModel ? pickRunsOn(item, stepIndex) : { pick: null }
+  if (picked.held) {
+    dispatching.delete(id)
+    return
+  }
+  const { pick } = picked
   if (pick?.waitUntilMs != null) {
     dispatching.delete(id)
     waitForUsageReset(id, step, pick.waitUntilMs)
@@ -1943,25 +1956,90 @@ function holdForIsolation(id, item) {
   return true
 }
 
+// HZ-422/HO-837: whether a dispatch of this step picks a model — a farm step
+// that is neither a job nor a code run. The one filter for the chain pick and
+// its unavailable-provider hold (HZ-1024), so the two cannot drift.
+function stepPicksModel(step, toFarm) {
+  return Boolean(toFarm) && step.runsIn !== 'job' && !step.codeRun
+}
+
+// HZ-1024: every provider a step may run on is off on this box. `skipped` is
+// [{ entry, reason }] in chain order; the message names each provider once.
+export class ProvidersUnavailableError extends Error {
+  constructor(skipped) {
+    const names = [...new Set(skipped.map((s) => s.entry.provider))]
+    super(`every provider this step may run on is off on this box: ${names.join(', ')}`)
+    this.name = 'ProvidersUnavailableError'
+    this.skipped = skipped
+  }
+}
+
 // HZ-422: the models one step may run on, in order — its "Runs on" choice
 // first, then domain/providers.json's fallbackChain. Throws if the chain
 // cannot be built. Shared by pickRunsOn and releaseUsageWait (HZ-713).
-function stepChain(item, stepIndex) {
+// HZ-1024: with HORIZON_CHAIN_SKIP_UNAVAILABLE set, every entry whose provider
+// is off (domain/js/providerRegistry.js) is dropped and logged; none left
+// throws ProvidersUnavailableError, never an empty chain. Unset: unchanged.
+// Exported for tests.
+export function stepChain(item, stepIndex) {
   const step = STEPS[stepIndex]
-  return effectiveChain(chainHead(stepChoicesFor(item)[stepIndex], step), step)
+  const chain = effectiveChain(chainHead(stepChoicesFor(item)[stepIndex], step), step)
+  if (!chainSkipEnabled()) return chain
+  const result = skipUnavailable(chain, (name) => providerState(name))
+  logChainSkips(item.id, stepIndex, result.skipped)
+  if (result.chain.length === 0) throw new ProvidersUnavailableError(result.skipped)
+  return result.chain
+}
+
+// One line per skipped provider, once per item step until the set changes.
+// Names the provider and the registry's reason only — the reason names env
+// variables, never their values or a path.
+function logChainSkips(id, stepIndex, skipped) {
+  const key = `${id}:${stepIndex}`
+  const byProvider = new Map()
+  for (const { entry, reason } of skipped) if (!byProvider.has(entry.provider)) byProvider.set(entry.provider, reason)
+  const seen = [...byProvider.keys()].join(',')
+  if (!seen) {
+    chainSkipsLogged.delete(key)
+    return
+  }
+  if (chainSkipsLogged.get(key) === seen) return
+  chainSkipsLogged.set(key, seen)
+  for (const [provider, reason] of byProvider) console.warn(`chain skip: ${id} step ${stepIndex} skipped ${provider} (${reason})`)
 }
 
 // HZ-422: pickModel() over this step's chain — its "Runs on" choice first,
-// then domain/providers.json's fallbackChain — against the limits active now.
-// null (today's routing, no fallback) if the chain cannot be built, so a bad
-// model table never strands the item mid-dispatch.
+// then domain/providers.json's fallbackChain — against the limits active now,
+// as { pick }. pick is null (today's routing, no fallback) if the chain
+// cannot be built, so a bad model table never strands the item mid-dispatch.
+// HZ-1024: the one owner of ProvidersUnavailableError — the item is paused
+// and { held: true } comes back, so dispatch writes no run.
 function pickRunsOn(item, stepIndex) {
+  let chain
   try {
-    return pickModel(stepChain(item, stepIndex), activeModelLimits(Date.now()), Date.now())
+    chain = stepChain(item, stepIndex)
   } catch (err) {
+    if (err instanceof ProvidersUnavailableError) {
+      pauseForUnavailableProviders(item.id, err)
+      return { held: true }
+    }
     console.warn(`usage limits: no fallback chain for ${item.id} step ${stepIndex}: ${err.message}`)
-    return null
+    return { pick: null }
   }
+  return { pick: pickModel(chain, activeModelLimits(Date.now()), Date.now()) }
+}
+
+// HZ-1024: paused with failFarmRun's pause event, so ui/src/domain/
+// pauseReason.js shows its label. No run, so no attempt is used.
+function pauseForUnavailableProviders(id, err) {
+  db.prepare(`UPDATE work_item SET ${PAUSE_SET}, updated_at = datetime('now') WHERE id = ?`).run(id)
+  addEvent(id, {
+    who: 'Horizon',
+    text: pauseEventText(REASON.PROVIDERS_UNAVAILABLE, err.message),
+    color: '#9C333E',
+    initials: 'HZ',
+  })
+  notifyChange()
 }
 
 function waitForUsageReset(id, step, untilMs) {
@@ -4693,15 +4771,9 @@ export function failFarmRun(runId, error, reason = null, jobView = null, limit =
   const droppedPatch = run.step_index === RUN_PLAN_STEP_INDEX && dropCommandPatch(id)
   // HZ-333: a resume re-queues the item rather than reusing this release.
   if (run.step_index === DEPLOY_STEP_INDEX) deployQueue.endDeployEntry(id, 'failed')
-  // Mirrors the `(${reason})` tag already used for the auto-retrying event
-  // above — empty when reason is null, so the untagged wording below stays
-  // byte-identical to what existing consumers already parse (HZ-94).
-  const reasonTag = reason != null ? ` (${reason})` : ''
   addEvent(id, {
     who: 'Horizon',
-    text: retryable
-      ? `agent step failed${reasonTag}: ${cause} — auto-retry budget (${AUTO_RETRY_CAP}) exhausted; item paused, resume to retry`
-      : `agent step failed${reasonTag}: ${cause} — item paused; resume to retry`,
+    text: pauseEventText(reason, cause, retryable ? AUTO_RETRY_CAP : null),
     color: '#9C333E',
     initials: 'HZ',
     detail,
@@ -4717,6 +4789,18 @@ export function failFarmRun(runId, error, reason = null, jobView = null, limit =
   notifyChange()
   emitStepEnded(id)
   return { ok: true }
+}
+
+// The pause event ui/src/domain/pauseReason.js parses (HZ-94), shared by
+// failFarmRun and the unavailable-provider hold (HZ-1024). The `(${reason})`
+// tag mirrors the auto-retrying event's — empty when reason is null, so the
+// untagged wording stays byte-identical to what existing consumers parse.
+// `exhaustedCap` set: the auto-retry budget ran out.
+function pauseEventText(reason, cause, exhaustedCap = null) {
+  const reasonTag = reason != null ? ` (${reason})` : ''
+  return exhaustedCap != null
+    ? `agent step failed${reasonTag}: ${cause} — auto-retry budget (${exhaustedCap}) exhausted; item paused, resume to retry`
+    : `agent step failed${reasonTag}: ${cause} — item paused; resume to retry`
 }
 
 // HO-838: name caps — same as farm/preflight.py DRIFT_NAMES_MAX / DRIFT_NAME_MAX.

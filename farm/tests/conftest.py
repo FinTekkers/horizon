@@ -130,6 +130,10 @@ os.environ.pop("ANTHROPIC_API_KEY", None)
 # HZ-192: the operator's emergency model override would change every model the
 # suite asserts. Tests that exercise it set it themselves.
 os.environ.pop("FARM_MODEL_OVERRIDE", None)
+# HZ-1024: a host unit's provider off-list and chain-skip switch would reroute
+# every model-unavailable fallback the suite asserts. Tests set them themselves.
+os.environ.pop("HORIZON_PROVIDERS_OFF", None)
+os.environ.pop("HORIZON_CHAIN_SKIP_UNAVAILABLE", None)
 # HZ-569: this suite runs inside a check, which tags it with the check's run
 # id (farm/run_reaper.py). A test run_checks() that inherited that tag would
 # be a nested run of the outer check, and a timeout in it would reap the

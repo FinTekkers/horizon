@@ -10,6 +10,7 @@
 
 import { DEFAULT_PROVIDER, FALLBACK_CHAIN, PROVIDERS, defaultModel, modelLabel, parseChoice } from '../../domain/js/providers.js'
 import { modelAgentForStep, resolveModel } from '../../domain/js/personas.js'
+import { PROVIDER_OFF } from '../../domain/js/providerRegistry.js'
 
 // A limit whose reset time is missing, unparseable or already past waits this
 // long — never 0, so no limit can turn into an immediate retry loop.
@@ -47,6 +48,22 @@ export function chainHead(choiceValue, step) {
 export function effectiveChain(head, step, chain = FALLBACK_CHAIN) {
   if (step.providerLocked || !step.providerOverrideEligible) return [head]
   return [head, ...chain.filter((entry) => entryKey(entry) !== entryKey(head))]
+}
+
+// HZ-1024: the chain without the entries whose provider the box can't run, in
+// order — the head stays first unless it is off itself. `stateOf` maps a
+// provider name to { state, reason } (domain/js/providerRegistry.js).
+// `skipped` lists each dropped entry with its reason; an empty `chain` means
+// every entry was off, which the caller must refuse, never dispatch.
+export function skipUnavailable(chain, stateOf) {
+  const kept = []
+  const skipped = []
+  for (const entry of chain) {
+    const { state, reason } = stateOf(entry.provider)
+    if (state === PROVIDER_OFF) skipped.push({ entry, reason })
+    else kept.push(entry)
+  }
+  return { chain: kept, skipped }
 }
 
 // The first chain entry with no limit active at nowMs, as { entry } — plus

@@ -100,3 +100,113 @@ def test_all_candidates_unavailable_raises_the_last_error(monkeypatch):
 
     with pytest.raises(AgentModelUnavailableError, match="does not exist"):
         agent_runner.run_agent("prompt", agent="eng", provider="muse")
+
+
+# ---- HZ-1024: skip providers the box can't run ----
+
+SKIP_LINE = "[agent_runner] model unavailable: skipped "
+
+
+def _skip_lines(capsys) -> list[str]:
+    return [line for line in capsys.readouterr().out.splitlines() if line.startswith(SKIP_LINE)]
+
+
+def _refusing(calls, provider, ok_models=()):
+    def run(prompt, **kwargs):
+        calls.append((provider, kwargs.get("model")))
+        if kwargs.get("model") in ok_models:
+            return {"result": "ok", "session_id": "new-session"}
+        raise AgentModelUnavailableError(f"model {kwargs.get('model')!r} does not exist")
+
+    return run
+
+
+def test_flag_set_muse_off_never_invokes_muse_and_logs_one_skip(monkeypatch, capsys):
+    monkeypatch.setenv("HORIZON_CHAIN_SKIP_UNAVAILABLE", "1")
+    monkeypatch.setenv("HORIZON_PROVIDERS_OFF", "muse")
+    calls = []
+    monkeypatch.setitem(agent_runner._PROVIDERS, "claude", _fake_provider(_refusing(calls, "claude", {"claude-haiku-4-5-20251001"})))
+    monkeypatch.setitem(agent_runner._PROVIDERS, "muse", _fake_provider(_refusing(calls, "muse")))
+
+    reply = agent_runner.run_agent("prompt", agent="eng", provider="claude", model_choice="claude-opus-5-5")
+
+    # The next candidate that is on, each time: Claude's own models in order.
+    assert reply["provider"] == "claude"
+    assert reply["model"] == "claude-haiku-4-5-20251001"
+    assert calls == [("claude", "claude-opus-5-5"), ("claude", "claude-sonnet-5-5"), ("claude", "claude-haiku-4-5-20251001")]
+    assert _skip_lines(capsys) == [SKIP_LINE + "muse (listed in HORIZON_PROVIDERS_OFF)"], "one line per provider, not per model or retry"
+
+
+def test_flag_set_muse_off_exhausted_claude_reraises_instead_of_trying_muse(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setitem(agent_runner._PROVIDERS, "claude", _fake_provider(_refusing(calls, "claude")))
+    monkeypatch.setitem(agent_runner._PROVIDERS, "muse", _fake_provider(_refusing(calls, "muse")))
+
+    # Unset: today's walk reaches Muse once Claude's models are spent.
+    with pytest.raises(AgentModelUnavailableError):
+        agent_runner.run_agent("prompt", agent="eng", provider="claude", model_choice="claude-opus-5-5")
+    assert any(p == "muse" for p, _ in calls)
+    assert _skip_lines(capsys) == []
+
+    calls.clear()
+    monkeypatch.setenv("HORIZON_CHAIN_SKIP_UNAVAILABLE", "1")
+    monkeypatch.setenv("HORIZON_PROVIDERS_OFF", "muse")
+    with pytest.raises(AgentModelUnavailableError, match="claude-haiku"):
+        agent_runner.run_agent("prompt", agent="eng", provider="claude", model_choice="claude-opus-5-5")
+    assert [p for p, _ in calls] == ["claude"] * 3
+    assert _skip_lines(capsys) == [SKIP_LINE + "muse (listed in HORIZON_PROVIDERS_OFF)"]
+
+
+def test_flag_set_locked_step_whose_provider_is_off_reraises_the_original_error(monkeypatch, capsys):
+    monkeypatch.setenv("HORIZON_CHAIN_SKIP_UNAVAILABLE", "1")
+    monkeypatch.setenv("HORIZON_PROVIDERS_OFF", "claude")
+    calls = []
+    monkeypatch.setitem(agent_runner._PROVIDERS, "claude", _fake_provider(_refusing(calls, "claude")))
+    monkeypatch.setitem(agent_runner._PROVIDERS, "muse", _fake_provider(_refusing(calls, "muse", {"muse-spark-1.3"})))
+
+    with pytest.raises(AgentModelUnavailableError, match="claude-opus-5-5"):
+        agent_runner.run_agent("prompt", agent="eng", provider="claude", model_choice="claude-opus-5-5", provider_locked=True)
+
+    assert calls == [("claude", "claude-opus-5-5")], "no other model, and never another provider"
+    assert _skip_lines(capsys) == [SKIP_LINE + "claude (listed in HORIZON_PROVIDERS_OFF)"]
+
+
+def _walk(head_provider, head_model, provider_locked):
+    """Every candidate _next_unavailable_candidate hands out, in order, as
+    run_agent's retries would see them."""
+    tried = frozenset({(head_provider, head_model)})
+    order = []
+    while (nxt := agent_runner._next_unavailable_candidate(head_provider, head_model, provider_locked, tried)) is not None:
+        order.append(nxt)
+        tried |= {nxt}
+    return order
+
+
+@pytest.mark.parametrize("head", [("claude", "claude-opus-5-5"), ("muse", "muse-spark-1.3")])
+@pytest.mark.parametrize("locked", [False, True])
+def test_flag_unset_off_list_changes_nothing(monkeypatch, capsys, head, locked):
+    baseline = _walk(*head, locked)
+    monkeypatch.setenv("HORIZON_PROVIDERS_OFF", "muse")
+    assert _walk(*head, locked) == baseline
+    assert _skip_lines(capsys) == []
+
+
+def test_skip_lines_name_env_variables_never_values_or_paths(monkeypatch, capsys):
+    monkeypatch.setenv("FARM_MUSE_BIN", "/tmp/hz1024-secret-bin")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_hz1024dummytoken")
+    monkeypatch.setenv("HORIZON_CHAIN_SKIP_UNAVAILABLE", "1")
+    monkeypatch.setenv("HORIZON_PROVIDERS_OFF", "muse")
+    calls = []
+    monkeypatch.setitem(agent_runner._PROVIDERS, "claude", _fake_provider(_refusing(calls, "claude")))
+    monkeypatch.setitem(agent_runner._PROVIDERS, "muse", _fake_provider(_refusing(calls, "muse")))
+
+    with pytest.raises(AgentModelUnavailableError):
+        agent_runner.run_agent("prompt", agent="eng", provider="claude", model_choice="claude-opus-5-5")
+
+    lines = _skip_lines(capsys)
+    assert lines
+    for line in lines:
+        assert "hz1024-secret-bin" not in line
+        assert "ghp_hz1024dummytoken" not in line
+        assert "/" not in line
+        assert "HORIZON_PROVIDERS_OFF" in line

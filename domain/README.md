@@ -104,6 +104,14 @@ navigate them like any other file.
   `fixtures/features-cases.json` drives both. Farm health shows one read-only
   row per entry; each switch's home is listed in `infra/host/DEPLOY.md` §2q.
 
+- **Which providers this box can run** (HZ-1024) is read by `js/providerRegistry.js`
+  and `py/provider_registry.py` from `HORIZON_PROVIDERS_OFF`, and used only when
+  `HORIZON_CHAIN_SKIP_UNAVAILABLE` is set (`infra/host/DEPLOY.md` §2r). Both are
+  pure readers of the env they are handed;
+  `server/test/provider-registry-parity.test.mjs` feeds both one table. A later
+  source (the farm's detection) joins inside `providerState()` /
+  `provider_state()`, so callers do not change.
+
 - **Adding or changing a *helper*** means editing `js/lifecycle.js` or
   `py/steps.py` **directly**. Edit the binding you mean; there is no indirection
   between you and it.

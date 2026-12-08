@@ -40,6 +40,7 @@ import { REPO_ROOT } from './helpers/repoFiles.mjs'
 // HZ-590 added fails_on_main, non-retryable: the retryable set is unchanged.
 // HZ-541 added golden_cases_not_approved, non-retryable: same again.
 // HO-838 added prereq_drift, non-retryable: same again.
+// HZ-1024 added providers_unavailable, non-retryable: same again.
 const PINNED_IDS = [
   'never_picked_up',
   'timeout',
@@ -57,10 +58,11 @@ const PINNED_IDS = [
   'fails_on_main',
   'golden_cases_not_approved',
   'prereq_drift',
+  'providers_unavailable',
 ]
 const PINNED_RETRYABLE = ['never_picked_up', 'sdk_message_too_large', 'timeout', 'turn_cap', 'unreachable', 'usage_limited']
 
-test('PIN: the declared vocabulary is exactly these sixteen reasons', () => {
+test('PIN: the declared vocabulary is exactly these seventeen reasons', () => {
   assert.deepEqual([...REASON_IDS].sort(), [...PINNED_IDS].sort())
   assert.equal(REASONS.length, PINNED_IDS.length)
 })
