@@ -291,4 +291,14 @@ actually has. That means the `/usr/local/bin/muse` symlink
 not an installation detail — it is load-bearing for every farm-launched agent
 to find the binary at all. This is current behavior, not intended design;
 removing the symlink without replacing the PATH/`FARM_MUSE_BIN` setup breaks
-every Muse-routed step with no farm-side warning.
+every Muse-routed step.
+
+Since HZ-1022 that break is no longer silent. `muse.detect()` looks
+`FARM_MUSE_BIN` up on the filesystem (never by running it), and Farm health's
+Features card shows Muse `off` with a reason that names the variable. A step
+whose provider is Muse, or a `providerLocked` step asked for Muse, fails in
+`run_agent()` before any subprocess starts, with one readable line that names
+`FARM_MUSE_BIN` and never its value. Nothing reroutes to another provider.
+farmd and the tmux session can still resolve the bare name against different
+`PATH`s, so Farm health can disagree with a step: the step-time refusal is the
+one that decides, because it runs in the step's own process.

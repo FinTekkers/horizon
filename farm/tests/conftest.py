@@ -346,6 +346,41 @@ def pause_state(monkeypatch):
 
 MUSE_SMOKE_TEST_PERSONA_AGENT = "eng"
 
+# HZ-1022: muse._resolves as shipped, kept before the autouse patch below
+# first replaces it (monkeypatch restores it after every test).
+_REAL_MUSE: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _muse_binary_present(monkeypatch):
+    """HZ-1022: run_agent() refuses Muse when FARM_MUSE_BIN does not resolve.
+    Many tests fake Muse's subprocess under that name on a host with no Muse
+    on PATH, so every test sees it resolve unless it asks for muse_missing
+    (or muse_real_lookup). Lazy import, as above."""
+    from farm.providers import muse
+
+    _REAL_MUSE.setdefault("resolves", muse._resolves)
+    monkeypatch.setattr(muse, "_resolves", lambda: True)
+
+
+@pytest.fixture
+def muse_real_lookup(monkeypatch):
+    """HZ-1022: the real FARM_MUSE_BIN lookup, undoing the autouse patch."""
+    from farm.providers import muse
+
+    monkeypatch.setattr(muse, "_resolves", _REAL_MUSE["resolves"])
+
+
+@pytest.fixture
+def muse_missing(muse_real_lookup, tmp_path, monkeypatch):
+    """HZ-1022: FARM_MUSE_BIN names a binary that does not exist, with the
+    real lookup. Returns that path, so a test can assert it never shows."""
+    from farm.providers import muse
+
+    missing = tmp_path / "no-such-dir" / "muse-not-installed"
+    monkeypatch.setattr(muse, "FARM_MUSE_BIN", str(missing))
+    return str(missing)
+
 
 @pytest.fixture(autouse=True)
 def repair_counter(tmp_path, monkeypatch):

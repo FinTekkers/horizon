@@ -19,7 +19,7 @@ from domain.py.personas import MODELS, resolve_model
 
 from .config import FARM_PROVIDER, MAX_TURNS, STATE_DIR, STEP_TIMEOUT_S
 from .providers import claude, muse
-from .providers.base import AgentError, AgentExhaustedError, AgentMessageTooLargeError, AgentModelUnavailableError, AgentUsageLimitedError
+from .providers.base import AgentError, AgentExhaustedError, AgentMessageTooLargeError, AgentModelUnavailableError, AgentUsageLimitedError, ProviderUnavailableError
 
 __all__ = [
     "AgentError",
@@ -28,6 +28,7 @@ __all__ = [
     "AgentModelUnavailableError",
     "AgentUsageLimitedError",
     "FIRST_OBJECT_NOTE",
+    "ProviderUnavailableError",
     "REPAIRS",
     "REPAIR_COUNTS_PATH",
     "REPAIR_NOTES",
@@ -153,11 +154,23 @@ def _selected_provider(name: str | None = None, *, provider_locked: bool = False
     if provider is None:
         raise AgentError(f"unknown provider '{name}' — expected one of {sorted(_PROVIDERS)}")
     if provider_locked and name != DEFAULT_PROVIDER:
-        raise AgentError(
+        # HZ-1022: the same readable refusal as an unavailable provider, and
+        # it says so when the refused provider is off here too. That is a
+        # filesystem lookup, so only a locked call (never boot) pays for it.
+        why = _unavailable_reason(provider)
+        raise ProviderUnavailableError(
             f"step is provider-locked — refusing to dispatch to '{name}' (only '{DEFAULT_PROVIDER}' is allowed), "
-            "whether requested explicitly or via a bare FARM_PROVIDER override"
+            "whether requested explicitly or via a bare FARM_PROVIDER override" + (f"; {why}" if why else "")
         )
     return name, provider
+
+
+def _unavailable_reason(provider) -> str | None:
+    """HZ-1022: why `provider` cannot run on this box, from its optional
+    unavailable_reason() hook, or None. A provider with no hook is always
+    available."""
+    hook = getattr(provider, "unavailable_reason", None)
+    return hook() if callable(hook) else None
 
 
 def assert_provider_auth(name: str | None = None) -> None:
@@ -166,7 +179,10 @@ def assert_provider_auth(name: str | None = None) -> None:
     check so the guarantee holds no matter which provider is selected.
 
     name (HZ-729) checks that one provider instead, e.g. the ask reviewer's;
-    an unknown name raises AgentError."""
+    an unknown name raises AgentError.
+
+    Never pass provider_locked=True here: that refusal looks the refused
+    provider's binary up (HZ-1022), and boot must not depend on it."""
     _, provider = _selected_provider(name)
     provider.assert_subscription_auth()
 
@@ -363,6 +379,11 @@ def run_agent(
     skills. They reach the provider only when set.
     """
     name, provider_module = _selected_provider(provider, provider_locked=provider_locked)
+    # HZ-1022: a provider that is off on this box is refused before any
+    # subprocess starts, with its readable reason. Never rerouted.
+    unavailable = _unavailable_reason(provider_module)
+    if unavailable:
+        raise ProviderUnavailableError(unavailable)
     if disallowed_tools and not getattr(provider_module, "ENFORCES_DENY_RULES", False):
         raise AgentError(f"provider '{name}' cannot enforce deny rules (disallowed_tools) — refusing this call")
     if add_dirs and not getattr(provider_module, "READS_ADD_DIRS", False):

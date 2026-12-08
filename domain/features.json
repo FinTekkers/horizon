@@ -13,6 +13,17 @@
       "requiresSwitch": false,
       "whenOff": "Design rounds draw Horizon pages",
       "description": "Which tool draws a design sub-step's round on this box: studio (the default when unset), claude or html. Read by farm/design_backend.py."
+    },
+    {
+      "id": "muse",
+      "name": "Muse provider",
+      "switch": "FARM_MUSE_BIN",
+      "home": "/etc/horizon/farm.env",
+      "process": "farmd",
+      "offState": "message",
+      "requiresSwitch": false,
+      "whenOff": "A step that needs Muse fails before it starts, with a reason that names FARM_MUSE_BIN",
+      "description": "The Muse Code binary farm agents run when a step's provider is Muse (muse on PATH when unset). Detected by a path lookup only, never by running it. Read by farm/providers/muse.py."
     }
   ]
 }
