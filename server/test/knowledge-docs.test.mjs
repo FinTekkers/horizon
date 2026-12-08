@@ -28,10 +28,16 @@ function writeProject(slug, personas) {
 
 writeProject('acme-knowledge', [{ ...QUANT, knowledge: KNOWLEDGE }])
 writeProject('acme-switched-off', [{ ...QUANT, knowledge: KNOWLEDGE }])
+// HZ-1017: the 101-char gabrielli slug that got Fastify's 414, and a docs path
+// long enough that knowledgeSlug() caps it at its longest, 171 chars.
+const GABRIELLI = { repo: 'FinTekkers/quant-library', path: 'papers/gabrielli_2019_funding_adjustments_equity_linear_products.pdf' }
+const LONGEST = { repo: 'Acme/handbooks', path: `${'pricing-models/'.repeat(12)}spec.pdf` }
+writeProject('acme-quant-library', [{ ...QUANT, knowledge: [GABRIELLI, LONGEST] }])
 
 const { db } = await import('../src/db.js')
 const { buildApp } = await import('../src/app.js')
 const knowledgeDocs = await import('../src/knowledgeDocs.js')
+const projectDefinitions = await import('../src/projectDefinitions.js')
 
 const addProject = (name, repo, prefix, definitionsEnabled) => {
   const id = Number(db.prepare('INSERT INTO project (name, definitions_enabled) VALUES (?, ?)').run(name, definitionsEnabled).lastInsertRowid)
@@ -40,6 +46,8 @@ const addProject = (name, repo, prefix, definitionsEnabled) => {
 }
 const ON = addProject('Acme Knowledge', 'Acme/app', 'AK', 1)
 const OFF = addProject('Acme Switched Off', 'Acme/other', 'AO', 0)
+// Switched on only inside the HZ-1017 tests, so the rest of the file sees ON alone.
+const QUANT_LIB = addProject('Acme Quant Library', 'Acme/quant', 'AQ', 0)
 
 const app = buildApp({ logger: false })
 await app.ready()
@@ -201,4 +209,66 @@ test('a malformed report is 400', async () => {
   assert.equal((await put(ON, OWN_SLUG, body({ status: 'pending' }))).statusCode, 400)
   assert.equal((await put(ON, OWN_SLUG, body({ pageCount: -1 }))).statusCode, 400)
   assert.equal((await put(ON, '..%2Fx', body())).statusCode, 400)
+})
+
+// HZ-1017: slugs from 101 to 200 chars reach the handler; Fastify's router used
+// to answer 414 to any param over 100 before the route ran.
+const GABRIELLI_SLUG = 'fintekkers-quant-library__papers-gabrielli-2019-funding-adjustments-equity-linear-products-c02140ecfe'
+
+async function withQuantLibraryOn(fn) {
+  db.prepare('UPDATE project SET definitions_enabled = 1 WHERE id = ?').run(QUANT_LIB)
+  try {
+    await fn()
+  } finally {
+    db.prepare('UPDATE project SET definitions_enabled = 0 WHERE id = ?').run(QUANT_LIB)
+  }
+}
+
+test('the gabrielli paper keeps its 101-char slug, is stored and is listed to agents', async () => {
+  assert.equal(knowledgeDocs.knowledgeSlug(GABRIELLI.repo, GABRIELLI.path), GABRIELLI_SLUG)
+  assert.equal(GABRIELLI_SLUG.length, 101)
+  await withQuantLibraryOn(async () => {
+    const listed = async () => (await sources()).json().sources.find((s) => s.projectId === QUANT_LIB && s.slug === GABRIELLI_SLUG)
+    assert.equal((await listed()).status, null)
+
+    const res = await put(QUANT_LIB, GABRIELLI_SLUG, body(GABRIELLI))
+    assert.equal(res.statusCode, 200, res.body)
+    assert.deepEqual(res.json(), { ok: true, changed: true })
+    assert.equal((await listed()).status, 'extracted')
+
+    const { knowledge } = projectDefinitions.readProjectDefinitions('acme-quant-library')
+    assert.ok(knowledge.some((d) => d.slug === GABRIELLI_SLUG && d.status === 'extracted'), JSON.stringify(knowledge))
+  })
+})
+
+test('the longest derivable slug, 171 chars, is stored', async () => {
+  const slug = knowledgeDocs.knowledgeSlug(LONGEST.repo, LONGEST.path)
+  assert.equal(slug.length, 171)
+  await withQuantLibraryOn(async () => {
+    const res = await put(QUANT_LIB, slug, body(LONGEST))
+    assert.equal(res.statusCode, 200, res.body)
+    assert.ok(knowledgeDocs.docsForProject(QUANT_LIB).some((d) => d.slug === slug && d.status === 'extracted'))
+  })
+})
+
+test("a 200-char slug passes the router and the schema to the handler's 404", async () => {
+  const slug = 'a'.repeat(200)
+  assert.ok(knowledgeDocs.SLUG_SHAPE.test(slug))
+  await withQuantLibraryOn(async () => {
+    const res = await put(QUANT_LIB, slug, body(GABRIELLI))
+    assert.equal(res.statusCode, 404, res.body)
+    assert.deepEqual(res.json(), { error: 'unknown_source' })
+  })
+})
+
+test("a 201-char slug is the schema's 400, not the router's 414", async () => {
+  const res = await put(QUANT_LIB, 'a'.repeat(201), body(GABRIELLI))
+  assert.equal(res.statusCode, 400, res.body)
+})
+
+// The router's limit stays bounded: maxParamLength 256 in buildApp (server/src/app.js).
+test('a 257-char param is still the router\'s 414', async () => {
+  const slug = 'a'.repeat(257)
+  assert.ok(knowledgeDocs.SLUG_SHAPE.test(slug))
+  assert.equal((await put(QUANT_LIB, slug, body(GABRIELLI))).statusCode, 414)
 })

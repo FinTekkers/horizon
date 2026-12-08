@@ -843,7 +843,11 @@ export function buildApp({
   memberProjects = null,
   provisionRunUser = tenantTokens.provisionRunUser,
 } = {}) {
-  const fastify = Fastify({ logger })
+  // HZ-1017: Fastify's default maxParamLength of 100 sent knowledge slugs over
+  // 100 chars a 414 before the route ran; that route's schema allows 200
+  // (`maxLength: 200` on :slug). 256 covers it and stays bounded, since the
+  // limit applies to every route's params.
+  const fastify = Fastify({ logger, maxParamLength: 256 })
 
   if (onRoute) fastify.addHook('onRoute', onRoute)
 
