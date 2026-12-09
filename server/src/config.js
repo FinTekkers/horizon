@@ -45,6 +45,8 @@
 //   CARETAKER_HOURLY_LIMIT  most automatic gate actions per project per rolling hour (HZ-271;
 //                           default 10, whole numbers >= 1 only)
 //   HORIZON_DRY_RUN_TIMEOUT_MS  per-check bound on a deploy-target Dry run (HZ-258; default 5s)
+//   HORIZON_REVIEW_DEFAULT_PROVIDER  the ask review provider for a project with no
+//                          ask_review_provider (HZ-1025; default muse). "off" turns ask review off
 //   CHANGE_SET_APPROVAL_TTL_MIN  how long a change set's one-PIN approval stays open for its
 //                          apply (HZ-990; default 15 minutes, whole numbers >= 1 only)
 //   STRIPE_SECRET_KEY      Stripe live secret key (HZ-633), from /etc/horizon/stripe.env. Never
@@ -276,6 +278,14 @@ export const CARETAKER_HOURLY_LIMIT = parseCaretakerHourlyLimit(process.env.CARE
 // but a whole number >= 1 falls back to the default.
 const changeSetTtlEnv = Number(process.env.CHANGE_SET_APPROVAL_TTL_MIN)
 export const CHANGE_SET_APPROVAL_TTL_MIN = Number.isInteger(changeSetTtlEnv) && changeSetTtlEnv >= 1 ? changeSetTtlEnv : 15
+// HZ-1025 (askReview.js): the ask review provider for a project whose
+// ask_review_provider is NULL. Unset or blank falls back to Muse, as before;
+// "off" turns ask review off. Read once at start. askReview.js trims and
+// lower-cases it, and checks it is a declared provider.
+export function parseReviewDefault(raw) {
+  return typeof raw === 'string' && raw.trim() ? raw : 'muse'
+}
+export const REVIEW_DEFAULT_PROVIDER = parseReviewDefault(process.env.HORIZON_REVIEW_DEFAULT_PROVIDER)
 export const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS || 60_000)
 // HZ-235 (autoResolve.js): merges into main within this window share one
 // scan, and its event text names every one of them.

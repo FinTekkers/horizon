@@ -737,6 +737,9 @@ export function getProjects() {
 let repoLinks = new Map()
 let itemRepoLinks = new Map()
 let tokenPagesByProject = new Map()
+// HZ-1035: what "farm default" means for Runs on ({ value, label, … }) — the
+// same for every project, so one value; null until the load answers.
+let runsOnFarmDefault = null
 let repoLinksLoad = null
 // Set when the board changed while a load was in flight: load once more after.
 let repoLinksAgain = false
@@ -753,8 +756,10 @@ function loadRepoLinks() {
       const next = new Map()
       const exact = new Map()
       const pages = new Map()
+      let farmDefault = null
       for (const project of data.projects || []) {
         if (project.tokenPages) pages.set(project.id, project.tokenPages)
+        if (project.runsOnFarmDefault) farmDefault = project.runsOnFarmDefault
         for (const link of project.repoLinks || []) {
           exact.set(link.repo, link)
           if (!next.has(link.repo.toLowerCase())) next.set(link.repo.toLowerCase(), link)
@@ -767,6 +772,7 @@ function loadRepoLinks() {
       repoLinks = next
       itemRepoLinks = exact
       tokenPagesByProject = pages
+      runsOnFarmDefault = farmDefault
       emit()
     })
     .catch((err) => console.error('Failed to load repository links', err))
@@ -793,13 +799,14 @@ function watchRepoLinks() {
 }
 
 function withRepoLinks(list) {
-  if (repoLinks.size === 0 && tokenPagesByProject.size === 0) return list
+  if (repoLinks.size === 0 && tokenPagesByProject.size === 0 && !runsOnFarmDefault) return list
   return list.map((p) => {
     const tokenPages = tokenPagesByProject.get(p.id)
-    if (!tokenPages && !p.repos?.length) return p
+    if (!tokenPages && !p.repos?.length && !runsOnFarmDefault) return p
     return {
       ...p,
       ...(tokenPages ? { tokenPages } : {}),
+      ...(runsOnFarmDefault ? { runsOnFarmDefault } : {}),
       ...(p.repos
         ? {
             repos: p.repos.map((r) => {
@@ -1528,6 +1535,23 @@ export async function setProjectStepProvider(projectId, stepIndex, provider) {
   if (!res.ok) {
     const err = new Error(data.error || `HTTP ${res.status}`)
     err.status = res.status
+    throw err
+  }
+  return data
+}
+
+// HZ-1035: Settings → Runs on's one Save — exactly the changes the summary
+// lists, [{ target: 'default' | <step index>, from, to }]. `pin` is the PIN
+// the save dialog took (pinFetch's `pin`): sent on this one request, so a
+// wrong one comes back as the 401 for the dialog to show. Rejects with the
+// server's error, its status and, for one change, its `target`.
+export async function setProjectRunsOn(projectId, changes, { pin } = {}) {
+  const res = await pinSend(`/projects/${encodeURIComponent(projectId)}/runs-on`, 'PUT', { changes }, { pin })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`)
+    err.status = res.status
+    if (data.target !== undefined) err.target = data.target
     throw err
   }
   return data

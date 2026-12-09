@@ -1,7 +1,7 @@
 import { useId } from 'react'
-import { DEFAULT_PROVIDER, PROVIDERS } from '../../../../domain/js/providers.js'
+import { DEFAULT_PROVIDER, PROVIDERS, choiceLabel } from '../../../../domain/js/providers.js'
 import { PROJECT_TABS, adminPath } from './adminRoutes'
-import { ProjectAutopilot, ProjectDefinitions, ProjectEnabledToggle, ProjectStepProviders, ProjectVisualPages } from './ProjectControls'
+import { ProjectAutopilot, ProjectDefinitions, ProjectEnabledToggle, ProjectRunsOn, ProjectStepProviders, ProjectVisualPages } from './ProjectControls'
 import { AddRepoForm, RepoListRow } from './ProjectsSection'
 import { RepoPage } from './RepoPage'
 
@@ -77,8 +77,17 @@ export function ProjectPage({ project, tab, repo, syncRepos, webhooks, deployTar
         {open === 'automation' && <ProjectAutopilot project={project} />}
         {open === 'agents' && (
           <>
+            {/* HZ-1035: a project default, set on Settings, replaces the farm's here. */}
             <div className="project-page__line">
-              Default provider: <strong>{DEFAULT_PROVIDER_LABEL}</strong>. Steps not listed under Runs on use it.
+              {project.runsOnDefault ? (
+                <>
+                  Project default: <strong>{choiceLabel(project.runsOnDefault)}</strong>. Steps not listed under Runs on use it.
+                </>
+              ) : (
+                <>
+                  Default provider: <strong>{DEFAULT_PROVIDER_LABEL}</strong>. Steps not listed under Runs on use it.
+                </>
+              )}
             </div>
             <ProjectDefinitions project={project} />
             <ProjectVisualPages project={project} />
@@ -91,7 +100,7 @@ export function ProjectPage({ project, tab, repo, syncRepos, webhooks, deployTar
               <span className="project-page__label">Dispatch</span>
               <ProjectEnabledToggle project={project} />
             </div>
-            <ProjectStepProviders project={project} />
+            <ProjectRunsOn project={project} />
             <ProjectIsolation project={project} />
           </>
         )}

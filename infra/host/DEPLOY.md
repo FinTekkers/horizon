@@ -1065,7 +1065,7 @@ before the registry.
 
 | Home | Switch | Unset ⇒ | Off-state |
 |---|---|---|---|
-| `/etc/horizon/farm.env` | `FARM_DESIGN_BACKEND` | `studio`: design rounds draw with Meta Studio | `fallback`: a chosen tool that cannot run here draws Horizon pages |
+| `/etc/horizon/farm.env` | `FARM_DESIGN_BACKEND` | the waterfall: Claude Design when its probe passed in the last 7 days, else Meta Studio when `meta` is installed, else Horizon pages (HZ-1033); set `claude`, `studio` or `html` to pin one tool | `fallback`: a tool that cannot run here is skipped, or a pinned one draws Horizon pages |
 | `/etc/horizon/farm.env` | `FARM_MUSE_BIN` | `muse`, looked up on `PATH` | `message`: a step that needs Muse fails before it starts, with a reason naming `FARM_MUSE_BIN`; never rerouted (HZ-1022) |
 
 Detection runs in the background with a 2 s limit per check, so it never holds
@@ -1139,6 +1139,20 @@ choose providers differently. Ship with both unset, then set both and restart
 `horizon-server` and `horizon-farm`. Off switch: unset
 `HORIZON_CHAIN_SKIP_UNAVAILABLE` in both files and restart both; an item paused
 for no provider resumes once a provider is on.
+
+## 2r. Ask review provider (HZ-1025)
+
+Each open ask is reviewed on one provider (`server/src/askReview.js`). A
+project's own `ask_review_provider` column wins; when it is NULL, the box
+default below is used. Name only: the value lives on the host.
+
+| File | Var | Notes |
+|---|---|---|
+| `/etc/horizon/server.env` | `HORIZON_REVIEW_DEFAULT_PROVIDER` | the ask review provider for a project with no `ask_review_provider`. Unset or blank ⇒ `muse`, as before. A declared provider name (`claude`, `muse`; case does not matter), or `off`. `off` turns ask review off: each ask shows "Ask review is off: HORIZON_REVIEW_DEFAULT_PROVIDER is off." under "Not reviewed yet", no provider runs, and **File it** stays blocked. Any other value waits with "not a declared provider" |
+
+Read when the server starts, so restart `horizon-server` after you change it.
+A change to a project's `ask_review_provider` needs no restart: the next sweep,
+within 60 s, picks it up.
 
 ## 3. Confirm the repo is pull-only
 

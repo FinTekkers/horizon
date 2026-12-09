@@ -1193,6 +1193,13 @@ if (!db.prepare('PRAGMA table_info(project)').all().some((column) => column.name
   db.exec('ALTER TABLE project ADD COLUMN provider_defaults_json TEXT')
 }
 
+// HZ-1035: the project's default "Runs on", one choiceValues() value, under
+// the per-step overrides above. NULL = the farm default (DEFAULT_PROVIDER and
+// each agent's model), so every existing project routes exactly as before.
+if (!db.prepare('PRAGMA table_info(project)').all().some((column) => column.name === 'runs_on_default')) {
+  db.exec('ALTER TABLE project ADD COLUMN runs_on_default TEXT')
+}
+
 // HZ-535: the PIN-gated switch for a project's own definitions
 // (farm/projects/<slug>/personas.json). Additive and defaulted on: a project
 // with no such file runs exactly as before, and 0 turns every one of them off.
@@ -1851,8 +1858,9 @@ if (!db.prepare('PRAGMA table_info(ask_review)').all().some((column) => column.n
   db.exec('ALTER TABLE ask_review ADD COLUMN contradiction_json TEXT')
 }
 
-// HZ-729: the provider a project's asks are reviewed on. NULL = Muse. Set at
-// DB level until an Admin control exists.
+// HZ-729: the provider a project's asks are reviewed on. NULL = the box
+// default (HORIZON_REVIEW_DEFAULT_PROVIDER, else Muse); 'off' turns ask review
+// off (HZ-1025). Set at DB level until an Admin control exists.
 if (!db.prepare('PRAGMA table_info(project)').all().some((column) => column.name === 'ask_review_provider')) {
   db.exec('ALTER TABLE project ADD COLUMN ask_review_provider TEXT')
 }
@@ -2271,10 +2279,13 @@ db.exec(`
 // could not run there and the round was drawn as a Horizon page instead.
 // Additive: an older round keeps NULLs (the append-only trigger rules out a
 // backfill, and none is needed — the card then names no tool).
+// HZ-1033: design_skipped is the JSON array of skip codes (designCanvas.js
+// SKIP_TEXT) a waterfall round passed over, in order; NULL for none.
 for (const [name, ddl] of [
   ['design_tool', "design_tool TEXT CHECK (design_tool IN ('claude','studio','html'))"],
   ['design_system', 'design_system TEXT'],
   ['fallback_from', "fallback_from TEXT CHECK (fallback_from IN ('claude','studio'))"],
+  ['design_skipped', 'design_skipped TEXT CHECK (design_skipped IS NULL OR json_valid(design_skipped))'],
 ]) {
   if (!db.prepare('PRAGMA table_info(substep_round)').all().some((column) => column.name === name)) {
     db.exec(`ALTER TABLE substep_round ADD COLUMN ${ddl}`)

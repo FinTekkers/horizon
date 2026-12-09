@@ -232,9 +232,13 @@ role prompt `farm/roles/ask_review.md`. Same shape as the Caretaker ruling.
 `step_run.provider` of the step that raised it, else the provider the run was
 dispatched on):
 
-1. The target is the project's `ask_review_provider` setting, else **Muse**
-   (the owner's ruling). The setting is a nullable `project` column; there is
-   no Admin control for it yet.
+1. The target is the project's `ask_review_provider` setting, else the box
+   default `HORIZON_REVIEW_DEFAULT_PROVIDER`, else **Muse** (the owner's
+   ruling). The setting is a nullable `project` column; there is no Admin
+   control for it yet. Both values are trimmed and lower-cased.
+   `off`, from either one, turns ask review off: the review stays `awaiting`
+   with a fixed message naming that setting, no provider runs, and **File it**
+   stays blocked (HZ-1025).
 2. If the target is the author's provider, the first *other* provider in
    `domain/providers.json`'s declared order is used (today: Claude, then
    Muse). So an ask a Muse step raised is reviewed on Claude.

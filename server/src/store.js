@@ -47,7 +47,7 @@ import { DESIGN_OUTPUT, currentDesignSubstep, designSubstepOf, encodePending, la
 import { parseDesignLine } from '../../domain/js/designCanvas.js'
 import { safeCanvasUrl } from '../../domain/js/designRounds.js'
 import { isPriority } from '../../domain/js/priorities.js'
-import { choiceLabel, choiceValues, parseChoice, providerNames } from '../../domain/js/providers.js'
+import { DEFAULT_PROVIDER, PROVIDERS, choiceLabel, choiceValues, modelLabel, parseChoice, providerNames } from '../../domain/js/providers.js'
 import { REASON } from '../../domain/js/reasons.js'
 import { effectiveRunner, extractRunPlan, literalSecrets, replaceRunPlan, runPlanFrameText, unprovenLines } from '../../domain/js/runPlan.js'
 import { isHumanProof } from './humanProof.js'
@@ -59,7 +59,7 @@ import { getActiveProjectId, setSetting } from './settings.js'
 import { ensureUnlinkedProject, hasNoProject, unlinkedProjectId } from './membership.js'
 import { RUN_USER_RE, TOKEN_REF_RE, isolationFields, isolationRefusal, tenantRunUser, tenantTokenRef } from './projectIsolation.js'
 import { parseRuleBlock } from './ruleBlock.js'
-import { fallbackNoteText, usageWaitText } from './usageLimits.js'
+import { chainHead, entryKey, entryLabel, fallbackNoteText, usageWaitText } from './usageLimits.js'
 import { readVerifyOutcome } from './verifyOutcome.js'
 import { checkAccept, exceptionKind, insertExceptions, listExceptions, offerFor as exceptionOffer } from './gateExceptions.js'
 import { msOf, sqlTime } from './sqlTime.js'
@@ -587,6 +587,11 @@ export function listProjects({ checks = true, viewer = null, backends = false } 
     // run user — references only, never a token value.
     ...isolationFields(p),
     providerDefaults: providerDefaultsFromRow(p),
+    // HZ-1035: the project's default "Runs on", only while set, so a project
+    // with none lists exactly as before; and, with `backends` (GET
+    // /api/projects), what the farm default is for Admin's label.
+    ...(runsOnDefaultFromRow(p) ? { runsOnDefault: runsOnDefaultFromRow(p) } : {}),
+    ...(backends ? { runsOnFarmDefault: farmDefaultRunsOn() } : {}),
     repos: repos
       .filter((r) => r.project_id === p.id)
       .map((r) => ({
@@ -2800,7 +2805,10 @@ const selectItemRow = db.prepare(
 
 export function itemViewById(id) {
   const row = selectItemRow.get(id)
-  return row ? itemView(row, { stepOutputs: false }) : null
+  if (!row) return null
+  // HZ-1035: `runsOn` here only — never on the board snapshot (HZ-1015).
+  const project = hasNoProject(db, row.project_id) ? null : selectProjectRunsOn.get(row.project_id)
+  return { ...itemView(row, { stepOutputs: false }), runsOn: itemRunsOn(row, project) }
 }
 
 // The row filter behind listItems' scope, shared with itemStepOutputs so the
@@ -3116,7 +3124,7 @@ function waitingSince(row, ruleBlock) {
   return null
 }
 
-const selectProjectProviderDefaults = db.prepare('SELECT provider_defaults_json FROM project WHERE id = ?')
+const selectProjectRunsOn = db.prepare('SELECT provider_defaults_json, runs_on_default FROM project WHERE id = ?')
 const selectProjectAutopilot = db.prepare('SELECT autopilot FROM project WHERE id = ?')
 // HZ-544: the newest evaluation Autopilot recorded at this gate while it was
 // off for the item — what it would have done. Gate-scoped, so a decision from
@@ -3241,6 +3249,7 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
   const gateFields = itemGateFields(row)
   const ruleBlock = parseRuleBlock(row.rule_block_json)
   const dependencies = dependencyFields(row.id, row)
+  const projectRunsOn = noProject ? null : selectProjectRunsOn.get(row.project_id)
   return {
     id: row.id,
     title: row.title,
@@ -3266,7 +3275,10 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
     providerChoices: providerChoicesFromRow(row),
     // HZ-370: for the item page's "Default" label only; the farm is sent the
     // merged map (resolveStepProviders) at dispatch instead.
-    projectProviderDefaults: providerDefaultsFromRow(noProject ? null : selectProjectProviderDefaults.get(row.project_id)),
+    projectProviderDefaults: providerDefaultsFromRow(projectRunsOn),
+    // HZ-1035: the project's default under those, only while set (the board
+    // stays as it was for a project with none).
+    ...(runsOnDefaultFromRow(projectRunsOn) ? { projectRunsOnDefault: runsOnDefaultFromRow(projectRunsOn) } : {}),
     // HZ-544: the `autopilot-off` label as last synced, and the project's
     // Autopilot mode, so a page can tell "off for this item" applies (only
     // in an 'on' project — see caretaker.js's itemOff).
@@ -3477,8 +3489,65 @@ export function providerDefaultsFromRow(row) {
 // HZ-370: the providers the farm is sent for an item — per step, the item's
 // choice, else the project's default. A step with neither gets no key, which
 // is today's routing. Pure: the orchestrator calls it at dispatch.
-export function resolveStepProviders(itemChoices, projectDefaults) {
-  return { ...(projectDefaults ?? {}), ...(itemChoices ?? {}) }
+//
+// HZ-1035: `runsOnDefault` (the project's default, runsOnDefaultFromRow) sits
+// under both: every eligible step with no other value gets it. The ONE place
+// the order item → step override → project default is written; resolveRunsOn
+// reads its value from here. Called with two arguments, it is exactly HZ-370's.
+export function resolveStepProviders(itemChoices, projectDefaults, runsOnDefault = null) {
+  const base = runsOnDefault ? Object.fromEntries(PROVIDER_ELIGIBLE_STEPS.map((index) => [String(index), runsOnDefault])) : {}
+  return { ...base, ...(projectDefaults ?? {}), ...(itemChoices ?? {}) }
+}
+
+const PROVIDER_ELIGIBLE_STEPS = STEPS.flatMap((step, index) => (providerOverrideEligible(index) ? [index] : []))
+
+// HZ-1035: the project's default "Runs on" (project.runs_on_default), or null
+// for the farm default. A value domain/providers.json no longer offers reads
+// as null too, so its steps run on the farm default.
+export function runsOnDefaultFromRow(row) {
+  const value = row?.runs_on_default
+  return parseChoice(value) ? value : null
+}
+
+// HZ-1035: what one eligible step runs on — the merged value above, its
+// provider and model (chainHead, as dispatch picks them), "Claude · Opus 5.5",
+// and where it came from: 'item' | 'step' | 'project' | 'farm'.
+export function resolveRunsOn(stepIndex, { itemChoices = {}, projectDefaults = {}, runsOnDefault = null } = {}) {
+  const value = resolveStepProviders(itemChoices, projectDefaults, runsOnDefault)[stepIndex] ?? null
+  const own = (map) => !!map && Object.hasOwn(map, String(stepIndex))
+  const source = own(itemChoices) ? 'item' : own(projectDefaults) ? 'step' : value ? 'project' : 'farm'
+  const head = chainHead(value, STEPS[stepIndex])
+  return { value: value ?? 'default', provider: head.provider, model: head.model, label: entryLabel(entryKey(head)), source }
+}
+
+// HZ-1035: the item's "Runs on" for each eligible step of its kind
+// ({ "<step index>": resolveRunsOn(...) }). On the single-item view only,
+// never the board snapshot (HZ-1015's size fix).
+function itemRunsOn(row, project) {
+  const kind = itemKindOf(row)
+  const sources = {
+    itemChoices: providerChoicesFromRow(row),
+    projectDefaults: providerDefaultsFromRow(project),
+    runsOnDefault: runsOnDefaultFromRow(project),
+  }
+  const runsOn = {}
+  for (const index of PROVIDER_ELIGIBLE_STEPS) {
+    if ((STEPS[index].itemKind ?? 'change') === kind) runsOn[index] = resolveRunsOn(index, sources)
+  }
+  return runsOn
+}
+
+// HZ-1035: what "farm default" means today, for Admin's label: the default
+// provider, and its model when every eligible step runs the same one
+// ("Claude · Opus 5.5"), else "Claude · per-step model". `heads` is each
+// step's chainHead(null, step); a parameter so a test can feed mixed models.
+export function farmDefaultRunsOn(heads = PROVIDER_ELIGIBLE_STEPS.map((index) => chainHead(null, STEPS[index]))) {
+  const provider = heads[0]?.provider ?? DEFAULT_PROVIDER
+  const providerLabel = PROVIDERS.find((p) => p.name === provider)?.label ?? provider
+  const models = [...new Set(heads.map((head) => head.model))]
+  if (models.length !== 1) return { value: provider, label: `${providerLabel} · per-step model`, providerLabel, modelLabel: 'per-step model' }
+  const label = modelLabel(provider, models[0]) ?? models[0]
+  return { value: `${provider}:${models[0]}`, label: `${providerLabel} · ${label}`, providerLabel, modelLabel: label }
 }
 
 function eligibleEntriesFromJson(json) {
@@ -3568,6 +3637,67 @@ export function setProjectStepProvider(projectId, stepIndex, provider, who) {
   })()
   if (result.ok && !result.unchanged) notify()
   return result
+}
+
+// HZ-1035: Admin's one Save for Runs on — the project default and any step
+// overrides, as the list of changes the page's summary shows:
+// [{ target: 'default' | <step index>, from, to }], each value 'default' or a
+// choiceValues() value. For the default, 'default' is the farm default
+// (stored NULL); for a step, it removes the override. The ONLY writer of
+// project.runs_on_default; its one caller is the PIN-gated route in app.js.
+//
+// All or nothing. Every change is checked before anything is written — an
+// ineligible step (deploy, a gate), an unknown value, a target named twice or
+// a change to the same value refuses the whole save — then, in one
+// transaction, each `from` is compared with the stored value: one that no
+// longer matches (another admin saved first) is `stale` and rolls it all back.
+// One project_event row per change: a step logs 'step_provider' exactly as
+// setProjectStepProvider does, the default logs 'provider_default'.
+export function setProjectRunsOn(projectId, changes, who) {
+  const valid = (value) => value === 'default' || choiceValues().includes(value)
+  const seen = new Set()
+  for (const change of changes) {
+    const { target, from, to } = change
+    if (target !== 'default' && !providerOverrideEligible(target)) return { error: 'provider_not_eligible', target }
+    if (!valid(from) || !valid(to)) return { error: 'bad_provider', target }
+    if (seen.has(target)) return { error: 'duplicate_target', target }
+    if (from === to) return { error: 'no_change', target }
+    seen.add(target)
+  }
+  // A refusal inside throws, so better-sqlite3 rolls back the rows already written.
+  const refuse = (refusal) => {
+    throw Object.assign(new Error(refusal.error), { refusal })
+  }
+  let saved
+  try {
+    saved = db.transaction(() => {
+      const row = db.prepare('SELECT provider_defaults_json, runs_on_default FROM project WHERE id = ?').get(projectId)
+      if (!row) refuse({ error: 'not_found' })
+      const overrides = providerDefaultsFromRow(row)
+      let runsOnDefault = runsOnDefaultFromRow(row)
+      const insertEvent = db.prepare('INSERT INTO project_event (project_id, kind, old_value, new_value, who) VALUES (?, ?, ?, ?, ?)')
+      for (const { target, from, to } of changes) {
+        if (target === 'default') {
+          if ((runsOnDefault ?? 'default') !== from) refuse({ error: 'stale', target })
+          runsOnDefault = to === 'default' ? null : to
+          insertEvent.run(projectId, 'provider_default', from, to, who)
+        } else {
+          if ((Object.hasOwn(overrides, String(target)) ? overrides[target] : 'default') !== from) refuse({ error: 'stale', target })
+          if (to === 'default') delete overrides[target]
+          else overrides[target] = to
+          insertEvent.run(projectId, 'step_provider', `${target}:${from}`, `${target}:${to}`, who)
+        }
+      }
+      const json = Object.keys(overrides).length > 0 ? JSON.stringify(overrides) : null
+      db.prepare('UPDATE project SET provider_defaults_json = ?, runs_on_default = ? WHERE id = ?').run(json, runsOnDefault, projectId)
+      return { runsOnDefault, providerDefaults: overrides }
+    })()
+  } catch (err) {
+    if (err.refusal) return err.refusal
+    throw err
+  }
+  notify()
+  return { ok: true, applied: changes, ...saved }
 }
 
 // Human actions are only valid against an enabled project's items (HZ-207;

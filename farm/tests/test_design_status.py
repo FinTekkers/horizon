@@ -51,15 +51,22 @@ def _client():
     return TestClient(farmd.app, client=("127.0.0.1", 50000))
 
 
-@pytest.mark.parametrize("setting", [None, "studio"])
-def test_studio_chosen_without_meta_falls_back_to_horizon_pages(setting, no_meta, monkeypatch):
-    if setting is not None:
-        monkeypatch.setenv(design_backend.ENV, setting)
+def test_studio_chosen_without_meta_falls_back_to_horizon_pages(no_meta, monkeypatch):
+    monkeypatch.setenv(design_backend.ENV, "studio")
     body = design_backend.status()
     assert body["chosen"] == design_backend.STUDIO
     assert body["tool"] == design_backend.HTML
     assert body["fallbackFrom"] == design_backend.STUDIO
     assert "`meta`" in body["reason"] and "not installed" in body["reason"]
+
+
+def test_unset_without_a_probe_or_meta_walks_the_waterfall_to_horizon_pages(no_meta):
+    """HZ-1033: unset means the waterfall, no longer `studio`."""
+    body = design_backend.status()
+    assert body["chosen"] == design_backend.CHOSEN_WATERFALL
+    assert (body["tool"], body["fallbackFrom"]) == (design_backend.HTML, design_backend.CLAUDE)
+    assert [(s["tool"], s["code"]) for s in body["skipped"]] == [("claude", "claude_probe_missing"), ("studio", "studio_not_installed")]
+    assert "`claude` skipped" in body["reason"] and "`studio` skipped" in body["reason"]
 
 
 def test_a_missing_capture_worker_says_horizon_pages_cannot_be_drawn(no_meta, monkeypatch):

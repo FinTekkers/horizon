@@ -326,6 +326,17 @@ export async function setProjectStepProvider(projectId, stepIndex) {
   throw new Error('Projects are not available in mock mode')
 }
 
+// HZ-1035: mirrors store.setProjectRunsOn's eligibility rule, like
+// setProjectStepProvider above; projects themselves need the server.
+export async function setProjectRunsOn(projectId, changes) {
+  for (const { target } of changes) {
+    if (target !== 'default' && (STEPS[target]?.kind !== 'agent' || !STEPS[target].providerOverrideEligible)) {
+      throw new Error('provider_not_eligible')
+    }
+  }
+  throw new Error('Projects are not available in mock mode')
+}
+
 export async function saveToken() {
   throw new Error('GitHub sync is not available in mock mode')
 }

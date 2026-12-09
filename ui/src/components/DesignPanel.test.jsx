@@ -5,7 +5,7 @@
 
 import { afterEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
-import DesignPanel from './DesignPanel'
+import DesignPanel, { ToolLine } from './DesignPanel'
 
 afterEach(() => cleanup())
 
@@ -103,4 +103,37 @@ test('a fallback round names its tool, says the box’s tool was missing, and li
   expect(view.queryByText(/isn't available on this box/)).toBeNull()
   view.rerender(<DesignPanel item={ITEM} spec={SPEC} sub={{ id: 'design-screens', rounds: [round(1, URLS[0])] }} />)
   expect(view.queryByTestId('design-tool')).toBeNull()
+})
+
+// HZ-1033 metric 3: a waterfall round names the tool that drew it and lists
+// each tool skipped before it, in order, with the card's own reason. The
+// tracker's compact row only names the skips.
+test('a waterfall round with two skips names its tool and lists both skips in order', () => {
+  const page = {
+    ...round(1, null),
+    designTool: 'html',
+    designSystem: 'horizon-production',
+    fallbackFrom: 'claude',
+    designSkipped: ['claude_probe_failed', 'studio_not_installed'],
+    designPageUrl: '/api/items/HZ-953/design-page',
+  }
+  const view = render(<DesignPanel item={ITEM} spec={SPEC} sub={{ id: 'design-screens', rounds: [page] }} />)
+  const latest = within(view.getByTestId('design-latest'))
+  expect(latest.getByTestId('design-tool').textContent).toBe('Drawn with Horizon page (horizon-production)')
+  expect(latest.queryByTestId('design-tool-fallback')).toBeNull()
+  const skips = within(latest.getByRole('list', { name: 'Tools skipped before Horizon page' }))
+  expect(skips.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+    '1Claude Designthe Claude Design probe failed on this box',
+    '2Meta StudioMeta Studio (meta) is not installed on this box',
+  ])
+  expect(latest.getByTestId('design-tool-skip-1').querySelector('code').textContent).toBe('meta')
+
+  view.rerender(<ToolLine round={page} testId="substep-tool" compact />)
+  expect(view.getByTestId('substep-tool').textContent).toBe('Drawn with Horizon page (horizon-production) · Claude Design and Meta Studio skipped')
+  expect(view.queryByRole('list')).toBeNull()
+
+  const claude = { ...page, designTool: 'claude', designSystem: 'claude-design', fallbackFrom: null, designSkipped: [] }
+  view.rerender(<DesignPanel item={ITEM} spec={SPEC} sub={{ id: 'design-screens', rounds: [claude] }} />)
+  expect(view.queryByText('Skipped')).toBeNull()
+  expect(view.queryByRole('list', { name: /Tools skipped/ })).toBeNull()
 })

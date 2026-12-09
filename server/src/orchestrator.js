@@ -85,6 +85,7 @@ import {
   stepSlug,
   providerDefaultsFromRow,
   resolveStepProviders,
+  runsOnDefaultFromRow,
   staleStepChoices,
   approvedPlanCheck,
   currentRunPlan,
@@ -118,7 +119,7 @@ import { projectPersonaOverlay } from './definitions.js'
 import { isolationFields } from './projectIsolation.js'
 import { snapshotSubsteps, webGuidanceRepos } from './substeps.js'
 import { currentSubstep, substepsOf } from '../../domain/js/substeps.js'
-import { DESIGN_TOOLS, FALLBACK_TEXT, TOOL_LABEL, latestDesign, parseDesignLine, parseNoToolLine } from '../../domain/js/designCanvas.js'
+import { DESIGN_TOOLS, DESIGN_WATERFALL, FALLBACK_TEXT, SKIP_TEXT, TOOL_LABEL, latestDesign, parseDesignLine, parseNoToolLine } from '../../domain/js/designCanvas.js'
 import { parseWhatChanged } from '../../domain/js/designVerdict.js'
 import {
   GUARDRAILS_STEP_INDEX,
@@ -684,9 +685,13 @@ export function completeDesignSubstep(id, run, artifactMd, artifacts = null) {
     designTool: design.tool,
     designSystem: design.system,
     fallbackFrom: design.fallbackFrom,
+    designSkipped: design.skipped,
     who: pending?.who ?? 'Horizon',
   })
-  if (design.fallbackFrom) {
+  if (design.skipped.length) {
+    const skips = design.skipped.map((code) => `${TOOL_LABEL[SKIP_TEXT[code].tool]} (${SKIP_TEXT[code].text})`).join(', ')
+    addEvent(id, { who: 'Horizon', text: `“${sub.label}”: drawn with ${TOOL_LABEL[design.tool]}; skipped ${skips}`, color: '#5E6A75', initials: 'HZ' })
+  } else if (design.fallbackFrom) {
     addEvent(id, { who: 'Horizon', text: `“${sub.label}”: ${FALLBACK_TEXT[design.fallbackFrom]}`, color: '#5E6A75', initials: 'HZ' })
   }
   if (back != null) {
@@ -754,13 +759,16 @@ export const LINKED_DESIGN_TOOLS = Object.freeze(['studio', 'claude'])
 const DESIGN_SYSTEM_RE = /^[a-z0-9-]{1,40}$/
 
 // HZ-938: which tool drew a design run's round, from the farm's
-// `artifacts.design` ({ tool, system, fallback_from }), checked against the
-// artifact's own first line: { tool, system, fallbackFrom } with nulls for an
-// older farm's result, plus `problem` naming why a value sent was dropped.
-// Card text is never taken from the farm (domain/js/designCanvas.js
-// FALLBACK_TEXT and TOOL_LABEL are the card's words).
+// `artifacts.design` ({ tool, system, fallback_from, skipped? }), checked
+// against the artifact's own first line: { tool, system, fallbackFrom,
+// skipped } with nulls for an older farm's result, plus `problem` naming why
+// a value sent was dropped. Card text is never taken from the farm
+// (domain/js/designCanvas.js FALLBACK_TEXT, SKIP_TEXT and TOOL_LABEL are the
+// card's words). HZ-1033: `skipped` keeps only each skip's code — the farm's
+// reason text is never stored — and a list that is not the waterfall's own
+// shape rejects the round's provenance whole.
 export function designProvenance(artifacts, artifactMd) {
-  const none = { tool: null, system: null, fallbackFrom: null }
+  const none = { tool: null, system: null, fallbackFrom: null, skipped: [] }
   const design = artifacts?.design
   if (design === undefined || design === null) return none
   if (typeof design !== 'object' || Array.isArray(design)) return { ...none, problem: 'not an object' }
@@ -771,7 +779,30 @@ export function designProvenance(artifacts, artifactMd) {
   const from = Object.hasOwn(design, 'fallback_from') ? design.fallback_from : null
   if (from !== null && (tool !== 'html' || !Object.hasOwn(FALLBACK_TEXT, from))) return { ...none, problem: 'bad fallback_from' }
   if (parseDesignLine(artifactMd)?.tool !== tool) return { ...none, problem: `the artifact's first line is not a ${TOOL_LABEL[tool]} link` }
-  return { tool, system, fallbackFrom: from }
+  const skipped = designSkippedCodes(Object.hasOwn(design, 'skipped') ? design.skipped : null, tool, from)
+  if (skipped === null) return { ...none, problem: 'bad skipped' }
+  return { tool, system, fallbackFrom: from, skipped }
+}
+
+// A waterfall round's skip codes, in order, or null when the list is not one
+// the waterfall could make: each entry a known code for its own tool, tools in
+// DESIGN_WATERFALL order, none repeated, all before the round's own tool, and
+// a Horizon page round's fallback_from the first tool skipped.
+function designSkippedCodes(list, tool, from) {
+  if (list === null || list === undefined) return []
+  if (!Array.isArray(list) || list.length > DESIGN_WATERFALL.length - 1) return null
+  const codes = []
+  let last = -1
+  for (const entry of list) {
+    const code = entry && typeof entry === 'object' && Object.hasOwn(entry, 'code') ? entry.code : null
+    if (typeof code !== 'string' || !Object.hasOwn(SKIP_TEXT, code) || entry.tool !== SKIP_TEXT[code].tool) return null
+    const at = DESIGN_WATERFALL.indexOf(entry.tool)
+    if (at <= last || at >= DESIGN_WATERFALL.indexOf(tool)) return null
+    last = at
+    codes.push(code)
+  }
+  if (codes.length && tool === 'html' && from !== SKIP_TEXT[codes[0]].tool) return null
+  return codes
 }
 
 // HZ-434: Verify & report is told when its evidence was cut — which section,
@@ -1933,10 +1964,12 @@ export function kick(id, opts = {}) {
 }
 
 // HZ-422: the step's "Runs on" choices as the farm is sent them — the item's,
-// else the project's default.
+// else the project's step override, else (HZ-1035) the project's default.
 function stepChoicesFor(item) {
-  const project = hasNoProject(db, item.project_id) ? null : db.prepare('SELECT provider_defaults_json FROM project WHERE id = ?').get(item.project_id)
-  return resolveStepProviders(item.providerChoices, providerDefaultsFromRow(project))
+  const project = hasNoProject(db, item.project_id)
+    ? null
+    : db.prepare('SELECT provider_defaults_json, runs_on_default FROM project WHERE id = ?').get(item.project_id)
+  return resolveStepProviders(item.providerChoices, providerDefaultsFromRow(project), runsOnDefaultFromRow(project))
 }
 
 // HZ-662: true while the item's project refuses dispatch. Writes the item's
@@ -2910,7 +2943,7 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
     hasNoProject(db, item.project_id)
       ? null
       : db
-          .prepare('SELECT id, name, provider_defaults_json, definitions_enabled, isolation, github_token_ref, run_user FROM project WHERE id = ?')
+          .prepare('SELECT id, name, provider_defaults_json, runs_on_default, definitions_enabled, isolation, github_token_ref, run_user FROM project WHERE id = ?')
           .get(item.project_id)
   // HZ-188: an implement run on a PR GitHub reports as conflicted (a
   // resolve-conflicts escalation, or any other send-back while main has moved
@@ -2963,7 +2996,7 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
       // usage-limit fallback overrides this task's copy only — the stored
       // choice is never rewritten.
       providerChoices: {
-        ...resolveStepProviders(item.providerChoices, providerDefaultsFromRow(project)),
+        ...resolveStepProviders(item.providerChoices, providerDefaultsFromRow(project), runsOnDefaultFromRow(project)),
         ...(runsOn ? { [stepIndex]: entryKey(runsOn) } : {}),
       },
       ...releaseFields,
