@@ -75,6 +75,10 @@ const CATEGORY_COPY = {
     label: 'Run refused: host changed since approval',
     detail: 'A prerequisite checked at approval is now missing or a deploy is running, so no command ran. The event lists each failed check. Fix the host and resume.',
   },
+  [REASON.PROVIDERS_UNAVAILABLE]: {
+    label: 'No provider this box can run',
+    detail: 'Every provider this step may use is marked off. Turn one on and resume.',
+  },
 }
 
 // Both mirror the event text server/src/store.js:1208 writes on pause/resume.

@@ -130,6 +130,10 @@ os.environ.pop("ANTHROPIC_API_KEY", None)
 # HZ-192: the operator's emergency model override would change every model the
 # suite asserts. Tests that exercise it set it themselves.
 os.environ.pop("FARM_MODEL_OVERRIDE", None)
+# HZ-1024: a host unit's provider off-list and chain-skip switch would reroute
+# every model-unavailable fallback the suite asserts. Tests set them themselves.
+os.environ.pop("HORIZON_PROVIDERS_OFF", None)
+os.environ.pop("HORIZON_CHAIN_SKIP_UNAVAILABLE", None)
 # HZ-1023: the owner's default-provider switch would move every unlocked and
 # locked step the suite runs. Tests that exercise it set it themselves.
 os.environ.pop("HORIZON_DEFAULT_PROVIDER", None)

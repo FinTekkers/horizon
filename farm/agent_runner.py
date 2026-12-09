@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple
 
+from domain.py import provider_registry
 from domain.py import providers as domain_providers
 from domain.py.personas import MODELS, resolve_model
 
@@ -235,6 +236,7 @@ def _next_unavailable_candidate(
     disallowed_tools: str | None = None,
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
+    skipped: set | None = None,
 ) -> tuple[str, str] | None:
     """The next (provider, model) to try after a model-unavailable refusal,
     or None when every candidate is tried. Same-provider selectable models
@@ -243,7 +245,13 @@ def _next_unavailable_candidate(
     model is never tried twice in one call: `tried` holds every
     (provider, model) already attempted, head included. Providers with no
     catalogue entry (test fakes registered under a throwaway name) have no
-    candidates of their own and never appear here."""
+    candidates of their own and never appear here.
+
+    HZ-1024: with HORIZON_CHAIN_SKIP_UNAVAILABLE set, every candidate whose
+    provider domain/py/provider_registry.py reads off is dropped, and each
+    such provider is logged once. Its candidates are added to `skipped`, so
+    the caller can fold them into `tried` and a later call never logs them
+    again. Unset: unchanged."""
     ordered: list[tuple[str, str]] = []
     catalogue = domain_providers.PROVIDERS
     for provider_name in catalogue:
@@ -265,10 +273,30 @@ def _next_unavailable_candidate(
         sequence = same_provider
     else:
         sequence = same_provider + others
-    for candidate in sequence:
-        if candidate not in tried and candidate not in head_first:
-            return candidate
-    return None
+    sequence = [c for c in sequence if c not in tried and c not in head_first]
+    if provider_registry.chain_skip_enabled():
+        sequence = _skip_off_providers(sequence, skipped)
+    return sequence[0] if sequence else None
+
+
+def _skip_off_providers(candidates: list[tuple[str, str]], skipped: set | None) -> list[tuple[str, str]]:
+    """HZ-1024: `candidates` without the providers the box can't run, one log
+    line per dropped provider. The line names the provider and the registry's
+    reason only — the reason names env variables, never their values or a
+    path."""
+    kept: list[tuple[str, str]] = []
+    logged: set[str] = set()
+    for candidate in candidates:
+        state = provider_registry.provider_state(candidate[0])
+        if state["state"] != provider_registry.PROVIDER_OFF:
+            kept.append(candidate)
+            continue
+        if skipped is not None:
+            skipped.add(candidate)
+        if candidate[0] not in logged:
+            logged.add(candidate[0])
+            _log(f"model unavailable: skipped {candidate[0]} ({state['reason']})")
+    return kept
 
 
 # ---- usage meter (HZ-550) ----
@@ -463,9 +491,11 @@ def run_agent(
         exc.model = model
         _meter_call(name, model, None)
         tried = frozenset({(name, model)}) | (_tried_unavailable or frozenset())
-        nxt = _next_unavailable_candidate(name, model, provider_locked, tried, disallowed_tools, add_dirs, plugin_dirs)
+        skipped: set = set()
+        nxt = _next_unavailable_candidate(name, model, provider_locked, tried, disallowed_tools, add_dirs, plugin_dirs, skipped)
         if nxt is None:
             raise
+        tried |= skipped
         next_provider, next_model = nxt
         _log(f"model unavailable: {name}:{model} — retrying on {next_provider}:{next_model}")
         return run_agent(
