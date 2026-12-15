@@ -27,8 +27,10 @@ A later round:
 
 Rules. A page that breaks any of them fails your reply, naming the cause:
 - One document: `<!doctype html><html>…<body>…</body></html>`, under 200,000 bytes.
-- Inline `<style>` and `<script>` only. No external URL of any kind: no CDN,
-  font, image, `@import`, `url(…)` other than `data:`, or `src=`/`href=` to a file.
+- Inline `<style>` and `<script>` only. Nothing may load from another address:
+  no CDN, font, image, `@import`, `url(…)` other than `data:`, or `src=`/`href=`
+  to a file. A link to another site (`<a href="https://…">`) or a URL shown as
+  text is fine: it loads nothing.
 - Readable source: no minified code, no line over 2,000 characters, no base64
   or other encoded blob. Draw icons with inline SVG or CSS.
 - No network: no `fetch`, `XMLHttpRequest`, WebSocket or navigation. The page

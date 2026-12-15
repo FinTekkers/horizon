@@ -269,3 +269,41 @@ def test_stored_file_serves_only_recorded_names_inside_the_dir(farm_home, monkey
         ("HO-904", "page.html"),
     ]:
         assert visual_page.stored_file(item, name) is None, (item, name)
+
+
+# ---- owner, 15 Dec: a link or text URL loads nothing, so it passes ----
+
+
+def _page(body: str) -> str:
+    return f"<!doctype html>\n<html>\n<body>\n{body}\n</body>\n</html>\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<p>See <a href="https://github.com/FinTekkers/valuation-bench">how it works</a>.</p>',
+        "<a class='repo' href='https://github.com/FinTekkers/valuation-bench'>Repo</a>",
+        '<input type="url" placeholder="https://" aria-label="Your results URL">',
+        '<p>Results live at https://github.com/FinTekkers/valuation-bench for now.</p>',
+        "Repo: https://github.com/FinTekkers/valuation-bench",
+    ],
+    ids=["a-href", "a-href-single-quotes", "placeholder-no-host", "text-in-tag", "text-line"],
+)
+def test_links_and_text_urls_pass(body):
+    assert visual_page.static_problems(_page(body)) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "host"),
+    [
+        ('<img src="https://cdn.example.net/x.png" alt="x">', "cdn.example.net"),
+        ('<link rel="stylesheet" href="https://fonts.example.net/f.css">', "fonts.example.net"),
+        ('<form action="https://forms.example.net/submit"></form>', "forms.example.net"),
+        ("<script>fetch('https://api.example.net/data')</script>", "api.example.net"),
+        ('<script>\nconst u = "https://api.example.net/data"\n</script>', "api.example.net"),
+    ],
+    ids=["img-src", "link-href", "form-action", "script-fetch", "script-string"],
+)
+def test_urls_that_load_still_fail(body, host):
+    problems = visual_page.static_problems(_page(body))
+    assert len(problems) == 1 and problems[0].startswith(f"external URL ({host}) at line ")
