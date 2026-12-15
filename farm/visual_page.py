@@ -109,10 +109,35 @@ def _host_secrets() -> list[str]:
     return sorted({v for v in values if len(v) >= checks.REDACT_MIN_LEN}, key=len, reverse=True)
 
 
+# Where an absolute URL loads nothing (owner, 15 Dec): the target of an <a>
+# link, the value of an attribute that is only text, or visible text between
+# tags. A design often shows a link to another site (US-386's "how it works"
+# repo link); the rule is about what the page LOADS, and the capture worker
+# blocks every outside request anyway. Anywhere else (src=, <link href>, a
+# quoted script string, url(), @import, form action=) it is still refused.
+_LINK_HREF = re.compile(r"<a\b[^>]*\bhref\s*=\s*[\"']?$", re.IGNORECASE)
+_TEXT_ATTR = re.compile(
+    r"\b(?:placeholder|title|alt|value|content|label|aria-label|aria-description|data-[\w-]+)\s*=\s*[\"'][^\"']*$",
+    re.IGNORECASE,
+)
+_CODE_BEFORE = re.compile(r"[\"'`(=]\s*$")
+
+
+def _loads_nothing(before: str) -> bool:
+    """Whether an absolute URL preceded by `before` (its line so far) is a
+    link target or text, which the page never loads."""
+    if _LINK_HREF.search(before) or _TEXT_ATTR.search(before):
+        return True
+    inside_tag = before.rfind("<") > before.rfind(">")
+    return not inside_tag and not _CODE_BEFORE.search(before)
+
+
 def _url_problem(line: str) -> str | None:
     for found in _ABSOLUTE_URL.finditer(line):
         rest = line[found.start() :]
         if any(rest.startswith(ns) for ns in _NAMESPACES):
+            continue
+        if _loads_nothing(line[: found.start()]):
             continue
         host = found.group(1) or "(no host)"
         return f"external URL ({host})"
