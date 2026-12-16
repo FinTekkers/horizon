@@ -352,6 +352,8 @@ const WRITE_CASES = {
   'POST /api/items/:id/plan-change-sets/:hash/approve': { expect: '404', url: `${ITEM}/plan-change-sets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/approve`, body: { revision: 1 }, owner: 422 },
   'POST /api/items/:id/plan-change-sets/:hash/apply': { expect: '404', url: `${ITEM}/plan-change-sets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/apply`, owner: 422 },
   'POST /api/items/:id/autopilot-off': { expect: '404', url: `${ITEM}/autopilot-off`, body: { off: true }, owner: 409 }, // no_github_issue: the seeded items have no issue
+  // HZ-1045: 409 no_github_issue, as autopilot-off.
+  'POST /api/items/:id/ui': { expect: '404', url: `${ITEM}/ui`, body: { ui: true }, owner: 409 },
   // 409 no_job / nothing_to_resume / no_pr: states the seeded item is not in.
   'POST /api/items/:id/job/stop': { expect: '404', url: `${ITEM}/job/stop`, owner: 409 },
   'POST /api/items/:id/job/resume': { expect: '404', url: `${ITEM}/job/resume`, owner: 409 },
