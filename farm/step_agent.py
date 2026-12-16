@@ -45,6 +45,7 @@ from .agent_runner import (
     AgentExhaustedError,
     AgentMessageTooLargeError,
     AgentUsageLimitedError,
+    add_dirs_reader,
     effective_provider,
     parse_agent_reply,
     reads_add_dirs,
@@ -4308,6 +4309,18 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
     # locked step sent elsewhere) fails now, before the worktree's git runs.
     refuse_unavailable_provider(provider_override, provider_locked=provider_locked)
 
+    # HZ-1043: Verify & report hands its evidence over as add_dirs, so on a
+    # default that cannot read them (Muse) this one call runs on
+    # DEFAULT_PROVIDER, still locked. Every other step keeps provider_override.
+    verify_reads = label == VERIFY_REPORT_LABEL and isinstance(task.get("evidence"), list)
+    run_provider = (
+        (add_dirs_reader(provider_override, provider_locked=provider_locked) or provider_override)
+        if verify_reads
+        else provider_override
+    )
+    if run_provider != provider_override:
+        log(f"HZ-1043: verify routed to {run_provider}: {effective_provider(provider_override)} reads no evidence folder")
+
     # HZ-447: a bundle step reads no worktree, so none is set up for it.
     bundle_step = _reads_bundle(kind, label)
     ws = None
@@ -4847,8 +4860,8 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
                 prompt_extra = _bundle_section(bundle)
                 watch = stack.enter_context(plan_bundle.guard(bundle, effective_provider(provider_override)))
             else:
-                watch = stack.enter_context(read_only_guard.guard(read_only_ws, effective_provider(provider_override)))
-            if label == VERIFY_REPORT_LABEL and isinstance(task.get("evidence"), list):
+                watch = stack.enter_context(read_only_guard.guard(read_only_ws, effective_provider(run_provider)))
+            if verify_reads:
                 evidence_root, reports = verify_evidence.write(task["evidence"])
                 stack.callback(verify_evidence.remove, evidence_root)
                 prompt_extra = verify_evidence.prompt_section(evidence_root, task["evidence"], reports)
@@ -4869,7 +4882,7 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
                 required_keys=("summary", "artifact_md") if wants_artifact else ("summary",),
                 item_id=item["id"],
                 guard=guard,
-                provider=provider_override,
+                provider=run_provider,
                 model_choice=model_choice,
                 provider_locked=provider_locked,
                 validate=validate,
@@ -4907,8 +4920,10 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
     # HZ-102: when an override (the owner's per-step choice, HZ-357, or a
     # persona's provider) picked the provider for this step, stamp what
     # actually ran into the run log and summary — visible to a human without
-    # inspecting config. An explicit Claude choice is an override too.
-    if provider_override:
+    # inspecting config. An explicit Claude choice is an override too, and so
+    # is HZ-1043's Verify & report routed off a default that cannot read its
+    # evidence.
+    if provider_override or run_provider != provider_override:
         note = f"provider={reply_provenance.get('provider')} command_id={reply_provenance.get('command_id')}"
         log(f"HZ-102 provenance: {note}")
         summary = f"{summary} [{note}]"[:SUMMARY_MAX_CHARS]
