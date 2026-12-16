@@ -344,10 +344,174 @@ def test_run_agent_forwards_add_dirs_and_refuses_a_provider_that_cannot_read_the
     assert muse_calls == []
 
 
-def test_verify_is_locked_to_a_provider_that_reads_add_dirs():
+# ---- HZ-1043: a default that cannot read add_dirs (Muse) ----
+
+
+@pytest.fixture
+def muse_default(monkeypatch):
+    """Muse on and the resolved default, asserted, so no test below passes on
+    a setup that silently fell back to Claude."""
+    from farm import config
+    from farm import features as farm_features
+
+    monkeypatch.setenv("HORIZON_DEFAULT_PROVIDER", "muse")
+    monkeypatch.setattr(farm_features, "provider_states", lambda *a, **k: {"muse": "on"})
+    monkeypatch.setattr(agent_runner.muse, "unavailable_reason", lambda: None)
+    assert config.default_provider().provider == "muse"
+    assert agent_runner.effective_provider(None) == "muse"
+
+
+@pytest.fixture
+def default_provider(request, monkeypatch):
+    if request.param == "muse":
+        request.getfixturevalue("muse_default")
+    return request.param
+
+
+@pytest.mark.parametrize("default_provider", ["claude", "muse"], indirect=True)
+def test_verify_is_locked_to_a_provider_that_reads_add_dirs(default_provider):
     assert steps.by_kind_label("task", step_agent.VERIFY_REPORT_LABEL)["providerLocked"] is True
-    with pytest.raises(AgentError, match="provider-locked"):
-        agent_runner._selected_provider("muse", provider_locked=True)
-    name, module = agent_runner._selected_provider(None, provider_locked=True)
+    assert agent_runner.effective_provider(None) == default_provider
+    routed = agent_runner.add_dirs_reader(None, provider_locked=True) or None
+    name, module = agent_runner._selected_provider(routed, provider_locked=True)
     assert name == agent_runner.DEFAULT_PROVIDER == "claude"
     assert module.READS_ADD_DIRS is True
+
+
+def test_verify_with_evidence_on_a_muse_default_runs_the_real_runner_and_reads_every_file(
+    monkeypatch, tmp_path, workspace, muse_default
+):
+    claude_calls = []
+
+    def claude_run(prompt, **kwargs):
+        root = Path(kwargs["add_dirs"][0])
+        files = {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+        claude_calls.append({"prompt": prompt, "root": root, "files": files, **kwargs})
+        return {"result": json.dumps(VERDICT), "session_id": "s"}
+
+    monkeypatch.setattr(claude, "assert_subscription_auth", lambda: None)
+    monkeypatch.setattr(claude, "run", claude_run)
+    monkeypatch.setattr(agent_runner.muse, "run", lambda *a, **k: pytest.fail("Verify & report must not run on Muse"))
+    code, posted = _run_main(monkeypatch, tmp_path, _verify_task(_evidence(), repo="acme/demo"))
+    assert code == 0 and posted[0]["ok"] is True, posted
+    assert "cannot read add_dirs" not in json.dumps(posted)
+
+    [call] = claude_calls
+    root, files, prompt = call["root"], call["files"], call["prompt"]
+    assert call["add_dirs"] == [str(root)]
+    assert files["execute-log.md"] == EXECUTE.encode("utf-8")
+    assert files["run-plan.md"] == RUN_PLAN.encode("utf-8")
+    assert sorted(n for n in files if n.startswith("reports/")) == ["reports/1-out-summary.json.md", "reports/2-etc-passwd.md"]
+    # Owners can see which provider ran it.
+    assert "provider=claude" in posted[0]["summary"]
+
+    # Guardrail 1: the agent reads the evidence as files, never in the prompt.
+    for name in files:
+        assert str(root / name) in prompt, name
+    assert "loaded ok" not in prompt and "checksum mismatch" not in prompt
+    assert "## Run plan block" not in prompt and "1. load the book" not in prompt
+    assert '"rows": 6001' not in prompt
+
+    assert not root.exists()
+    assert _status(workspace) == ""
+
+
+def test_an_owner_choice_on_verify_is_refused_or_ignored_on_a_muse_default(monkeypatch, tmp_path, reading_agent, muse_default):
+    flags = steps.by_kind_label("task", step_agent.VERIFY_REPORT_LABEL)
+    assert flags["providerLocked"] is True and flags["providerOverrideEligible"] is False
+
+    fake = SimpleNamespace(SUPPORTS_RESUME=True, assert_subscription_auth=lambda: None, run=lambda *a, **k: pytest.fail("ran"))
+    monkeypatch.setitem(agent_runner._PROVIDERS, "owner-pick", fake)
+    with pytest.raises(AgentError, match="provider-locked"):
+        agent_runner._selected_provider("owner-pick", provider_locked=True)
+
+    # Through the real step: the owner's choice is never read, and the run
+    # goes to Claude, still locked.
+    monkeypatch.setattr(step_agent, "step_provider_choice", lambda *a: pytest.fail("Verify & report reads no owner choice"))
+    task = _verify_task(_evidence())
+    task["item"]["providerChoices"] = {str(task["step"]["index"]): "muse"}
+    code, posted = _run_main(monkeypatch, tmp_path, task)
+    assert code == 0 and posted[0]["ok"] is True, posted
+    [call] = reading_agent
+    assert call["provider"] == "claude" and call["provider_locked"] is True
+
+
+def test_on_a_muse_default_other_steps_and_verify_without_evidence_stay_on_muse(monkeypatch, tmp_path, reading_agent, muse_default):
+    task = _verify_task(None)
+    del task["evidence"]
+    code, posted = _run_main(monkeypatch, tmp_path, task)
+    assert code == 0 and posted[0]["ok"] is True, posted
+
+    other = _verify_task(None)
+    del other["evidence"]
+    other["step"] = {"index": steps.step_index_of("task.guardrails"), "label": "Guardrails"}
+    code, posted = _run_main(monkeypatch, tmp_path, other)
+    assert code == 0, posted
+
+    verify, guardrails = reading_agent
+    assert verify["provider"] is None and verify["add_dirs"] is None
+    assert agent_runner.effective_provider(guardrails["provider"]) == "muse"
+    assert "provider=" not in posted[0].get("summary", "")
+
+
+def test_step_flags_and_the_provider_catalogue_are_unchanged():
+    data = json.loads((Path(steps.__file__).resolve().parents[1] / "steps.json").read_text())
+    locked = [s["key"] for s in data["steps"] if s.get("providerLocked")]
+    eligible = [s["key"] for s in data["steps"] if s.get("providerOverrideEligible")]
+    assert locked == [
+        "change.deploy",
+        "task.assess",
+        "task.run-plan",
+        "task.impact-review",
+        "task.preflight",
+        "task.verify-report",
+        "plan.inventory",
+        "plan.design-options",
+        "plan.draft-items",
+        "plan.review-coverage",
+        "plan.review-metrics",
+    ]
+    assert eligible == [
+        "change.define-outcome",
+        "change.define-success",
+        "change.set-guardrails",
+        "change.plan-options",
+        "change.draft-plan",
+        "change.arch-review",
+        "change.qa-test-plan",
+        "change.summarize-reviews",
+        "change.implement",
+        "change.auto-review",
+        "task.define-outcome",
+        "task.verify-plan",
+        "task.guardrails",
+        "plan.define-question",
+        "plan.set-guardrails",
+    ]
+    catalogue = json.loads((Path(steps.__file__).resolve().parents[1] / "providers.json").read_text())
+    assert catalogue["default"] == "claude"
+    assert catalogue["fallbackChain"] == ["muse:muse-spark-1.3", "claude:claude-opus-5-5", "claude:claude-sonnet-5-5"]
+
+
+def test_muse_declares_no_add_dirs_reading():
+    assert not hasattr(agent_runner.muse, "READS_ADD_DIRS")
+    assert agent_runner.reads_add_dirs("muse") is False
+
+
+def test_a_failed_rerouted_verify_on_a_muse_default_leaves_no_evidence_behind(monkeypatch, tmp_path, workspace, muse_default):
+    seen = []
+
+    def failing(prompt, **kwargs):
+        root = Path(kwargs["add_dirs"][0])
+        seen.append((root, (root / "execute-log.md").exists()))
+        raise AgentError("claude exited 1: boom")
+
+    monkeypatch.setattr(claude, "assert_subscription_auth", lambda: None)
+    monkeypatch.setattr(claude, "run", failing)
+    monkeypatch.setattr(agent_runner.muse, "run", lambda *a, **k: pytest.fail("Verify & report must not run on Muse"))
+    code, posted = _run_main(monkeypatch, tmp_path, _verify_task(_evidence(), repo="acme/demo"))
+    assert posted[0]["ok"] is False, (code, posted)
+    assert "cannot read add_dirs" not in json.dumps(posted)
+    assert seen and all(existed for _, existed in seen), "the files were there while the agent ran"
+    assert all(not root.exists() for root, _ in seen)
+    assert _status(workspace) == ""

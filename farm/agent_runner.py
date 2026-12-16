@@ -87,6 +87,21 @@ def reads_add_dirs(override: str | None) -> bool:
     return bool(getattr(_PROVIDERS.get(effective_provider(override)), "READS_ADD_DIRS", False))
 
 
+def add_dirs_reader(override: str | None, *, provider_locked: bool) -> str | None:
+    """HZ-1043: the provider a call with add_dirs should name. The override
+    itself when its provider reads them (unchanged on a Claude default), else
+    DEFAULT_PROVIDER when it reads them and, on a locked call, may run there
+    (the HZ-1023 pin _selected_provider allows). None when neither holds: the
+    caller keeps its override and run_agent() refuses the call as before."""
+    if reads_add_dirs(override):
+        return override
+    if not reads_add_dirs(DEFAULT_PROVIDER):
+        return None
+    if provider_locked and DEFAULT_PROVIDER not in _locked_allowed(explicit=True)[1]:
+        return None
+    return DEFAULT_PROVIDER
+
+
 def enforces_deny_rules(override: str | None) -> bool:
     """HZ-992: whether the provider run_agent() would pick for this override
     can be handed disallowed_tools, so a caller whose fence is best-effort
@@ -150,6 +165,14 @@ def _model_for(
     return domain_providers.default_model(name)
 
 
+def _locked_allowed(explicit: bool) -> tuple[str, set[str]]:
+    """HZ-1023: the resolved default, and the providers a locked call may run
+    on: that default, plus DEFAULT_PROVIDER when the caller named it (a pin in
+    code, like Claude Design's provider="claude")."""
+    resolved = config.default_provider().provider
+    return resolved, ({resolved, DEFAULT_PROVIDER} if explicit else {resolved})
+
+
 def _selected_provider(name: str | None = None, *, provider_locked: bool = False):
     # An explicit name (HZ-102: a persona-forced provider override) always
     # wins over FARM_PROVIDER for this one call; omitting it keeps the
@@ -167,8 +190,7 @@ def _selected_provider(name: str | None = None, *, provider_locked: bool = False
         # explicit name that is neither, or a bare FARM_PROVIDER that differs
         # from the resolved default, is refused. With the variable unset both
         # are the catalogue default, exactly as before.
-        resolved = config.default_provider().provider
-        allowed = {resolved, DEFAULT_PROVIDER} if explicit else {resolved}
+        resolved, allowed = _locked_allowed(bool(explicit))
         if name not in allowed:
             # HZ-1022: the same readable refusal as an unavailable provider, and
             # it says so when the refused provider is off here too. That is a
