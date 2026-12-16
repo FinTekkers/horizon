@@ -2255,6 +2255,13 @@ if (!db.prepare('PRAGMA table_info(project)').all().some((column) => column.name
   db.exec('ALTER TABLE project ADD COLUMN visual_pages_enabled INTEGER NOT NULL DEFAULT 0 CHECK (visual_pages_enabled IN (0, 1))')
 }
 
+// HZ-1051: a project's Agent control marker (server/src/agentControl.js).
+// Defaulted OFF: no existing project lets a token make setup writes until its
+// owner turns it on (session + PIN). Read fresh on every agent write.
+if (!db.prepare('PRAGMA table_info(project)').all().some((column) => column.name === 'agent_control')) {
+  db.exec('ALTER TABLE project ADD COLUMN agent_control INTEGER NOT NULL DEFAULT 0 CHECK (agent_control IN (0, 1))')
+}
+
 // HO-862: one row per stored round of an item's web page. The farm owns the
 // files (FARM_HOME/state/pages/<item>) and the round numbers; this table lists
 // only the rounds whose result reached the server, so a gap is harmless. The

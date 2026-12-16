@@ -348,11 +348,16 @@ test('unlisted or path-shaped screen ids get a 404 on both routes, with no image
 test('the image and approve routes need a session plus the gate PIN', async () => {
   const id = acceptItem()
   const commit = publish(id, { baseline })
-  for (const headers of [{ cookie }, { cookie, 'x-human-key': 'wrong' }, { authorization: `Bearer ${token}`, 'x-human-key': pin }]) {
+  // HZ-1051: a token is 403 human_session_required.
+  for (const [headers, status, error] of [
+    [{ cookie }, 401, 'human_gate_key_required'],
+    [{ cookie, 'x-human-key': 'wrong' }, 401, 'human_gate_key_required'],
+    [{ authorization: `Bearer ${token}`, 'x-human-key': pin }, 403, 'human_session_required'],
+  ]) {
     const img = await image(id, 'board', 'new', headers)
-    assert.equal(img.statusCode, 401)
-    assert.equal(img.json().error, 'human_gate_key_required')
-    assert.equal((await approve(id, { commit, all: true }, headers)).statusCode, 401)
+    assert.equal(img.statusCode, status)
+    assert.equal(img.json().error, error)
+    assert.equal((await approve(id, { commit, all: true }, headers)).statusCode, status)
   }
   assert.equal(pngReads().length, 0)
   assert.deepEqual(rows(id), [])

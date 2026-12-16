@@ -221,8 +221,9 @@ test('guardrail 3: a token-only and a cross-site request are refused by both rou
   const events = rowsOf('event')
   const byToken = (method, url, payload) => app.inject({ method, url, payload, headers: { ...ownerToken.headers, 'x-human-key': owner.pin } })
   for (const res of [await byToken('POST', '/api/items/MB-707/members', { itemId: 'MB-712' }), await byToken('DELETE', '/api/items/MB-707/members/MB-713')]) {
-    assert.equal(res.statusCode, 401)
-    assert.equal(res.json().error, 'human_gate_key_required')
+    // HZ-1051: a token is 403 human_session_required.
+    assert.equal(res.statusCode, 403)
+    assert.equal(res.json().error, 'human_session_required')
   }
   const crossSite = { origin: 'https://evil.example' }
   for (const res of [await link('MB-707', 'MB-712', crossSite), await unlink('MB-707', 'MB-713', crossSite)]) {

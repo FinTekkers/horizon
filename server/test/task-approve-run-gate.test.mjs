@@ -183,10 +183,10 @@ test('route matrix on an Autopilot project: only a session with the right PIN ap
   assert.deepEqual(wrongPin.json(), { error: 'human_gate_key_required' })
   pending()
 
-  // HZ-179: a token is refused even with the VALID PIN.
+  // HZ-179: a token is refused even with the VALID PIN — HZ-1051: with 403.
   const tokenWithPin = await approveAs('T-ROUTES', { authorization: `Bearer ${token}`, 'x-human-key': PIN })
-  assert.equal(tokenWithPin.statusCode, 401)
-  assert.deepEqual(tokenWithPin.json(), { error: 'human_gate_key_required' })
+  assert.equal(tokenWithPin.statusCode, 403)
+  assert.deepEqual(tokenWithPin.json(), { error: 'human_session_required' })
   pending()
 
   const whatsapp = await waApprove('T-ROUTES')

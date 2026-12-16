@@ -122,6 +122,11 @@ export const API_SECURITY = [{ sessionCookie: [] }, { bearerToken: [] }]
 // cross-site request (Origin or Sec-Fetch-Site) gets 403 cross_site_refused.
 export const HUMAN_GATE_SECURITY = [{ sessionCookie: [], humanGateKey: [] }]
 
+// HZ-1051: the setup writes app.js's setupWriteGuard() protects with the PIN —
+// the session cookie AND the PIN, OR a personal API token, which passes only
+// while the project's Agent control is on.
+export const AGENT_SETUP_SECURITY = [{ sessionCookie: [], humanGateKey: [] }, { bearerToken: [] }]
+
 // Fresh object per call: @fastify/swagger mutates the options it is handed
 // (it defaults opts.mode in place), and buildApp() runs many times per test
 // process.

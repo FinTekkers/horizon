@@ -224,11 +224,15 @@ test('Fix webhook without a valid PIN is rejected like other Admin writes, with 
   const url = `/api/projects/${projectId}/repos/webhook/fix`
   const payload = { repo: 'FinTekkers/pin-check' }
   const n = calls.length
-  for (const headers of [{ cookie: user.cookie }, { cookie: user.cookie, 'x-human-key': 'wrong-pin' }, { authorization: `Bearer ${token}` }]) {
+  for (const headers of [{ cookie: user.cookie }, { cookie: user.cookie, 'x-human-key': 'wrong-pin' }]) {
     const res = await app.inject({ method: 'POST', url, headers, payload })
     assert.equal(res.statusCode, 401, JSON.stringify(Object.keys(headers)))
     assert.deepEqual(res.json(), { error: 'human_gate_key_required' })
   }
+  // HZ-1051: a token is refused while the project's Agent control is off.
+  const viaToken = await app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload })
+  assert.equal(viaToken.statusCode, 403)
+  assert.deepEqual(viaToken.json(), { error: 'agent_control_off' })
   assert.equal(calls.length, n, 'a rejected Fix reached GitHub')
 })
 

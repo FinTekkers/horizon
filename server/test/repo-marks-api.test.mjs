@@ -107,7 +107,7 @@ for (const [name, headers] of [
   })
 }
 
-test('an API token is 401 even with the right PIN, and stores nothing', async () => {
+test('an API token is 403 even with the right PIN, and stores nothing', async () => {
   reset()
   const created = await app.inject({
     method: 'POST',
@@ -120,8 +120,9 @@ test('an API token is 401 even with the right PIN, and stores nothing', async ()
     authorization: `Bearer ${created.json().token}`,
     'x-human-key': alice.pin,
   })
-  assert.equal(res.statusCode, 401)
-  assert.deepEqual(res.json(), { error: 'human_gate_key_required' })
+  // HZ-1051: authenticated, with the wrong kind of credential.
+  assert.equal(res.statusCode, 403)
+  assert.deepEqual(res.json(), { error: 'human_session_required' })
   assert.deepEqual(marksOf('FinTekkers/ui-service'), { no_checks: 0, no_deploy: 0 })
 })
 

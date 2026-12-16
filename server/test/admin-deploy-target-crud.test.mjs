@@ -134,7 +134,7 @@ test('no PIN or a wrong PIN is 401 human_gate_key_required on every write, and n
   assert.equal(findTargetByKey('horizon').service, 'horizon-server-test')
 })
 
-test('a token caller gets 401 on POST, PUT and DELETE even with a valid x-human-key', async () => {
+test('a token caller gets 403 on POST, PUT and DELETE even with a valid x-human-key', async () => {
   const minted = await request('POST', '/api/tokens', { payload: { name: 'deploy-target-bot' } })
   assert.equal(minted.statusCode, 201, minted.body)
   const tokenHeaders = { authorization: `Bearer ${minted.json().token}`, 'x-human-key': pin }
@@ -142,11 +142,14 @@ test('a token caller gets 401 on POST, PUT and DELETE even with a valid x-human-
   for (const res of [
     await asToken('POST', '/api/admin/deploy-targets', DOCS),
     await asToken('PUT', '/api/admin/deploy-targets/horizon', { ...DOCS_FIELDS, repo: 'FinTekkers/horizon' }),
-    await asToken('DELETE', '/api/admin/deploy-targets/horizon'),
   ]) {
-    assert.equal(res.statusCode, 401)
-    assert.equal(res.json().error, 'human_gate_key_required')
+    // HZ-1051: no project here has Agent control on.
+    assert.equal(res.statusCode, 403)
+    assert.equal(res.json().error, 'agent_control_off')
   }
+  const del = await asToken('DELETE', '/api/admin/deploy-targets/horizon')
+  assert.equal(del.statusCode, 403)
+  assert.equal(del.json().error, 'human_session_required')
   assert.deepEqual(keys(), ['horizon', 'ui-service'])
   assert.equal(findTargetByKey('horizon').service, 'horizon-server-test')
 })

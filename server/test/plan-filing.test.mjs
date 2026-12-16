@@ -716,7 +716,8 @@ test('HZ-991 metric 5: Approve & file with no subset stores none, holds nothing 
   assert.equal(Object.hasOwn(store.spawnFields(id), 'heldDrafts'), false)
 })
 
-test('HZ-991 guardrail 1: an API token gets 401 on File held, Hand off and an Approve & file with a subset, and writes no row', async () => {
+// HZ-1051: a token is 403 human_session_required; a session without the PIN stays 401.
+test('HZ-991 guardrail 1: an API token gets 403 on File held, Hand off and an Approve & file with a subset, and writes no row', async () => {
   const token = loginFixtureToken(auth, owner.user)
   const id = draftedPlan()
   const holdsBefore = db.prepare('SELECT COUNT(*) AS n FROM plan_hold').get().n
@@ -726,11 +727,11 @@ test('HZ-991 guardrail 1: an API token gets 401 on File held, Hand off and an Ap
     headers: { ...token.headers, 'x-human-key': PIN },
     payload: { action: 'approve', from: stepKeyAt(APPROVE_FILE_GATE_INDEX), filedSubset: [1] },
   })
-  assert.equal(moved.statusCode, 401)
+  assert.equal(moved.statusCode, 403)
   assert.equal(cursorOf(id), APPROVE_FILE_GATE_INDEX)
   assert.equal(lastFileApproval(id), undefined)
-  assert.equal((await fileHeldReq(subsetPlan, [7], { ...token.headers, 'x-human-key': PIN })).statusCode, 401)
-  assert.equal((await handOff(fxPlan, 9, { ...token.headers, 'x-human-key': PIN })).statusCode, 401)
+  assert.equal((await fileHeldReq(subsetPlan, [7], { ...token.headers, 'x-human-key': PIN })).statusCode, 403)
+  assert.equal((await handOff(fxPlan, 9, { ...token.headers, 'x-human-key': PIN })).statusCode, 403)
   assert.equal((await fileHeldReq(subsetPlan, [7], { cookie: owner.cookie })).statusCode, 401, 'a session without the PIN')
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM plan_hold').get().n, holdsBefore)
   assert.deepEqual(heldIds(subsetPlan), ['#7', '#8'])

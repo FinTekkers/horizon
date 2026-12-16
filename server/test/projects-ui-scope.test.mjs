@@ -134,20 +134,21 @@ test('no active project chosen: every item is listed (the legacy rule)', async (
 
 // ---- (a) metric 5 / guardrail 2a: the gate PIN on /enabled ----
 
-test('POST /api/projects/:id/enabled: no PIN, a wrong PIN or a bearer token is 401 and the state is unchanged', async () => {
+test('POST /api/projects/:id/enabled: no PIN or a wrong PIN is 401, a bearer token is 403, and the state is unchanged', async () => {
   const created = await asAlice({ method: 'POST', url: '/api/tokens', payload: { name: 'ci-bot' } })
   assert.equal(created.statusCode, 201, created.body)
   const token = created.json().token
   const url = `/api/projects/${gamma}/enabled`
+  // HZ-1051: a token is 403 human_session_required.
   const cases = [
-    ['no PIN', { cookie: alice.cookie }],
-    ['wrong PIN', { cookie: alice.cookie, 'x-human-key': 'not-the-pin' }],
-    ['bearer token + correct PIN', { authorization: `Bearer ${token}`, 'x-human-key': alice.pin }],
+    ['no PIN', { cookie: alice.cookie }, 401, 'human_gate_key_required'],
+    ['wrong PIN', { cookie: alice.cookie, 'x-human-key': 'not-the-pin' }, 401, 'human_gate_key_required'],
+    ['bearer token + correct PIN', { authorization: `Bearer ${token}`, 'x-human-key': alice.pin }, 403, 'human_session_required'],
   ]
-  for (const [label, headers] of cases) {
+  for (const [label, headers, status, error] of cases) {
     const res = await app.inject({ method: 'POST', url, headers, payload: { enabled: true } })
-    assert.equal(res.statusCode, 401, label)
-    assert.deepEqual(res.json(), { error: 'human_gate_key_required' }, label)
+    assert.equal(res.statusCode, status, label)
+    assert.deepEqual(res.json(), { error }, label)
     assert.equal(enabledOf(gamma), 0, label)
   }
 })

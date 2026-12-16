@@ -261,11 +261,12 @@ test('a wrong PIN on a verified session is refused and locks it', async () => {
 // ---- guardrail 1 (HZ-179): a token never passes ----
 
 test('an API token is refused even with the correct PIN, and is never verified', async () => {
+  // HZ-1051: 403 human_session_required — authenticated, the wrong credential.
   const headers = { authorization: `Bearer ${aliceToken}`, 'x-horizon-csrf': '1' }
-  assertRefused(await adminChange({ ...headers, 'x-human-key': PIN }))
-  assertRefused(await adminChange(headers))
+  assertRefused(await adminChange({ ...headers, 'x-human-key': PIN }), 403, 'human_session_required')
+  assertRefused(await adminChange(headers), 403, 'human_session_required')
   const id = seedTask()
-  assertRefused(await approve(id, { ...headers, 'x-human-key': PIN }))
+  assertRefused(await approve(id, { ...headers, 'x-human-key': PIN }), 403, 'human_session_required')
   assert.equal(cursorOf(id), APPROVE_RUN_GATE_INDEX)
 
   // Lock is an /api/auth/ route, which reads no token: 401, like no login.

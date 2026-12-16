@@ -135,23 +135,33 @@ const CONDITIONAL_GATE_CALL_SITES =
   APP_SOURCE.match(/if \(request\.body\.paused === false && store\.hasRuleBlock\(request\.params\.id\) && !humanAuthorized\(request, reply\)\) return/g) ||
   []
 
+// HZ-1051: the setup writes take the PIN from a session OR a token on an
+// agent-controlled project. setupWriteGuard() call sites without `pin: false`
+// ask a session for the PIN, so they document it, as AGENT_SETUP_SECURITY.
+const SETUP_PIN_CALL_SITES = APP_SOURCE.match(/const setup = setupWriteGuard\(request, reply, [^\n]*\)\n/g)?.filter((site) => !site.includes('pin: false')) || []
+// HZ-1051: setupWriteGuard's own humanAuthorized call, for a session.
+const SETUP_GUARD_GATE = APP_SOURCE.match(/if \(pin && !humanAuthorized\(request, reply\)\) return null/g) || []
+const SETUP_ROUTES = () => PUBLIC_ROUTES.filter((r) => schemesOn(r).has('humanGateKey') && schemesOn(r).has('bearerToken'))
+
 test('the call-site count is a real count, and excludes the declaration', () => {
   assert.ok(HUMAN_GATE_CALL_SITES.length >= 3, `found ${HUMAN_GATE_CALL_SITES.length} humanAuthorized call sites`)
   assert.equal(CONDITIONAL_GATE_CALL_SITES.length, 1, 'the /pause rule-block check moved — re-anchor this scan')
   assert.match(APP_SOURCE, /function humanAuthorized\(request, reply\) \{/, 'the declaration moved — re-anchor this scan')
   assert.match(APP_SOURCE, /function setPinAuthorized\(request, reply\) \{/, 'the declaration moved — re-anchor this scan')
+  assert.equal(SETUP_GUARD_GATE.length, 1, "setupWriteGuard's session check moved — re-anchor this scan")
   assert.equal(
     (APP_SOURCE.match(/\b(?:humanAuthorized|setPinAuthorized)\(request, reply\)/g) || []).length,
-    HUMAN_GATE_CALL_SITES.length + CONDITIONAL_GATE_CALL_SITES.length + 2,
-    'the call form and the bare form should differ by exactly the two declarations',
+    HUMAN_GATE_CALL_SITES.length + CONDITIONAL_GATE_CALL_SITES.length + 2 + SETUP_GUARD_GATE.length,
+    'the call form and the bare form should differ by exactly the two declarations and setupWriteGuard',
   )
 })
 
 test('exactly as many operations declare the PIN header as there are gates in the code', () => {
+  assert.equal(SETUP_PIN_CALL_SITES.length, 6, 'the setupWriteGuard call sites moved — re-anchor this scan')
   const declaring = PUBLIC_ROUTES.filter((r) => schemesOn(r).has('humanGateKey')).map((r) => r.label)
   assert.equal(
     declaring.length,
-    HUMAN_GATE_CALL_SITES.length,
+    HUMAN_GATE_CALL_SITES.length + SETUP_PIN_CALL_SITES.length,
     `app.js calls humanAuthorized at ${HUMAN_GATE_CALL_SITES.length} routes but ${declaring.length} operations ` +
       `declare humanGateKey:\n  ${declaring.join('\n  ')}\n` +
       'A new human-gated route must document the x-human-key header it enforces.',
@@ -174,10 +184,13 @@ test('the PIN header is declared alongside the cookie, never instead of it', () 
   // One requirement object listing both schemes means "send both". Two objects
   // would mean "either one will do", which is not what humanAuthorized does — it
   // runs after the session gate has already passed.
+  // HZ-1051: a setup write's one alternative is a bearer token on its own.
   for (const route of PUBLIC_ROUTES.filter((r) => schemesOn(r).has('humanGateKey'))) {
     const security = operationFor(route).security
-    assert.equal(security.length, 1, `${route.label} offers alternative credentials; the PIN is an additional one`)
+    const setup = SETUP_ROUTES().some((r) => r.label === route.label)
+    assert.equal(security.length, setup ? 2 : 1, `${route.label} offers alternative credentials; the PIN is an additional one`)
     assert.deepEqual(Object.keys(security[0]).sort(), ['humanGateKey', 'sessionCookie'])
+    if (setup) assert.deepEqual(security[1], { bearerToken: [] })
   }
 })
 
@@ -225,8 +238,19 @@ test('the token management routes are documented, cookie only', () => {
 })
 
 test('no gate route offers the bearer token', () => {
-  const offending = PUBLIC_ROUTES.filter((r) => schemesOn(r).has('humanGateKey') && schemesOn(r).has('bearerToken'))
-  assert.deepEqual(offending.map((r) => r.label), [])
+  // HZ-1051: only the setup writes do — a token passes them on an
+  // agent-controlled project — and exactly as many as setupWriteGuard asks a
+  // session for the PIN.
+  const offering = SETUP_ROUTES().map((r) => r.label).sort()
+  assert.deepEqual(offering, [
+    'POST /api/admin/deploy-targets',
+    'POST /api/projects/:id/repos/webhook/fix',
+    'POST /api/rules/:scope/:key',
+    'PUT /api/admin/deploy-targets/:key',
+    'PUT /api/projects/:id/repos/checks',
+    'PUT /api/projects/:id/step-providers/:stepIndex',
+  ])
+  assert.equal(offering.length, SETUP_PIN_CALL_SITES.length)
   for (const url of ['/api/items/:id/move', '/api/items/:id/resolve-conflicts']) {
     assert.equal(schemesOn({ method: 'POST', url }).has('bearerToken'), false, `${url} documents bearerToken`)
   }

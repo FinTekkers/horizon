@@ -385,6 +385,8 @@ const WRITE_CASES = {
   'POST /api/projects/:id/autopilot': { expect: '404', url: `/api/projects/${A}/autopilot`, body: { mode: 'off' }, owner: 200 },
   'POST /api/projects/:id/definitions-enabled': { expect: '404', url: `/api/projects/${A}/definitions-enabled`, body: { enabled: false }, owner: 200 },
   'POST /api/projects/:id/visual-pages': { expect: '404', url: `/api/projects/${A}/visual-pages`, body: { enabled: false }, owner: 200 },
+  // HZ-1051: the Agent control switch is owner-scoped.
+  'POST /api/projects/:id/agent-control': { expect: '404', url: `/api/projects/${A}/agent-control`, body: { enabled: false }, owner: 200 },
   'POST /api/projects/:id/enabled': { expect: '404', url: `/api/projects/${B}/enabled`, body: { enabled: true }, owner: 200 },
   // HZ-993: GitHub is unreachable, as for POST /api/items: no Plan is created.
   'POST /api/projects/:id/agent/plans': {

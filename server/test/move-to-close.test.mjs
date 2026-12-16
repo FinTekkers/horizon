@@ -241,18 +241,19 @@ test('guardrail 1: on an Autopilot project, Close then a kick runs nothing and a
 
 // ---- metric 4: the same auth as every move ----
 
-test('metric 4: a token-only Close is refused with human_gate_key_required; session + PIN moves it', async () => {
+test('metric 4: a token-only Close is refused with human_session_required; session + PIN moves it', async () => {
   const id = seed('C-AUTH', 'plan', 'plan.draft-items')
   const body = { stepKey: 'plan.review-close', from: 'plan.draft-items', note: 'filed by hand' }
 
+  // HZ-1051: a token is 403 — authenticated, with the wrong credential.
   const token = await move(id, body, tokenOnly)
-  assert.equal(token.statusCode, 401)
-  assert.deepEqual(token.json(), { error: 'human_gate_key_required' })
+  assert.equal(token.statusCode, 403)
+  assert.deepEqual(token.json(), { error: 'human_session_required' })
   assert.equal(stepKeyAt(rowOf(id).cursor), 'plan.draft-items')
   assert.equal(movesOf(id).length, 0)
 
   const tokenWithPin = await move(id, body, { ...tokenOnly, 'x-human-key': pin })
-  assert.equal(tokenWithPin.statusCode, 401)
+  assert.equal(tokenWithPin.statusCode, 403)
   assert.equal(stepKeyAt(rowOf(id).cursor), 'plan.draft-items')
 
   const human = await move(id, body)
