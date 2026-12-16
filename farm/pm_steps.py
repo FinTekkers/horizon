@@ -544,7 +544,7 @@ def stamp_dropped_lines(summary: str, field: str, before, after) -> str:
 
 
 def finish(
-    task: dict, summary: str, patch: dict, artifact: str | None, notes: list[str], split=None, asks=None
+    task: dict, summary: str, patch: dict, artifact: str | None, notes: list[str], split=None, asks=None, ui=None
 ) -> dict:
     """The PM step's outcome from a validated reply: the feedback stamp, the
     parser notes and the HZ-345 dropped-line stamp. Returns {"summary",
@@ -555,7 +555,11 @@ def finish(
     files the follow-up when Review before execution is approved.
 
     HZ-728: `asks` is the reply's `asks` list. Any PM step's rides through;
-    the server (server/src/asks.js) validates and stores each ask."""
+    the server (server/src/asks.js) validates and stores each ask.
+
+    HZ-1045: `ui` is step_agent.reply_ui_change's dict. `ui_change` rides
+    through only as a real boolean, and `ui_reason` only as a string beside
+    it; the server (server/src/uiWork.js) acts on `true` alone."""
     # Script-stamped feedback trail, same as the ephemeral agents.
     feedback = task.get("feedback") or []
     if feedback:
@@ -581,4 +585,8 @@ def finish(
         outcome.setdefault("artifacts", {})["split"] = split
     if isinstance(asks, list) and asks:
         outcome.setdefault("artifacts", {})["asks"] = asks
+    if isinstance(ui, dict) and isinstance(ui.get("ui_change"), bool):
+        outcome.setdefault("artifacts", {})["ui_change"] = ui["ui_change"]
+        if isinstance(ui.get("ui_reason"), str):
+            outcome["artifacts"]["ui_reason"] = ui["ui_reason"][:200]
     return outcome

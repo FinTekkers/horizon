@@ -1,6 +1,7 @@
 // HO-854: Horizon's own sub-step file, farm/projects/horizon/steps.json,
 // turns on "Design the screens" right after "Define how we measure success"
-// for Horizon only.
+// for Horizon only. HZ-1045: and only for Horizon items marked as UI work —
+// the file matches on the `ui` label, not the repo.
 //
 // Runs against the REAL farm tree (no HORIZON_FARM_DIR override), like
 // definitions-parity.test.mjs, so the committed file is what is loaded. The DB
@@ -81,7 +82,7 @@ test('metric 1: loadSubsteps("Horizon") loads the committed file with zero error
     anchor: 1,
     persona: null,
     output: 'design',
-    applies: { labels: [], repos: ['FinTekkers/horizon'], paths: [] },
+    applies: { labels: ['ui'], repos: [], paths: [] },
   })
 })
 
@@ -107,9 +108,9 @@ test('metric 2: anchor 1 is the Change step "Define how we measure success"', ()
   assert.equal(STEPS[1].key, 'change.define-success')
 })
 
-test('metric 2: a new Horizon Change item snapshots exactly "Design the screens" after step 1', () => {
+test('metric 2: a new Horizon Change item filed as UI work snapshots exactly "Design the screens" after step 1', () => {
   assert.equal(definitionsEnabled(horizon.id), 1, 'definitions_enabled defaults to 1')
-  sync('FinTekkers/horizon', 1, 'Add a filter row')
+  sync('FinTekkers/horizon', 1, 'Add a filter row', [{ name: 'ui' }])
   const { substeps_json: json } = itemRow('HO-1')
   assert.equal(typeof json, 'string')
   const snapshot = JSON.parse(json)
@@ -118,6 +119,18 @@ test('metric 2: a new Horizon Change item snapshots exactly "Design the screens"
   assert.equal(snapshot[0].kind, 'opening')
   assert.equal(snapshot[0].anchor, 1)
   assert.equal(snapshot[0].output, 'design')
+})
+
+// HZ-1045 metric 5: without the `ui` label a new Horizon Change item has 0
+// "Design the screens" entries; with it, exactly 1.
+test('HZ-1045: a new Horizon Change item without the ui label gets no "Design the screens"; with it, exactly one', () => {
+  sync('FinTekkers/horizon', 11, 'Retry farm pushes that time out')
+  assert.equal(itemRow('HO-11').substeps_json, null)
+  sync('FinTekkers/horizon', 12, 'Show run cost on the step card', [{ name: 'ui' }])
+  assert.deepEqual(
+    JSON.parse(itemRow('HO-12').substeps_json).filter((s) => s.label === LABEL).map((s) => s.id),
+    ['design-screens'],
+  )
 })
 
 test('metric 3: items made before the file existed keep their substeps_json byte for byte on a later sync', () => {
@@ -131,8 +144,8 @@ test('metric 3: items made before the file existed keep their substeps_json byte
   assert.equal(before['HO-2'], null)
   assert.equal(before['HO-3'], PRESET)
 
-  // The file is present again: a new item made now does get the sub-step.
-  sync('FinTekkers/horizon', 4, 'After the file')
+  // The file is present again: a new UI item made now does get the sub-step.
+  sync('FinTekkers/horizon', 4, 'After the file', [{ name: 'ui' }])
   assert.equal(JSON.parse(itemRow('HO-4').substeps_json)[0].label, LABEL)
 
   sync('FinTekkers/horizon', 2, 'Renamed after the file, no snapshot')

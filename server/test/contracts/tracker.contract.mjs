@@ -49,6 +49,8 @@ export const TRACKER_METHODS = Object.freeze([
   'patchIssueBodySections',
   'setPriorityLabel',
   'setAutopilotOffLabel',
+  // HZ-1045: the item's `ui` label.
+  'setUiLabel',
   'findSplitIssue',
   'pollRepo',
   'pollComments',

@@ -492,6 +492,13 @@ db.exec(`
 // (server/src/designRounds.js). Written and cleared with substep_cursor, by
 // moveItem.js only. NULL everywhere else, so existing rows need no backfill.
 //
+// HZ-1045: ui is the `ui` label as last applied (uiWork.js applyUiChange is
+// its only writer after intake); ui_source says who set it, ui_reason why (one
+// line, cut to 200 characters; a removal's reason when it went to 0).
+// ui_label_seen turns 1 the first time a sync sees the label on the issue, so
+// a sync that does not see it yet never clears an agent's flag. All default
+// to "not UI work", so existing rows need no backfill.
+//
 // HZ-446: the kind constraint, built from ITEM_KINDS like PRIORITY_CHECK is
 // from PRIORITIES. Interpolating is safe because every kind is checked against
 // /^[a-z]+$/ first — a kind that fails it stops the boot, never reaches SQL.
@@ -499,7 +506,7 @@ for (const kind of ITEM_KINDS) {
   if (!/^[a-z]+$/.test(kind)) throw new Error(`db: item kind ${JSON.stringify(kind)} is not lowercase letters only`)
 }
 const KIND_CHECK = `CHECK (kind IN (${ITEM_KINDS.map((kind) => `'${kind}'`).join(',')}))`
-for (const column of ['pr INTEGER', 'pr_url TEXT', 'pr_mergeable INTEGER', 'release_tag TEXT', 'release_url TEXT', 'repo TEXT', 'project_id INTEGER', 'persona TEXT', 'personas_json TEXT', 'review_cycle_count INTEGER NOT NULL DEFAULT 0', 'abandoned_at TEXT', 'abandoned_reason TEXT', 'abandoned_by TEXT', 'notified_step INTEGER', 'last_reviewed_sha TEXT', 'fix_pass INTEGER NOT NULL DEFAULT 0', 'fix_findings_json TEXT', 'forwarded_review_run_id INTEGER', 'forwarded_by TEXT', 'forwarded_sha TEXT', 'rule_block_json TEXT', 'provider_choices_json TEXT', `kind TEXT NOT NULL DEFAULT 'change' ${KIND_CHECK}`, 'approved_plan_hash TEXT', 'lane TEXT', 'paused_at TEXT', 'scope_repos_json TEXT', 'approved_runner TEXT', 'autopilot_off INTEGER NOT NULL DEFAULT 0', 'substeps_json TEXT', 'substep_cursor INTEGER', 'approved_command_hashes_json TEXT', 'approved_frame_hash TEXT', 'command_patch_json TEXT', 'substep_pending_json TEXT']) {
+for (const column of ['pr INTEGER', 'pr_url TEXT', 'pr_mergeable INTEGER', 'release_tag TEXT', 'release_url TEXT', 'repo TEXT', 'project_id INTEGER', 'persona TEXT', 'personas_json TEXT', 'review_cycle_count INTEGER NOT NULL DEFAULT 0', 'abandoned_at TEXT', 'abandoned_reason TEXT', 'abandoned_by TEXT', 'notified_step INTEGER', 'last_reviewed_sha TEXT', 'fix_pass INTEGER NOT NULL DEFAULT 0', 'fix_findings_json TEXT', 'forwarded_review_run_id INTEGER', 'forwarded_by TEXT', 'forwarded_sha TEXT', 'rule_block_json TEXT', 'provider_choices_json TEXT', `kind TEXT NOT NULL DEFAULT 'change' ${KIND_CHECK}`, 'approved_plan_hash TEXT', 'lane TEXT', 'paused_at TEXT', 'scope_repos_json TEXT', 'approved_runner TEXT', 'autopilot_off INTEGER NOT NULL DEFAULT 0', 'substeps_json TEXT', 'substep_cursor INTEGER', 'approved_command_hashes_json TEXT', 'approved_frame_hash TEXT', 'command_patch_json TEXT', 'substep_pending_json TEXT', 'ui INTEGER NOT NULL DEFAULT 0', "ui_source TEXT CHECK (ui_source IS NULL OR ui_source IN ('intake','agent','owner','github'))", 'ui_reason TEXT', 'ui_label_seen INTEGER NOT NULL DEFAULT 0']) {
   try {
     db.exec(`ALTER TABLE work_item ADD COLUMN ${column}`)
   } catch {

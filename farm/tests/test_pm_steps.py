@@ -806,3 +806,17 @@ def test_a_pm_call_on_muse_receives_muses_own_default(pm_process, monkeypatch, r
 
     # HZ-398: Muse's pinned default, never the Claude override.
     assert [(c["provider"], c["model"]) for c in recorder.calls] == [("muse", MUSE_DEFAULT), ("muse", MUSE_DEFAULT)]
+
+
+def test_finish_keeps_valid_ui_keys_only():
+    """HZ-1045: `ui_change` rides through only as a real boolean, and
+    `ui_reason` only as a string beside it."""
+    task = {"item": {"id": "HZ-9", "title": "t", "kind": "change"}, "step": {"index": 0, "label": FIRST_PM_STEP_LABEL, "agent": "PM"}}
+    base = pm_steps.finish(task, "s", {}, None, [])
+    assert "artifacts" not in base
+    kept = pm_steps.finish(task, "s", {}, None, [], ui={"ui_change": True, "ui_reason": "adds a page"})
+    assert kept["artifacts"] == {"ui_change": True, "ui_reason": "adds a page"}
+    for ui in [{"ui_change": "yes"}, {"ui_reason": "x"}, "junk", {}]:
+        assert "artifacts" not in pm_steps.finish(task, "s", {}, None, [], ui=ui), ui
+    no_reason = pm_steps.finish(task, "s", {}, None, [], ui={"ui_change": False, "ui_reason": 3})
+    assert no_reason["artifacts"] == {"ui_change": False}

@@ -5,7 +5,7 @@ import { createItem } from '../api'
 // segmented control renders the array left-to-right, severity first.
 import { PRIORITIES, DEFAULT_PRIORITY } from '../../../domain/js/priorities.js'
 // HZ-382: the kind cards and their copy are domain/steps.json's kinds.
-import { ITEM_KIND_INFO } from '../../../domain/js/lifecycle.js'
+import { ITEM_KIND_INFO, STEPS, firstStepIndex } from '../../../domain/js/lifecycle.js'
 import { repoBackendOf } from './connectRepo'
 
 // The intake form doubles as the spec for "work the bot farm can process":
@@ -26,6 +26,8 @@ export default function NewItemModal({ projects = [], defaultProjectId = null, o
   const [guardrails, setGuardrails] = useState('')
   const [priority, setPriority] = useState(DEFAULT_PRIORITY)
   const [kind, setKind] = useState('change')
+  // HZ-1045: "Changes screens (UI work)" — off unless ticked.
+  const [ui, setUi] = useState(false)
   const [repo, setRepo] = useState(repos[0]?.repo ?? null)
   const chooseProject = (p) => {
     setProjectId(p.id)
@@ -60,6 +62,7 @@ export default function NewItemModal({ projects = [], defaultProjectId = null, o
         guardrails: guardrails.trim(),
         priority,
         kind,
+        ...(ui ? { ui: true } : {}),
         ...(repo ? { repo } : {}),
       })
       onCreated?.(created)
@@ -151,6 +154,31 @@ export default function NewItemModal({ projects = [], defaultProjectId = null, o
                 </span>
               </label>
             ))}
+          </div>
+        </div>
+
+        {/* HZ-1045: drawn as a kind card — another choice about what the item is. */}
+        <div className="field">
+          <div className="field__label">Screens</div>
+          <div className="kind-cards">
+            <label className={`kind-card${ui ? ' kind-card--on' : ''}`}>
+              <input
+                type="checkbox"
+                checked={ui}
+                onChange={(e) => setUi(e.target.checked)}
+                aria-labelledby="new-item-ui-name"
+                aria-describedby="new-item-ui-desc"
+              />
+              <span>
+                <span className="kind-card__name" id="new-item-ui-name">
+                  Changes screens (UI work)
+                </span>
+                <span className="kind-card__desc" id="new-item-ui-desc">
+                  Adds the <code>ui</code> label, so projects that design their screens get a design step. If you leave
+                  it off, the PM agent decides at “{STEPS[firstStepIndex('change')].label}”.
+                </span>
+              </span>
+            </label>
           </div>
         </div>
 

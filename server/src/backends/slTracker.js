@@ -30,6 +30,7 @@ import { HORIZON_FOOTER, STATS_MARKER, composeIssueBody } from '../trackerText.j
 import { priorityLabelName } from '../priorityLabels.js'
 import { kindLabelName } from '../kindLabels.js'
 import { AUTOPILOT_OFF_LABEL } from '../autopilotOffLabel.js'
+import { UI_LABEL } from '../uiLabel.js'
 
 // Served by farmd, not by this server (see farm/farmd.py).
 const TASKS_PATH = '/api/farm/tasks'
@@ -85,16 +86,16 @@ const repoQuery = (repo, extra = '') => `${TASKS_PATH}?repo=${encodeURIComponent
 // ---- create, comment, close ----
 
 // Files one Task for a new item and records the item. The labels carry what
-// GitHub's do (priority, kind, lane, autopilot-off), so the item reads back
+// GitHub's do (priority, kind, lane, autopilot-off, ui), so the item reads back
 // the same. The idempotency key is the body's hash when a caller's marker
 // makes the body unique (spawn and split children), else a fresh one.
 export async function createIssue(
   repo,
-  { title, outcome, metric, guardrails, priority, kind = 'change', lane = null, bodySuffix = '', autopilotOff = false },
+  { title, outcome, metric, guardrails, priority, kind = 'change', lane = null, bodySuffix = '', autopilotOff = false, ui = false },
 ) {
   const body = composeIssueBody({ outcome, metric, guardrails }) + (bodySuffix ? `\n\n${bodySuffix}` : '')
   // The kind's label always rides along (a change's is ignored on the way back).
-  const labels = [priorityLabelName(priority), kindLabelName(kind), lane || null, autopilotOff ? AUTOPILOT_OFF_LABEL : null]
+  const labels = [priorityLabelName(priority), kindLabelName(kind), lane || null, autopilotOff ? AUTOPILOT_OFF_LABEL : null, ui ? UI_LABEL : null]
   const request = {
     repo,
     title,

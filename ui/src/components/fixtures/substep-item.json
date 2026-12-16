@@ -23,6 +23,9 @@
   "autopilotOff": false,
   "projectAutopilot": "off",
   "autopilotWouldHave": null,
+  "ui": false,
+  "uiSource": null,
+  "uiReason": null,
   "cursor": 11,
   "currentStep": {
     "index": 11,

@@ -43,6 +43,14 @@ def test_the_fixture_covers_every_golden_prompt_step():
     assert "11" in tasks, "Implement is an audit anchor"
 
 
+def test_no_golden_task_carries_ui_verdict_so_none_gets_the_ui_addendum():
+    """HZ-1045: the field is sent only when the `ui` flag would add a sub-step;
+    every golden body is one without it, so each prompt above is unchanged."""
+    for index, task in _tasks().items():
+        assert "ui_verdict" not in task, index
+        assert step_agent.ui_verdict_section(task) is None, index
+
+
 @pytest.mark.parametrize("index", sorted(EXPECTED, key=int))
 def test_a_task_with_no_substep_gets_mains_prompt_and_persona_line(index):
     assert _render(_tasks()[index]) == EXPECTED[index]

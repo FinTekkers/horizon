@@ -111,3 +111,12 @@ test('a later sync keeps the first snapshot even after the file changes', () => 
   assert.equal(resynced.title, 'Matched by label (edited)')
   assert.equal(resynced.substeps_json, items['AC-1'].substeps_json)
 })
+
+// HZ-1045: every label but `ui` stays frozen at intake, and a later `ui`
+// label adds only the sub-steps that apply on it (through uiWork.js).
+test('a later backend label attaches nothing; a later ui label attaches only the ui sub-step; filed with it, from intake', () => {
+  const { backendOnly, withUi, filed } = SCENARIOS.on.uiLabel
+  assert.deepEqual(backendOnly, { substeps_json: null, ui: 0, ui_source: null })
+  assert.deepEqual([JSON.parse(withUi.substeps_json).map((s) => s.id), withUi.ui, withUi.ui_source], [['ui-design'], 1, 'github'])
+  assert.deepEqual([JSON.parse(filed.substeps_json).map((s) => s.id), filed.ui, filed.ui_source], [['ui-design'], 1, 'intake'])
+})

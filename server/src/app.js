@@ -88,6 +88,7 @@ import * as runTimeView from './runTimeView.js'
 import * as split from './split.js'
 import { narrowingStatus } from './narrowing.js'
 import { IMPORTED_ITEM_ERROR, isImportedItem } from './importedItem.js'
+import { applyUiChange } from './uiWork.js'
 import { importProject } from './importProject.js'
 import * as planDraft from './planDraft.js'
 import * as planRevision from './planRevision.js'
@@ -2383,7 +2384,8 @@ export function buildApp({
   // create (HZ-993): files the issue on the chosen repo's tracker — GitHub,
   // or an sl repo's Tasks — and records it. `connected` is the repos the item
   // may go to. Resolves { status, body }, the route's answer.
-  async function fileTrackedItem(connected, { title, outcome, metric, guardrails, priority, repo, kind, scopeRepos }) {
+  // HZ-1045: `ui` files it with the `ui` label; no label, no issue.
+  async function fileTrackedItem(connected, { title, outcome, metric, guardrails, priority, repo, kind, scopeRepos, ui = false }) {
     const target = repo
       ? connected.find((r) => r.repo === repo) || null
       : connected.length === 1
@@ -2400,7 +2402,7 @@ export function buildApp({
     if (store.findRepo(target.repo)?.backend === 'sl' && !FARM_URL) return { status: 400, body: { error: 'backend_unsupported' } }
     let ghIssue
     try {
-      ghIssue = await forRepo(target.repo).tracker.createIssue(target.repo, { title, outcome, metric, guardrails, priority, kind })
+      ghIssue = await forRepo(target.repo).tracker.createIssue(target.repo, { title, outcome, metric, guardrails, priority, kind, ...(ui ? { ui: true } : {}) })
     } catch (err) {
       return { status: 502, body: { error: err.message } }
     }
@@ -2451,13 +2453,15 @@ export function buildApp({
               uniqueItems: true,
               items: { type: 'string', pattern: '^[\\w.-]+/[\\w.-]+$' },
             },
+            // HZ-1045: the New item form's "Changes screens (UI work)" box.
+            ui: { type: 'boolean' },
           },
         },
         response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 502: ERROR_OBJECT },
       },
     },
     async (request, reply) => {
-      const { title, outcome, metric, guardrails = '', priority = DEFAULT_PRIORITY, repo, projectId, kind = 'change', scopeRepos } = request.body
+      const { title, outcome, metric, guardrails = '', priority = DEFAULT_PRIORITY, repo, projectId, kind = 'change', scopeRepos, ui = false } = request.body
       // Before any project check or GitHub call, so a bad kind never leaves an
       // orphan issue behind.
       if (!isItemKind(kind)) return reply.code(400).send({ error: 'unknown_item_kind' })
@@ -2476,14 +2480,14 @@ export function buildApp({
         return reply.code(400).send({ error: 'That repository’s project is disabled' })
       }
       if (connected.length > 0) {
-        const filed = await fileTrackedItem(connected, { title, outcome, metric, guardrails, priority, repo, kind, scopeRepos })
+        const filed = await fileTrackedItem(connected, { title, outcome, metric, guardrails, priority, repo, kind, scopeRepos, ui })
         return reply.code(filed.status).send(filed.body)
       }
       if (scopeRepos) return reply.code(400).send({ error: 'scope_repo_not_in_project', repo: scopeRepos[0] })
       if (store.listRepos().length > 0) {
         return reply.code(400).send({ error: 'No enabled project has a connected repository — add one in Admin' })
       }
-      const id = store.createLocalItem({ title, outcome, metric, guardrails, priority, kind })
+      const id = store.createLocalItem({ title, outcome, metric, guardrails, priority, kind, ui })
       return { ok: true, id }
     },
   )
@@ -3880,6 +3884,59 @@ export function buildApp({
       store.upsertFromGithub(issue, item.repo)
       const view = store.itemViewById(item.id)
       return { ok: true, autopilotOff: !!view?.autopilotOff, item: view }
+    },
+  )
+
+  // HZ-1045: mark an item as UI work (or not) from the item page. The issue's
+  // `ui` label is edited first; a GitHub refusal answers 502 and changes
+  // nothing. Then the row, through uiWork.js's applyUiChange, and the issue
+  // read back is synced (a no-op for the flag, which already matches).
+  // Marking needs a browser session; unmarking skips a design the first gate
+  // would otherwise check, so it needs a reason and the gate PIN. Refused
+  // after the first gate, where the design is frozen.
+  fastify.post(
+    '/api/items/:id/ui',
+    {
+      config: { scope: 'member:item' },
+      schema: {
+        params: idParam,
+        body: {
+          type: 'object',
+          required: ['ui'],
+          properties: { ui: { type: 'boolean' }, reason: { type: 'string', maxLength: 500 } },
+        },
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 502: ERROR_OBJECT },
+        security: HUMAN_GATE_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      const { ui } = request.body
+      const reason = typeof request.body.reason === 'string' ? request.body.reason.trim() : ''
+      if (!ui && !reason) return reply.code(400).send({ error: 'reason_required' })
+      // Documented as a gate route (the PIN branch); the no-PIN branch still
+      // refuses an API token, as every gate route does.
+      if (ui && !requireSession(request, reply)) return
+      if (!ui) {
+        if (!humanAuthorized(request, reply)) return
+      }
+      const item = store.getItem(request.params.id)
+      if (!item) return reply.code(404).send({ error: 'not_found' })
+      if (isImportedItem(item.id)) return reply.code(409).send({ error: IMPORTED_ITEM_ERROR })
+      if (!hasGithubIssue(item)) return reply.code(409).send({ error: 'no_github_issue' })
+      if (isClosed(item)) return reply.code(409).send({ error: 'closed' })
+      if (isAbandoned(item)) return reply.code(409).send({ error: 'abandoned' })
+      if (!store.beforeFirstGate(item)) return reply.code(409).send({ error: 'past_first_gate' })
+      let issue
+      try {
+        issue = await forRepo(item.repo).tracker.setUiLabel(item, ui)
+      } catch (err) {
+        return reply.code(502).send({ error: err?.message || 'GitHub refused the label change' })
+      }
+      const result = applyUiChange(item.id, { ui, source: 'owner', reason: reason || null, who: 'You' })
+      if (result.error) return reply.code(409).send({ error: result.error })
+      store.upsertFromGithub(issue, item.repo)
+      const view = store.itemViewById(item.id)
+      return { ok: true, ui: !!view?.ui, item: view }
     },
   )
 

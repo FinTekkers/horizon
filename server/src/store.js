@@ -55,6 +55,7 @@ import { PERSONAS, isPersona, personaDisplay, personaLabel, personasFromRow } fr
 import { priorityFromLabels } from './priorityLabels.js'
 import { kindFromLabels, laneFromLabels } from './kindLabels.js'
 import { AUTOPILOT_OFF_LABEL, autopilotOffFromLabels } from './autopilotOffLabel.js'
+import { UI_LABEL, uiFromLabels } from './uiLabel.js'
 import { getActiveProjectId, setSetting } from './settings.js'
 import { ensureUnlinkedProject, hasNoProject, unlinkedProjectId } from './membership.js'
 import { RUN_USER_RE, TOKEN_REF_RE, isolationFields, isolationRefusal, tenantRunUser, tenantTokenRef } from './projectIsolation.js'
@@ -152,6 +153,15 @@ let substepsSnapshotter = () => null
 
 export function registerSubstepsSnapshotter(snapshotter) {
   substepsSnapshotter = snapshotter
+}
+
+// HZ-1045: uiWork.js's applyUiChange, registered by the orchestrator the same
+// way (uiWork.js imports this module). A sync that sees the `ui` label change
+// calls it; until it is registered the change is not applied.
+let uiChangeHandler = () => null
+
+export function registerUiChangeHandler(handler) {
+  uiChangeHandler = handler
 }
 
 // ---- HZ-216: long gate actions (pre-merge checks + merge, conflict resolution) ----
@@ -3285,6 +3295,10 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
     autopilotOff: !!row.autopilot_off,
     projectAutopilot: (noProject ? null : selectProjectAutopilot.get(row.project_id)?.autopilot) ?? 'off',
     autopilotWouldHave: autopilotWouldHave(row),
+    // HZ-1045: the `ui` flag, who set it and why.
+    ui: !!row.ui,
+    uiSource: row.ui_source ?? null,
+    uiReason: row.ui_reason ?? null,
     cursor: row.cursor,
     currentStep: currentStepOf(row),
     // HZ-709: the current step's permanent key (null once closed), and every
@@ -4632,7 +4646,9 @@ export function applySplitScope(id, { desc, metric }, actor = 'Horizon') {
 // have is stored as no lane.
 // HZ-642: `autopilotOff` is the local stand-in for an issue filed with the
 // autopilot-off label; it defaults to false, as for every other caller.
-export function createLocalItem({ title, outcome, metric, guardrails, priority, kind, lane = null, autopilotOff = false }) {
+// HZ-1045: `ui` likewise for the `ui` label. With no project there is no
+// sub-step, so it is only stored.
+export function createLocalItem({ title, outcome, metric, guardrails, priority, kind, lane = null, autopilotOff = false, ui = false }) {
   // HZ-377: the kind defaults to `change`; anything outside the domain
   // vocabulary is refused before anything is written.
   const itemKind = kind ?? 'change'
@@ -4645,8 +4661,8 @@ export function createLocalItem({ title, outcome, metric, guardrails, priority, 
   // HZ-654: a local item has no repo, so it goes to `Unlinked items`, never NULL.
   db.transaction(() => {
     db.prepare(
-      'INSERT INTO work_item (id, title, priority, desc, metric, guardrails, cursor, kind, lane, autopilot_off, project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).run(id, title, priority, outcome, metric, guardrails || '', firstStepIndex(itemKind), itemKind, laneOf({ kind: itemKind, lane }), autopilotOff ? 1 : 0, ensureUnlinkedProject(db))
+      'INSERT INTO work_item (id, title, priority, desc, metric, guardrails, cursor, kind, lane, autopilot_off, project_id, ui, ui_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, title, priority, outcome, metric, guardrails || '', firstStepIndex(itemKind), itemKind, laneOf({ kind: itemKind, lane }), autopilotOff ? 1 : 0, ensureUnlinkedProject(db), ui ? 1 : 0, ui ? 'intake' : null)
   })()
   addEvent(id, { who: 'You', text: 'created this work item', color: '#5E4380', initials: 'YOU' })
   notify()
@@ -4755,6 +4771,62 @@ export function recordDiffStatus(id, diff, status) {
   return true
 }
 
+// ---- HZ-1045: the ui flag ----
+
+// Whether the item has not passed its first gate yet — the HZ-435 rule the
+// lane follows, and the one the `ui` flag's sub-step changes follow
+// (uiWork.js, the POST /api/items/:id/ui route). One rule, so they cannot
+// drift apart.
+export function beforeFirstGate(row) {
+  return row.cursor <= gateStepIndexes(STEPS, itemKindOf(row))[0]
+}
+
+// The ui columns, in one UPDATE. `labelSeen` is left as it is when undefined.
+// Its only caller is uiWork.js's applyUiChange.
+export function setUiFields(itemId, { ui, source, reason = null, labelSeen = undefined }) {
+  const sets = ['ui = ?', 'ui_source = ?', 'ui_reason = ?']
+  const values = [ui ? 1 : 0, source, reason]
+  if (labelSeen !== undefined) {
+    sets.push('ui_label_seen = ?')
+    values.push(labelSeen ? 1 : 0)
+  }
+  db.prepare(`UPDATE work_item SET ${sets.join(', ')}, ${touch} WHERE id = ?`).run(...values, itemId)
+}
+
+// Appends sub-step definitions to the end of the item's snapshot, skipping
+// any whose id is already there. Append-only: it never replaces or removes an
+// entry and never touches substep_cursor or substep_pending_json, so the
+// sub-step the item is at cannot change. { ok, added } with the entries it
+// appended, or { error }.
+export function attachSubsteps(itemId, entries) {
+  return db.transaction(() => {
+    const row = db.prepare('SELECT substeps_json FROM work_item WHERE id = ?').get(itemId)
+    if (!row) return { error: 'not_found' }
+    // The stored array as it is, every entry kept byte for byte; a snapshot
+    // that does not read as one is never overwritten.
+    let current = []
+    if (row.substeps_json != null) {
+      try {
+        current = JSON.parse(row.substeps_json)
+      } catch {
+        current = null
+      }
+      if (!Array.isArray(current)) return { error: 'unreadable_snapshot' }
+    }
+    const have = new Set(current.map((s) => s?.id))
+    const added = []
+    for (const entry of entries || []) {
+      if (!entry || typeof entry.id !== 'string' || have.has(entry.id)) continue
+      have.add(entry.id)
+      added.push(entry)
+    }
+    if (added.length) {
+      db.prepare(`UPDATE work_item SET substeps_json = ?, ${touch} WHERE id = ?`).run(JSON.stringify([...current, ...added]), itemId)
+    }
+    return { ok: true, added }
+  })()
+}
+
 // ---- GitHub sync ----
 // Shared upsert used by both the webhook handler and the poller. GitHub owns
 // title/description/priority/open-closed; the lifecycle state (cursor, flags,
@@ -4790,8 +4862,10 @@ export function upsertFromGithub(ghIssue, repoFullName) {
     const substepsJson = closedOnGithub
       ? null
       : substepsSnapshotter({ project, kind, labels: ghIssue.labels, repo: repoFullName, desc })
+    // HZ-1045: filed with the `ui` label — the snapshot above already matched it.
+    const ui = uiFromLabels(ghIssue.labels)
     db.prepare(
-      'INSERT INTO work_item (id, title, priority, desc, metric, guardrails, issue, repo, project_id, cursor, kind, lane, autopilot_off, substeps_json, backend) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO work_item (id, title, priority, desc, metric, guardrails, issue, repo, project_id, cursor, kind, lane, autopilot_off, substeps_json, backend, ui, ui_source, ui_label_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       id,
       title,
@@ -4809,8 +4883,12 @@ export function upsertFromGithub(ghIssue, repoFullName) {
       substepsJson,
       // HO-870: the item takes its repo's backend, on insert only.
       repoRow.backend,
+      ui ? 1 : 0,
+      ui ? 'intake' : null,
+      ui ? 1 : 0,
     )
-    addEvent(id, { who: 'GitHub', text: `opened issue #${number}`, color: '#2A2A2E', initials: 'GH' })
+    const opened = ui ? `opened issue #${number} as UI work (label ${UI_LABEL})` : `opened issue #${number}`
+    addEvent(id, { who: 'GitHub', text: opened, color: '#2A2A2E', initials: 'GH' })
     changed = true
     if (!closedOnGithub) agentRunner.kick(id)
   } else {
@@ -4835,11 +4913,21 @@ export function upsertFromGithub(ghIssue, repoFullName) {
       addEvent(row.id, { who: 'GitHub', text, color: '#2A2A2E', initials: 'GH' })
       changed = true
     }
+    // HZ-1045: the one label besides the lane re-read after intake, through
+    // uiWork.js's applyUiChange (which freezes it after the first gate). An
+    // agent's flag whose label write has not landed yet is kept: a missing
+    // label clears it only once a sync has seen the label on the issue.
+    const uiSeen = uiFromLabels(ghIssue.labels)
+    if (uiSeen && !row.ui_label_seen) db.prepare('UPDATE work_item SET ui_label_seen = 1 WHERE id = ?').run(row.id)
+    const agentLabelPending = !uiSeen && !!row.ui && row.ui_source === 'agent' && !row.ui_label_seen
+    if (!agentLabelPending && uiSeen !== !!row.ui) {
+      if (uiChangeHandler(row.id, { ui: uiSeen, source: 'github', who: 'GitHub' })?.changed) changed = true
+    }
     // HZ-435: unlike the kind, the lane follows the label until the item
     // passes its first gate (Approve & prioritize); from then on it is frozen,
     // so a label change never reroutes an item mid-plan.
     const kind = itemKindOf(row)
-    if (row.cursor <= gateStepIndexes(STEPS, kind)[0]) {
+    if (beforeFirstGate(row)) {
       const lane = laneFromLabels(ghIssue.labels, kind)
       if (lane !== laneOf(row)) {
         db.prepare(`UPDATE work_item SET lane = ?, ${touch} WHERE id = ?`).run(lane, row.id)
@@ -4922,12 +5010,14 @@ export function recordTask(task, repoFullName) {
   const closed = task.state === 'closed'
   const project = repoRow.project_id == null ? null : selectProjectDefinitions.get(repoRow.project_id)
   const substepsJson = closed ? null : substepsSnapshotter({ project, kind, labels, repo: repoFullName, desc })
+  // HZ-1045: as upsertFromGithub reads it on insert.
+  const ui = uiFromLabels(labels)
   const id = db.transaction(() => {
     const raced = selectByTask.get(repoFullName, ref)
     if (raced) return null
     const newId = allocateTrackerId(repoRow.prefix)
     db.prepare(
-      'INSERT INTO work_item (id, title, priority, desc, metric, guardrails, issue, task_id, repo, project_id, cursor, kind, lane, autopilot_off, substeps_json, backend) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO work_item (id, title, priority, desc, metric, guardrails, issue, task_id, repo, project_id, cursor, kind, lane, autopilot_off, substeps_json, backend, ui, ui_source, ui_label_seen) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       newId,
       title,
@@ -4944,11 +5034,15 @@ export function recordTask(task, repoFullName) {
       autopilotOffFromLabels(labels) ? 1 : 0,
       substepsJson,
       repoRow.backend,
+      ui ? 1 : 0,
+      ui ? 'intake' : null,
+      ui ? 1 : 0,
     )
     return newId
   })()
   if (id == null) return { id: selectByTask.get(repoFullName, ref).id, created: false }
-  addEvent(id, { who: 'Horizon', text: `filed Task ${ref}`, color: '#2A2A2E', initials: 'HZ' })
+  const filed = ui ? `filed Task ${ref} as UI work (label ${UI_LABEL})` : `filed Task ${ref}`
+  addEvent(id, { who: 'Horizon', text: filed, color: '#2A2A2E', initials: 'HZ' })
   notify()
   if (!closed) agentRunner.kick(id)
   return { id, created: true }

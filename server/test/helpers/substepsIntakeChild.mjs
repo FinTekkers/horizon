@@ -126,5 +126,29 @@ const items = Object.fromEntries(
     ]
   }),
 )
-process.stdout.write(`${JSON.stringify({ items, reads, errors, resynced, stepsFile })}\n`)
+// HZ-1045, after `items` is read so it changes none of the above: the `ui`
+// label is the one label re-read after intake. A `backend` label added later
+// attaches nothing; the `ui` label attaches only the sub-steps that apply on
+// it. One filed with the label has it from intake.
+let uiLabel = null
+if (scenario === 'on') {
+  writeFileSync(
+    stepsFile,
+    JSON.stringify({
+      substeps: [
+        { id: 'backend-audit', label: 'Backend audit', kind: 'audit', anchor: 11, output: 'findings', applies: { labels: ['backend'] } },
+        { id: 'ui-design', label: 'Design the screens', kind: 'opening', anchor: 1, output: 'design', applies: { labels: ['ui'] } },
+      ],
+    }),
+  )
+  const snapshot = (id) => db.prepare('SELECT substeps_json, ui, ui_source FROM work_item WHERE id = ?').get(id)
+  store.upsertFromGithub({ state: 'open', ...ISSUES[3][1], labels: [label('chore'), label('backend')] }, 'Acme/core')
+  const backendOnly = snapshot('AC-4')
+  store.upsertFromGithub({ state: 'open', ...ISSUES[3][1], labels: [label('chore'), label('backend'), label('ui')] }, 'Acme/core')
+  const withUi = snapshot('AC-4')
+  store.upsertFromGithub({ state: 'open', number: 7, title: 'Filed as UI work', body: 'A new panel.', labels: [label('ui')] }, 'Acme/core')
+  uiLabel = { backendOnly, withUi, filed: snapshot('AC-7') }
+}
+
+process.stdout.write(`${JSON.stringify({ items, reads, errors, resynced, uiLabel, stepsFile })}\n`)
 process.exit(0)

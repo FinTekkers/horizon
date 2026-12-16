@@ -92,6 +92,7 @@ export const {
   releaseRuleBlock,
   releaseUsageWait,
   setAutopilotOff,
+  setItemUi,
   stopJob,
   resumeJob,
   recheckAndRun,

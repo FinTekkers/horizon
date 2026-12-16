@@ -402,7 +402,7 @@ let localSeq = 0
 
 // The default mirrors POST /api/items' (HZ-135) rather than restating it, so the
 // offline mock cannot start answering differently from the real route.
-export async function createItem({ title, outcome, metric, guardrails, priority = DEFAULT_PRIORITY, kind = 'change' }) {
+export async function createItem({ title, outcome, metric, guardrails, priority = DEFAULT_PRIORITY, kind = 'change', ui = false }) {
   const id = `LOC-${++localSeq}`
   items = [
     {
@@ -415,6 +415,9 @@ export async function createItem({ title, outcome, metric, guardrails, priority 
       desc: outcome,
       metric,
       guardrails: guardrails || '',
+      ui: !!ui,
+      uiSource: ui ? 'intake' : null,
+      uiReason: null,
       blocked: false,
       blockedByAbandoned: false,
       blockedBy: [],
@@ -590,6 +593,20 @@ export async function setAutopilotOff(id, off) {
   if (!it) throw new Error('not_found')
   update(id, (x) => ({ ...x, autopilotOff: off }))
   return { ok: true, autopilotOff: off, item: items.find((x) => x.id === id) }
+}
+
+// HZ-1045: the mock has no issue to label either; it flips the item's copy.
+export async function setItemUi(id, ui, reason) {
+  const it = items.find((x) => x.id === id)
+  if (!it) throw new Error('not_found')
+  update(id, (x) => ({ ...x, ui, uiSource: 'owner', uiReason: ui ? null : (reason ?? null) }))
+  pushEvent(id, {
+    who: 'You',
+    text: ui ? 'marked this item as UI work' : `marked this item as not UI work: ${reason}`,
+    color: '#5E4380',
+    initials: 'YOU',
+  })
+  return { ok: true, ui, item: items.find((x) => x.id === id) }
 }
 
 export async function setPaused(id, paused) {

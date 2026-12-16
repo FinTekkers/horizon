@@ -46,6 +46,7 @@ import { designSubstepFor, latestRoundOf, roundNumberOf, roundsOf, safeCanvasUrl
 import { metricLines } from '../../../domain/js/goldenCases.js'
 import { parseStoredUtc, runTimeText } from '../../../domain/js/runTime.js'
 import StatusPill, { AutopilotOffChip, autopilotOffShown, AUTOPILOT_OFF_GATE_NOTE } from './StatusPill'
+import UiWorkToggle from './UiWorkToggle'
 import { repoBackendOf } from './connectRepo'
 import DependencyBadge, { fromPlanLabel, itemHref, openPlanClick, planHref } from './DependencyBadge'
 import AsksPanel from './AsksPanel'
@@ -1724,6 +1725,8 @@ export default function Tracker({ item, projects, knownItemIds = null, deployBlo
             {/* HZ-153: issue bodies are markdown — Markdown renders them as
                 React elements, never as HTML. Same for the two tiles below. */}
             {!abandoned && !closed && <AutopilotOffNote item={item} backend={backend} />}
+            {/* HZ-1045: the `ui` label's box, with who set it and why. */}
+            {!abandoned && !closed && backend !== 'sl' && <UiWorkToggle key={`ui-work-${item.id}`} item={item} />}
             <Markdown className="tracker__desc" text={item.desc} linkContext={linkContextFor(null)} />
           </div>
           <StatusPill status={status} className="tracker__status" />
