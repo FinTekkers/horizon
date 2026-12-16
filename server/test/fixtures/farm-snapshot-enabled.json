@@ -103,6 +103,9 @@
       "autopilotOff": false,
       "projectAutopilot": "off",
       "autopilotWouldHave": null,
+      "ui": false,
+      "uiSource": null,
+      "uiReason": null,
       "cursor": 0,
       "currentStep": {
         "index": 0,
@@ -306,6 +309,9 @@
       "autopilotOff": false,
       "projectAutopilot": "off",
       "autopilotWouldHave": null,
+      "ui": false,
+      "uiSource": null,
+      "uiReason": null,
       "cursor": 3,
       "currentStep": {
         "index": 3,
@@ -542,6 +548,9 @@
       "autopilotOff": false,
       "projectAutopilot": "off",
       "autopilotWouldHave": null,
+      "ui": false,
+      "uiSource": null,
+      "uiReason": null,
       "cursor": 0,
       "currentStep": {
         "index": 0,
@@ -716,6 +725,9 @@
       "autopilotOff": false,
       "projectAutopilot": "off",
       "autopilotWouldHave": null,
+      "ui": false,
+      "uiSource": null,
+      "uiReason": null,
       "cursor": 0,
       "currentStep": {
         "index": 0,
@@ -906,6 +918,9 @@
       "autopilotOff": false,
       "projectAutopilot": "off",
       "autopilotWouldHave": null,
+      "ui": false,
+      "uiSource": null,
+      "uiReason": null,
       "cursor": 0,
       "currentStep": {
         "index": 0,
@@ -1080,6 +1095,9 @@
       "autopilotOff": false,
       "projectAutopilot": "off",
       "autopilotWouldHave": null,
+      "ui": false,
+      "uiSource": null,
+      "uiReason": null,
       "cursor": 0,
       "currentStep": {
         "index": 0,
@@ -1270,6 +1288,9 @@
       "autopilotOff": false,
       "projectAutopilot": "off",
       "autopilotWouldHave": null,
+      "ui": false,
+      "uiSource": null,
+      "uiReason": null,
       "cursor": 0,
       "currentStep": {
         "index": 0,
