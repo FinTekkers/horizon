@@ -16,6 +16,7 @@ import { PRIORITY } from '../../domain/js/priorities.js'
 import { PRIORITY_LABEL_RE, priorityLabelName } from './priorityLabels.js'
 import { kindLabelName } from './kindLabels.js'
 import { AUTOPILOT_OFF_LABEL } from './autopilotOffLabel.js'
+import { UI_LABEL } from './uiLabel.js'
 import { spliceIssueBody } from './caretakerRulingRules.js'
 import { msOf } from './sqlTime.js'
 import { SCREENSHOT_DIR } from './backends/artifact.js'
@@ -226,6 +227,37 @@ async function ensureAutopilotOffLabel(repo) {
   if (!create.ok && create.status !== 422) throw new Error(`GitHub returned ${create.status} creating the ${AUTOPILOT_OFF_LABEL} label`)
 }
 
+// HZ-1045: adds (`on` true) or removes the `ui` label on the item's issue,
+// then returns the issue as GitHub now has it — setAutopilotOffLabel's shape.
+// The owner route edits the label before the row, so any refusal throws and
+// the caller changes nothing. A 404 removing it means it was already gone.
+export async function setUiLabel(item, on) {
+  const issuePath = `/repos/${item.repo}/issues/${item.issue}`
+  if (on) {
+    const created = await ensureUiLabel(item.repo, repoToken(item.repo))
+    if (!created.ok) throw new Error(`GitHub returned ${created.status} creating the ${UI_LABEL} label`)
+    const add = await gh(`${issuePath}/labels`, { method: 'POST', body: JSON.stringify({ labels: [UI_LABEL] }) })
+    if (!add.ok) throw new Error(`GitHub returned ${add.status} adding the ${UI_LABEL} label`)
+  } else {
+    const remove = await gh(`${issuePath}/labels/${encodeURIComponent(UI_LABEL)}`, { method: 'DELETE' })
+    if (!remove.ok && remove.status !== 404) throw new Error(`GitHub returned ${remove.status} removing the ${UI_LABEL} label`)
+  }
+  const issue = await gh(issuePath)
+  if (!issue.ok) throw new Error(`GitHub returned ${issue.status} reading the issue back`)
+  return issue.json()
+}
+
+// HZ-1045: creates the `ui` label on `repo`. { ok, status }: a 2xx or a 422
+// (it already exists) is ok.
+async function ensureUiLabel(repo, token) {
+  const res = await fetch(`https://api.github.com/repos/${repo}/labels`, {
+    method: 'POST',
+    headers: ghHeaders(token),
+    body: JSON.stringify({ name: UI_LABEL, color: 'C5DEF5', description: 'Changes something a person sees or clicks' }),
+  })
+  return { ok: res.ok || res.status === 422, status: res.status }
+}
+
 // `bodySuffix` (HZ-313) is appended after the composed sections — the split's
 // back-link and marker. The new-item route sends none.
 // `kind` (HZ-382): a non-change kind adds its label, and refuses to create the
@@ -233,9 +265,11 @@ async function ensureAutopilotOffLabel(repo) {
 // Task that silently imports as a change. `lane` (HZ-449) is the same: its
 // label, or no issue. `autopilotOff` (HZ-642) adds the `autopilot-off` label
 // the same way; it defaults to false, so every other caller is unchanged.
+// `ui` (HZ-1045) adds the `ui` label, or no issue: the label is made first, and
+// a refusal throws before the issue is created.
 export async function createIssue(
   repo,
-  { title, outcome, metric, guardrails, priority, kind = 'change', lane = null, bodySuffix = '', autopilotOff = false },
+  { title, outcome, metric, guardrails, priority, kind = 'change', lane = null, bodySuffix = '', autopilotOff = false, ui = false },
 ) {
   const token = repoToken(repo)
   let kindLabel = null
@@ -246,6 +280,12 @@ export async function createIssue(
   const laneLabel = lane ? await ensureLaneLabel(repo, token, lane) : null
   if (lane && !laneLabel) throw new Error(`Could not create the "${lane}" label on ${repo}`)
   if (autopilotOff) await ensureAutopilotOffLabel(repo)
+  if (ui) {
+    const created = await ensureUiLabel(repo, token)
+    if (!created.ok) {
+      throw new Error(`GitHub would not create the "${UI_LABEL}" label on ${repo} (${created.status}), so no issue was filed`)
+    }
+  }
   const label = await ensurePriorityLabel(repo, token, priority)
   const res = await fetch(`https://api.github.com/repos/${repo}/issues`, {
     method: 'POST',
@@ -253,7 +293,7 @@ export async function createIssue(
     body: JSON.stringify({
       title,
       body: composeIssueBody({ outcome, metric, guardrails }) + (bodySuffix ? `\n\n${bodySuffix}` : ''),
-      labels: [label, kindLabel, laneLabel, autopilotOff ? AUTOPILOT_OFF_LABEL : null].filter(Boolean),
+      labels: [label, kindLabel, laneLabel, autopilotOff ? AUTOPILOT_OFF_LABEL : null, ui ? UI_LABEL : null].filter(Boolean),
     }),
   })
   if (!res.ok) {

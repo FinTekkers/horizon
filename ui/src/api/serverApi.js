@@ -1361,6 +1361,18 @@ export async function setAutopilotOff(id, off) {
   return data
 }
 
+// HZ-1045: marks the item as UI work (`ui` true) or not, by adding or removing
+// the issue's `ui` label. Marking needs only the login; unmarking needs a
+// reason and the gate PIN, prompted for like any gate action — a cancelled
+// prompt rejects with Error('pin_needed') and sends nothing. Rejects with the
+// server's error code otherwise; on success the answer's item is applied.
+export async function setItemUi(id, ui, reason) {
+  const path = `/items/${encodeURIComponent(id)}/ui`
+  const data = ui ? await postJson(path, { ui: true }) : await gateAction(path, { ui: false, reason })
+  if (data.item) applyActionItem(data.item)
+  return data
+}
+
 // HZ-407: the Execute card's Stop run and Resume, behind the same login as
 // Pause. postJson so a 409 rejects and the card can say why. Stop's answer
 // carries the paused item, applied at once; the job's own view (command 2

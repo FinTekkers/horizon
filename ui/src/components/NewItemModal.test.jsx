@@ -241,3 +241,28 @@ test('a github repo keeps the exact GitHub subtitle', () => {
 test('a project with no repo keeps the local demo subtitle', () => {
   expect(subtitleFor([])).toBe('Creates a local demo item (connect a repo in Admin to create real issues).')
 })
+
+// HZ-1045: "Changes screens (UI work)" — off by default, and `ui: true` goes
+// to the API only when it is ticked; unticked, the body has no `ui` key.
+async function fileWith(tick) {
+  cleanup()
+  const { createItem } = await import('../api')
+  const { container, getByText, getByRole } = renderModal()
+  const box = getByRole('checkbox', { name: 'Changes screens (UI work)' })
+  expect(box.checked).toBe(false)
+  if (tick) fireEvent.click(box)
+  expect(box.checked).toBe(tick)
+  const title = tick ? 'A UI fixture' : 'A non-UI fixture'
+  fireEvent.change(container.querySelector('input'), { target: { value: title } })
+  const textareas = container.querySelectorAll('textarea')
+  fireEvent.change(textareas[0], { target: { value: 'A clear outcome for the farm to plan against.' } })
+  fireEvent.change(textareas[1], { target: { value: 'A measurable success criterion.' } })
+  fireEvent.click(getByText('Create work item'))
+  await vi.waitFor(() => expect(createItem.mock.calls.at(-1)?.[0].title).toBe(title))
+  return createItem.mock.calls.at(-1)[0]
+}
+
+test('the UI work box is off by default and sends ui: true only when ticked', async () => {
+  expect(await fileWith(true)).toMatchObject({ ui: true })
+  expect(Object.hasOwn(await fileWith(false), 'ui')).toBe(false)
+})

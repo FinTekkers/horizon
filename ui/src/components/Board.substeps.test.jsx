@@ -67,3 +67,14 @@ test('the Only at a sub-step filter narrows the board to items at one', () => {
   toggleShow('Only at a sub-step')
   expect([...container.querySelectorAll('.card__id')].map((n) => n.textContent)).toEqual([ITEM.id])
 })
+
+// HZ-1045: a small UI chip on the meta row of an item marked as UI work; none
+// on one that is not (the served fixture is not).
+test('a card marked as UI work shows the UI chip on its meta row; an unmarked one shows none', () => {
+  expect(ITEM.ui).toBe(false)
+  const { container } = renderBoard([ITEM, { ...PLAIN, ui: true, uiSource: 'agent' }])
+  const cardOf = (id) => [...container.querySelectorAll('.card')].find((c) => c.querySelector('.card__id')?.textContent === id)
+  expect(cardOf(ITEM.id).querySelector('.card__ui')).toBeNull()
+  const chip = cardOf(PLAIN.id).querySelector('.card__meta .card__ui')
+  expect(chip?.textContent).toBe('UI')
+})

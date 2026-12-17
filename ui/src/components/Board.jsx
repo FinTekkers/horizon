@@ -115,6 +115,12 @@ function BoardCard({ item, projects, durationEstimates, deployBlock, viewerName,
       <div className="card__meta">
         <span className="card__dot" style={{ background: priorityColor(item.priority) }} />
         <span className="card__id">{item.id}</span>
+        {/* HZ-1045: marked as UI work (the `ui` label). */}
+        {item.ui && (
+          <span className="card__ui" title="Changes screens (UI work)">
+            UI
+          </span>
+        )}
         <ProjectBadge projectId={item.project_id} projects={projects} />
         <TaskBadge kind={item.kind} />
         {item.repo && <span className="card__repo">{item.repo.split('/')[1]}</span>}

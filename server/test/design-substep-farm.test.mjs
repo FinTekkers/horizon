@@ -112,6 +112,35 @@ test('farm path: a `no` verdict skips with no run, and a design-only send-back r
   )
 })
 
+// HZ-1045: a design sub-step the `ui` label alone brings in. Its anchor is
+// not asked for the verdict — the flag is the classification — and the round
+// runs on the flag with the flag's reason as its brief; with the flag off it
+// is skipped as not UI work.
+const UI_ONLY = { ...DESIGN, applies: { labels: ['ui'], repos: [], paths: [] } }
+test('farm path: a ui-only design runs on the flag with its reason, and is skipped without it, with no verdict asked', async () => {
+  for (const [id, ui, reason] of [
+    ['DF-UI-ON', 1, 'adds a filter to the Board'],
+    ['DF-UI-OFF', 0, null],
+  ]) {
+    db.prepare(
+      "INSERT INTO work_item (id, title, priority, cursor, project_id, desc, metric, guardrails, substeps_json, ui, ui_source, ui_reason) VALUES (?, 'UI only', 'Medium', ?, ?, 'Ship it.', '1. m', 'Tests pass.', ?, ?, 'agent', ?)",
+    ).run(id, METRIC_STEP, projectId, JSON.stringify([UI_ONLY]), ui, reason)
+    orchestrator.kick(id)
+    const metricTask = await nextPost(id, 1)
+    assert.equal(Object.hasOwn(metricTask, 'design_verdict'), false, `${id}: no verdict asked`)
+    // A verdict in the artifact is ignored: the flag decides.
+    await orchestrator.completeFarmRun(activeRun(id).id, { summary: 'set the metric', artifacts: { artifact_md: `design_needed: ${ui ? 'no' : 'yes'} — ignored` } })
+    if (ui) {
+      assert.deepEqual([row(id).cursor, row(id).substep_cursor], [METRIC_STEP, DESIGN.id])
+      assert.equal((await nextPost(id, 2)).design_round.brief, 'Marked as UI work: adds a filter to the Board')
+    } else {
+      assert.equal(row(id).cursor, GUARDRAILS)
+      assert.deepEqual(roundRows(id).map((r) => [r.kind, r.brief]), [['skip', 'Not UI work (no ui label)']])
+    }
+    orchestrator.cancel(id)
+  }
+})
+
 test('farm path: an item without a design sub-step gets no design field on its metric step', async () => {
   const id = 'DF-PLAIN'
   db.prepare("INSERT INTO work_item (id, title, priority, cursor, project_id, metric) VALUES (?, 'Plain', 'Medium', ?, ?, '1. m')").run(id, METRIC_STEP, projectId)

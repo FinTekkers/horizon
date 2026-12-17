@@ -35,13 +35,16 @@ Horizon's file, in full:
       "kind": "opening",
       "anchor": 1,
       "output": "design",
-      "applies": { "repos": ["FinTekkers/horizon"] }
+      "applies": { "labels": ["ui"] }
     }
   ]
 }
 ```
 
-Copy it, and change `applies` to name your own repos. The allowed keys are
+Copy it, and change `applies` to suit your project. Horizon matches on the
+`ui` label (see "Match on the `ui` label" below), because its repo holds both
+UI and non-UI code. A repo that is all UI work can name the repo instead:
+`"applies": { "repos": ["<owner>/<repo>"] }`. The allowed keys are
 `id`, `label`, `kind`, `anchor`, `persona`, `output` and `applies`. Any other
 key is refused. So is `gate`, whatever its value. `persona` is optional.
 Horizon leaves it out.
@@ -74,9 +77,10 @@ The other outputs exist for other sub-steps. An `opening` sub-step may also use
 the sub-step when any one list matches. They are OR'd, so you cannot say "this
 repo AND this label".
 
-- `repos`: the item's repo, ignoring case. Horizon uses this, so every new
-  Horizon Change item gets the sub-step.
-- `labels`: any of the item's GitHub labels, ignoring case.
+- `repos`: the item's repo, ignoring case. Every new Change item in that repo
+  gets the sub-step.
+- `labels`: any of the item's GitHub labels, ignoring case. Horizon uses
+  `["ui"]`, so only Horizon items marked as UI work get the sub-step.
 - `paths`: globs matched against the paths written in backticks in the item's
   description. An item has no changed files yet when it is created.
 
@@ -107,10 +111,45 @@ one exception is the `Unlinked items` project, which is created with `0`.
   is also the fast way to turn the sub-step off without a deploy.
 - An owner switches it with `POST /api/projects/<id>/definitions-enabled`.
 
+## Match on the `ui` label
+
+HZ-1045. A sub-step with `"applies": { "labels": ["ui"] }` runs only for items
+marked as UI work: work that changes something a person sees or clicks. The
+mark is a `ui` flag on the item, mirrored to a `ui` label on its GitHub issue.
+
+Who sets it:
+
+- **The person filing.** The New item form has a "Changes screens (UI work)"
+  box. Ticking it files the issue with the `ui` label (`POST /api/items` with
+  `ui: true`).
+- **The PM agent.** If nobody set it, the item's first step (its outcome) is
+  asked whether the item changes something a person sees or clicks. A yes sets
+  the flag and adds the label. The agent never removes it. It is asked only
+  when the flag would add a sub-step in your project.
+- **An owner**, with the "Changes screens (UI work)" box on the item page.
+  Unticking it asks for a reason and the gate PIN.
+- **GitHub.** Adding or removing the `ui` label on the issue does the same.
+
+The `ui` label is read after intake, **until the item passes its first gate**.
+After that the flag still follows the label, so the board matches the issue,
+but the sub-steps and the design are frozen.
+
+- Adding it appends the sub-step to the item. If "Define how we measure
+  success" already finished, the sub-step is recorded as skipped, and an
+  owner can press "Design it anyway" at the first gate.
+- Removing it never takes the sub-step out. It skips it: before the design
+  runs, as "Not UI work (no ui label)"; while it runs, the round finishes and
+  is stored as skipped; after it ran, a skip is recorded at once. The first
+  gate then approves without a design.
+- A sub-step that also matches by `repos` or `paths` is never skipped by the
+  flag, and its item still records the `design_needed` verdict below.
+
 ## Intake freeze: new items only
 
 Horizon takes a snapshot of the sub-steps that apply when an item is created,
 and stores it on the item. A later GitHub sync never changes that snapshot.
+The `ui` label is the one exception: it is read until the first gate, and it
+only ever appends a sub-step (see "Match on the `ui` label").
 
 - Adding, editing or deleting the file affects **new items only**. Items that
   already exist keep the flow they started with.
@@ -131,7 +170,8 @@ fails with `steps.json:` and the errors, each naming the sub-step id.
 
 Dispatch shipped in HZ-539. The design flow shipped in HO-850 and HO-851.
 
-1. "Define how we measure success" also records one verdict line:
+1. "Define how we measure success" also records one verdict line (not for a
+   sub-step matched on the `ui` label alone: the flag decides that one):
    `design_needed: yes — <reason>` or `design_needed: no — <reason>`.
 2. `no` with a reason skips the sub-step. The tracker shows
    "Skipped: <reason>" and the item moves on. At a gate, an owner can still

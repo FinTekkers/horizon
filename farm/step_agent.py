@@ -754,6 +754,43 @@ def design_verdict_section(task: dict) -> str | None:
     return (ROLES / DESIGN_VERDICT_ADDENDUM).read_text().rstrip("\n")
 
 
+# ---- ui verdict (HZ-1045) ----
+# The server sets `ui_verdict: true` on a task only for the item's own run of
+# the outcome step (its first step), when nobody marked the item as UI work and
+# the project has a sub-step the `ui` label would add (server/src/uiWork.js
+# uiTaskFields).
+# That step then replies `ui_change` (a JSON boolean) and `ui_reason` as two
+# top-level keys. Without the flag nothing is appended, so every other prompt
+# is byte-identical.
+UI_VERDICT_ADDENDUM = "ui_verdict_addendum.md"
+# Change step 0 and Task step 16, which share the first step's label.
+UI_VERDICT_LABELS = frozenset({steps.STEPS[0]["label"]})
+UI_REASON_MAX_CHARS = 200
+
+
+def ui_verdict_section(task: dict) -> str | None:
+    """The ui-verdict text the outcome step's prompt ends with, or None."""
+    if task.get("ui_verdict") is not True or task["step"].get("label") not in UI_VERDICT_LABELS:
+        return None
+    return (ROLES / UI_VERDICT_ADDENDUM).read_text().rstrip("\n")
+
+
+def reply_ui_change(task: dict, parsed) -> dict:
+    """The reply's `ui_change` and `ui_reason`, for a task that asked, or {}.
+    Only a real boolean is kept; the reason only beside it, as one string cut
+    to 200 characters."""
+    if ui_verdict_section(task) is None or not isinstance(parsed, dict):
+        return {}
+    change = parsed.get("ui_change")
+    if not isinstance(change, bool):
+        return {}
+    out: dict = {"ui_change": change}
+    reason = parsed.get("ui_reason")
+    if isinstance(reason, str) and reason.strip():
+        out["ui_reason"] = " ".join(reason.split())[:UI_REASON_MAX_CHARS]
+    return out
+
+
 # ---- design review (HO-852) ----
 # The server sets `design_canvas: {"canvas_url", "shots_commit"}` on a task
 # only for Automated review of an item whose first gate froze a design canvas
@@ -3170,6 +3207,10 @@ def _execute_pm(task: dict) -> dict:
     verdict = design_verdict_section(task)
     if verdict:
         prompt = f"{prompt}\n\n{verdict}"
+    # HZ-1045: the outcome step of an unmarked item says whether it is UI work.
+    ui_verdict = ui_verdict_section(task)
+    if ui_verdict:
+        prompt = f"{prompt}\n\n{ui_verdict}"
     model_agent, overlay, persona, provider, model_choice, read_dirs = _pm_run_config(task)
     prompt += quant_resources.prompt_section(read_dirs)
     # The reply that parsed, so a retry records its own provenance (HZ-102).
@@ -3210,6 +3251,7 @@ def _execute_pm(task: dict) -> dict:
         result = pm_steps.validate_within_budget(parsed, label, item)
         accepted["split"] = parsed.get("split") if isinstance(parsed, dict) else None
         accepted["asks"] = _reply_asks(parsed)
+        accepted["ui"] = reply_ui_change(task, parsed)
         return result
 
     (summary, patch, artifact), notes = parse_agent_reply(reply["result"], retry_once, validate=validate)
@@ -3219,7 +3261,7 @@ def _execute_pm(task: dict) -> dict:
     if label == pm_steps.DIGEST_STEP_LABEL and artifact and task.get("artifact_url"):
         notes = [*notes, *_owner_digest_notes(task, artifact)]
     outcome = pm_steps.finish(
-        task, summary, patch, artifact, notes, split=accepted.get("split"), asks=accepted.get("asks")
+        task, summary, patch, artifact, notes, split=accepted.get("split"), asks=accepted.get("asks"), ui=accepted.get("ui")
     )
     # HZ-370: step_run.provider is recorded from artifacts.provider, so a
     # reply with no artifact still gets an artifacts dict to carry it.

@@ -2586,6 +2586,19 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .autopilot-off-note__label { font: 500 13px var(--font-mono); }
 .autopilot-off-note__link { display: block; margin-top: 8px; font-weight: 700; color: var(--primary-ink); }
 
+/* HZ-1045: "Changes screens (UI work)" — the autopilot-off box's look, with
+   who set it and why under it; and the board card's UI chip. */
+.ui-work { margin-top: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.ui-work .autopilot-off-toggle__error { margin: 0; }
+.ui-work__toggle--frozen { border-style: dashed; color: var(--muted); cursor: default; }
+.ui-work__note { margin: 0 4px; font: 400 12px/1.4 var(--font-sans); color: var(--text-secondary); }
+.ui-work__note strong { color: var(--deep); }
+.ui-work__frozen { display: block; font-weight: 700; color: var(--text-secondary); }
+.card__ui {
+  flex: none; font: 700 10px var(--font-sans); color: var(--deep);
+  background: var(--accent-bg); border-radius: 5px; padding: 1px 6px;
+}
+
 /* HZ-814: a Task run's database changes, on Execute and Verify & report. */
 .db-changes { margin-top: 12px; scroll-margin-top: 80px; }
 .db-changes__title { font: 700 13px var(--font-sans); color: var(--deep); }

@@ -60,6 +60,7 @@ import {
   registerDeployDrainProvider,
   registerProjectOverlayLoader,
   registerSubstepsSnapshotter,
+  registerUiChangeHandler,
   claimGateAction,
   finishGateAction,
   getConflictRun as conflictRunOf,
@@ -118,6 +119,7 @@ import {
 import { projectPersonaOverlay } from './definitions.js'
 import { isolationFields } from './projectIsolation.js'
 import { snapshotSubsteps, webGuidanceRepos } from './substeps.js'
+import { DEFINE_OUTCOME_LABEL, NOT_UI_WORK_REASON, NO_REASON_TEXT, UI_REASON_MAX_CHARS, applyUiChange, isUiOnly, uiTaskFields } from './uiWork.js'
 import { currentSubstep, substepsOf } from '../../domain/js/substeps.js'
 import { DESIGN_TOOLS, DESIGN_WATERFALL, FALLBACK_TEXT, SKIP_TEXT, TOOL_LABEL, latestDesign, parseDesignLine, parseNoToolLine } from '../../domain/js/designCanvas.js'
 import { parseWhatChanged } from '../../domain/js/designVerdict.js'
@@ -583,10 +585,12 @@ export function substepTaskField(item, stepIndex, substepId) {
 // is unchanged. The anchor's own run of an item with a design sub-step is
 // asked for the design_needed verdict; a design run is told its round and its
 // brief (the send-back note, the override reason or the verdict line).
+// HZ-1045: except a ui-only design sub-step's anchor — the `ui` flag is the
+// classification, so it is not asked a second time.
 export function designTaskFields(item, stepIndex, substepId) {
   const sub = designSubstepOf(item, stepIndex)
   if (!sub) return {}
-  if (substepId == null) return { design_verdict: true }
+  if (substepId == null) return isUiOnly(sub, item) ? {} : { design_verdict: true }
   if (substepId !== sub.id) return {}
   // HZ-996: plus the item's parent Plan, when it has one, so the design agent
   // builds on the Plan's design. Only a design run carries it.
@@ -624,7 +628,7 @@ export function completeDesignSubstep(id, run, artifactMd, artifacts = null) {
     : { to: nextCursor(item), fields: { substep_cursor: null, substep_pending_json: null } }
   if (run.substep_id == null) {
     if (item.substep_cursor != null) return false
-    const entry = decideDesignEntry(artifactMd)
+    const entry = isUiOnly(sub, item) ? uiDesignEntry(item) : decideDesignEntry(artifactMd)
     if (entry.action === 'skip') {
       const moved = after ? enterPastDesign(id, item.cursor, sub, after) : writeStepCompletion(id, onward.to, onward.fields)
       if (moved.error) return true
@@ -661,6 +665,17 @@ export function completeDesignSubstep(id, run, artifactMd, artifacts = null) {
     if (moved.error) return true
     recordRound(id, sub.id, { kind: 'skip', runId: run.id, brief: noTool, who: 'Horizon' })
     addEvent(id, { who: 'Horizon', text: `Skipped “${sub.label}”: ${noTool}`, color: '#5E6A75', initials: 'HZ' })
+    if (back == null && after) noteSubstepEntered(id, after)
+    return true
+  }
+  // HZ-1045: the `ui` label came off while the round ran. The round is not
+  // cancelled; it is stored as a skip, so the gate asks for no canvas.
+  if (!forced && isUiOnly(sub, item) && !item.ui) {
+    const moved = writeStepCompletion(id, to, fields)
+    if (moved.error) return true
+    const brief = `ui label removed while the design ran: ${item.ui_reason || NO_REASON_TEXT}`
+    recordRound(id, sub.id, { kind: 'skip', runId: run.id, brief, who: 'Horizon' })
+    addEvent(id, { who: 'Horizon', text: `Skipped “${sub.label}”: ${brief}`, color: '#5E6A75', initials: 'HZ' })
     if (back == null && after) noteSubstepEntered(id, after)
     return true
   }
@@ -705,6 +720,36 @@ export function completeDesignSubstep(id, run, artifactMd, artifacts = null) {
     noteSubstepEntered(id, after)
   }
   return true
+}
+
+// HZ-1045: a ui-only design sub-step's entry, decided by the item's `ui`
+// flag instead of a design_needed verdict — decideDesignEntry's shape.
+function uiDesignEntry(item) {
+  if (!item.ui) return { action: 'skip', reason: NOT_UI_WORK_REASON }
+  return { action: 'run', brief: item.ui_reason ? `Marked as UI work: ${item.ui_reason}` : 'Marked as UI work (no reason given)' }
+}
+
+// HZ-1045: "Define the outcome" answered `ui_change: true` — the agent sets
+// the flag (never clears it), then mirrors it to the issue's label, best
+// effort and not awaited: the row is already what dispatch reads, and the
+// sync keeps an agent's flag until it sees the label. The tracker call is
+// wrapped so a placeholder that throws synchronously (an sl adapter) cannot
+// break the run's completion. Anything but a real `true` changes nothing.
+function applyAgentUiChange(item, run, artifacts, who) {
+  if (artifacts?.ui_change !== true || run.substep_id != null || STEPS[run.step_index]?.label !== DEFINE_OUTCOME_LABEL) return
+  const reason = typeof artifacts.ui_reason === 'string' ? artifacts.ui_reason.slice(0, UI_REASON_MAX_CHARS) : null
+  const result = applyUiChange(item.id, { ui: true, source: 'agent', reason, who })
+  if (!result.changed || !hasGithubIssue(item)) return
+  Promise.resolve()
+    .then(() => forRepo(item.repo).tracker.setUiLabel(item, true))
+    .catch((err) =>
+      addEvent(item.id, {
+        who: 'Horizon',
+        text: `could not add the ui label to the issue (${err?.message || 'unknown error'}); the item is still UI work`,
+        color: '#DFA200',
+        initials: 'HZ',
+      }),
+    )
 }
 
 // HZ-976: a skipped design at an anchor with more opening sub-steps. The item
@@ -1532,6 +1577,21 @@ function mockDesignVerdict(metric) {
   return lines.length ? lines.join('\n') : null
 }
 
+// HZ-1045: the mock's seam for the `ui` classification, like
+// mockDesignVerdict: a real "Define the outcome" asked for it replies
+// `ui_change`; the mock copies a `ui_change: true — <reason>` line a test
+// seeded into the item's outcome, and only when the task would have asked.
+function mockUiChange(it) {
+  if (!uiTaskFields(it, it.cursor, null).ui_verdict) return {}
+  const line = String(it.desc ?? '')
+    .split('\n')
+    .map((text) => text.trim())
+    .find((text) => /^ui_change\s*:\s*true\b/i.test(text))
+  if (!line) return {}
+  const reason = line.replace(/^ui_change\s*:\s*true\s*(?:[—:-]\s*)?/i, '').trim()
+  return { ui_change: true, ...(reason ? { ui_reason: reason } : {}) }
+}
+
 // HO-851: the mock "Design the screens" round — no Studio canvas in demo mode.
 // It names what changed from the round's brief, as a real round must.
 function mockDesignRound(it) {
@@ -1579,7 +1639,7 @@ export const MOCK_STEP_BEHAVIOR = {
       result.summary += ` — proposed the ${personaLabel(PRIMARY_PERSONA_AGENT, persona)} persona (confirm at the gate)`
     }
     if (Object.keys(result.patch).length === 0) delete result.patch
-    return result
+    return { ...result, ...mockUiChange(it) }
   },
   'Define how we measure success': (it) => {
     const result = it.metric
@@ -3024,6 +3084,9 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
     ...citableDocsField(item, substep),
     // HO-851: only for an item with a design sub-step (designTaskFields).
     ...designTaskFields(item, stepIndex, runSubstepId),
+    // HZ-1045: "Define the outcome" of an item the `ui` flag would add a
+    // sub-step to, not flagged yet (uiTaskFields). Absent otherwise.
+    ...uiTaskFields(item, stepIndex, runSubstepId),
     // HZ-801: where this step's own artifact will be served.
     artifact_url: artifactUrl(id, stepIndex, substep ? runSubstepId : null),
     ...checkCommandsField(item),
@@ -4549,6 +4612,8 @@ async function completeClaimedFarmRun(runId, { summary, patch, artifacts, job_vi
 
   // HZ-728: after the last await, so a run gone stale stores no asks.
   artifactMd = recordAsks(item, runId, run.step_index, artifacts?.asks, artifactMd, proposedSplit)
+  // HZ-1045: likewise after the last await, so a stale run sets no flag.
+  applyAgentUiChange(item, run, artifacts, agent.label)
 
   // HZ-378: Verify & report judges the job, so its artifact carries the QA
   // verdict plus the job's own result — the summary and redacted log the
@@ -5373,7 +5438,7 @@ async function runMockStep(id, stepIndex, runId) {
       : run?.substep_id != null
         ? mockSubstepRound
         : MOCK_STEP_BEHAVIOR[step.label] || (() => ({ summary: `completed ${step.label.toLowerCase()}` }))
-  let { summary, patch, verdict, failure, artifact_md: artifactMd, plan_draft: planDraft, plan_review: planReview, preflight, rehearsal } = await behavior(item)
+  let { summary, patch, verdict, failure, artifact_md: artifactMd, plan_draft: planDraft, plan_review: planReview, preflight, rehearsal, ui_change: uiChange, ui_reason: uiReason } = await behavior(item)
   // HZ-304: a mock step that refused to run (an unready repo) fails the run
   // the way the farm path does — paused for a human, never auto-retried.
   if (failure) {
@@ -5445,6 +5510,8 @@ async function runMockStep(id, stepIndex, runId) {
       runId,
     )
   }
+  // HZ-1045: the same `ui` flag the farm path sets, before the step completes.
+  applyAgentUiChange(after, run, { ui_change: uiChange, ui_reason: uiReason }, agent.label)
   // HO-851: the same design decision the farm path makes. HZ-976: and the
   // same opening sub-step entry.
   if (!completeDesignSubstep(id, run, artifactMd) && !completeOpeningSubstep(id, run)) writeStepCompletion(id, nextCursor(after), { substep_cursor: null })
@@ -5711,6 +5778,8 @@ export async function reconcileActiveRuns() {
 registerProjectOverlayLoader(projectPersonaOverlay)
 // HZ-538: likewise, so a sync that inserts an item snapshots its sub-steps.
 registerSubstepsSnapshotter(snapshotSubsteps)
+// HZ-1045: and so a sync that sees the `ui` label change applies it.
+registerUiChangeHandler(applyUiChange)
 
 export async function init(log) {
   registerAgentRunner({ kick, cancel, pause, waitReason })
