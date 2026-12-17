@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/test-base.js'
+import { openDb } from '../fixtures/seed.js'
 
 // HZ-1045 metric 1, the browser half: the New item form's "Changes screens
 // (UI work)" box is off by default; ticked, the item is filed as UI work and
@@ -8,6 +9,36 @@ import { test, expect } from '../fixtures/test-base.js'
 // through Vite's dev server; this drives the bundle the server serves.
 //
 // Numbered mid-range on purpose: the suite's globalTimeout cuts its tail.
+
+const DB_PATH = process.env.HORIZON_E2E_DB
+
+// With a connected repository the create route files a GitHub issue, and the
+// e2e server has no token. Earlier specs leave repos connected, so — as
+// 37-create-task and 45-create-plan do — this file sets them aside and puts
+// them back afterwards.
+let stashedRepos = []
+test.beforeAll(() => {
+  const db = openDb(DB_PATH)
+  try {
+    stashedRepos = db.prepare('SELECT * FROM project_repo').all()
+    db.prepare('DELETE FROM project_repo').run()
+  } finally {
+    db.close()
+  }
+})
+test.afterAll(() => {
+  const db = openDb(DB_PATH)
+  try {
+    for (const row of stashedRepos) {
+      const cols = Object.keys(row)
+      db.prepare(`INSERT INTO project_repo (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(
+        ...cols.map((c) => row[c]),
+      )
+    }
+  } finally {
+    db.close()
+  }
+})
 
 async function fileItem(page, title, { ui }) {
   await page.getByRole('button', { name: '+ New work item' }).click()
