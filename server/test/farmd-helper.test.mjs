@@ -145,6 +145,13 @@ test('HORIZON_URL and FARM_SHARED_SECRET are the test-owned values, not the inhe
   assert.notEqual(env.FARM_SHARED_SECRET, HOSTILE_INHERITED.FARM_SHARED_SECRET)
 })
 
+test('HZ-1053: a test farmd never launches the project agent on the host tmux', () => {
+  // farm-concierge-_shared is not scoped by FARM_HOME: a test farmd that
+  // launched it would replace the live agent.
+  assert.equal(envUnderTest().FARM_AGENT_DISABLED, '1')
+  assert.equal(envUnderTest({ inherited: { ...HOSTILE_INHERITED, FARM_AGENT_DISABLED: '0' } }).FARM_AGENT_DISABLED, '1')
+})
+
 test('buildFarmdEnv refuses to build an environment with no explicit HORIZON_URL', () => {
   // Omitting the key would be no safer than inheriting it: farm/config.py
   // defaults HORIZON_URL to http://localhost:3001, which IS production.

@@ -224,3 +224,17 @@ test('an empty or over-long message is refused 400 before farmd is called', asyn
   }
   assert.deepEqual(farmCalls, [])
 })
+
+// HZ-1053: farmd runs the agent with or without WhatsApp, so a running farm
+// answers 202 and the server relays it. The no-503 rule itself is farmd's
+// (farm/tests/test_project_agent.py::test_hz1053_whatsapp_off_post_is_202_not_503).
+test('HZ-1053: a turn is relayed 2xx, never 503 agent_unavailable', async () => {
+  for (const projectId of [A, B]) {
+    farmCalls.length = 0
+    const posted = await talk(owner, projectId)
+    assert.ok(posted.statusCode >= 200 && posted.statusCode < 300, posted.body)
+    assert.notEqual(posted.json().error, 'agent_unavailable')
+    assert.equal(posted.json().status, 'pending')
+    assert.deepEqual(farmCalls.map((c) => [c.method, c.url]), [['POST', `/agent/projects/${projectId}/messages`]])
+  }
+})

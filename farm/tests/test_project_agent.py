@@ -335,7 +335,10 @@ def test_a_web_turn_drops_the_whatsapp_only_actions(monkeypatch, serve, stub, hu
 
 @pytest.fixture
 def farmd_client(monkeypatch):
-    monkeypatch.setattr(config, "FARM_WA_ENABLED", True)
+    """A running farm with a project: farmd runs the agent (HZ-1053)."""
+    monkeypatch.setattr(config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setitem(farmd.state, "status", "running")
+    monkeypatch.setitem(farmd.state, "project", {"id": HZ, "name": "Horizon"})
     return TestClient(farmd.app)
 
 
@@ -361,12 +364,140 @@ def test_metric_5_owner_post_then_one_poll_then_get_returns_as_reply_from_as_ses
     assert state.session_id(HZ) == "sess-1"
 
 
-def test_metric_5_with_whatsapp_off_a_message_is_refused_503_and_never_left_pending(monkeypatch):
-    monkeypatch.setattr(config, "FARM_WA_ENABLED", False)
+def test_metric_5_a_stopped_farm_is_refused_503_and_never_left_pending(monkeypatch):
+    monkeypatch.setattr(config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setitem(farmd.state, "status", "stopped")
+    monkeypatch.setitem(farmd.state, "project", {"id": HZ, "name": "Horizon"})
     res = TestClient(farmd.app).post(f"/agent/projects/{HZ}/messages", json={"text": "hello"}, headers=SECRET)
     assert res.status_code == 503
     assert res.json() == {"error": "agent_unavailable"}
     assert turn_files(HZ) == []
+
+
+# ---- HZ-1053: the agent runs with WhatsApp off ----
+
+
+@pytest.fixture
+def whatsapp_off(monkeypatch):
+    """FARM_WA_ENABLED unset and no allowlist; building a transport or
+    polling WhatsApp fails the test."""
+    monkeypatch.setattr(config, "FARM_WA_ENABLED", False)
+    monkeypatch.setattr(config, "FARM_WA_ALLOWED_JIDS", [])
+
+    def no_transport():
+        raise AssertionError("make_transport called with WhatsApp off")
+
+    monkeypatch.setattr(ca, "make_transport", no_transport)
+    whatsapp_polls = []
+    real_poll = ca.poll_messages_once
+    monkeypatch.setattr(ca, "poll_messages_once", lambda *a, **k: whatsapp_polls.append(a) or real_poll(*a, **k))
+    return whatsapp_polls
+
+
+def test_hz1053_whatsapp_off_post_is_202_not_503(whatsapp_off, farmd_client):
+    res = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "What is left?"}, headers=SECRET)
+    assert res.status_code == 202
+    assert res.json()["status"] == "pending"
+    assert len(turn_files(HZ)) == 1
+
+
+def test_hz1053_whatsapp_off_a_web_turn_gets_a_reply(monkeypatch, whatsapp_off, serve, stub, hubs, farmd_client):
+    Model(monkeypatch, {"reply": "Two pieces are left on Horizon."})
+    dropped = []
+    monkeypatch.setattr(ca.credentials, "drop_from_process_environ", lambda: dropped.append(True) or [])
+    monkeypatch.setattr(ca.sys, "argv", ["concierge_agent", "--once"])
+    cursor = STATE_DIR / f"concierge-cursor-{ca.CONCIERGE_KEY}.txt"
+
+    posted = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "What is left?"}, headers=SECRET)
+    assert posted.status_code == 202
+    turn_id = posted.json()["turnId"]
+
+    ca.main()  # no SystemExit: an empty allowlist only matters with WhatsApp on
+
+    done = farmd_client.get(f"/agent/projects/{HZ}/messages/{turn_id}", headers=SECRET).json()
+    assert done["status"] == "done"
+    assert done["reply"] == "Two pieces are left on Horizon."
+    assert dropped == [True]  # the credential is still dropped before any model runs
+    assert whatsapp_off == []  # WhatsApp was never polled
+    assert not cursor.exists()
+
+
+def test_hz1053_two_projects_keep_their_own_session_files_across_a_restart(monkeypatch, whatsapp_off, serve, stub, hubs):
+    model = Model(monkeypatch)
+    state = ca.ConciergeState(ca.CONCIERGE_KEY, None)
+    hz_turn, us_turn = web_turn(HZ, "What is left on Horizon?"), web_turn(US, "What is left on FinTekkers?")
+    hz_file, us_file = state.project_session_path(HZ), state.project_session_path(US)
+
+    ca.poll_once(None, state)
+
+    assert inbox.status(HZ, hz_turn)["status"] == "done" and inbox.status(US, us_turn)["status"] == "done"
+    by_project = {(HZ if "What is left on Horizon?" in c["prompt"] else US): c for c in model.calls}
+    assert set(by_project) == {HZ, US}
+    assert [c["session_id"] for c in model.calls] == [None, None]
+    # Each turn's tools see only its own project's worktree.
+    for project_id, other in ((HZ, US), (US, HZ)):
+        call = by_project[project_id]
+        assert call["cwd"] == str(hubs[project_id])
+        assert not any(str(hubs[other]) in d for d in call["add_dirs"] or [])
+    saved = {HZ: hz_file.read_text(), US: us_file.read_text()}
+    assert saved[HZ] != saved[US]
+    assert sorted(p.name for p in STATE_DIR.glob("concierge-session-_p*.txt")) == sorted([hz_file.name, us_file.name])
+    assert not state.session_path.exists()  # the shared session was not written
+
+    # The agent restarts: a fresh state reads each session back from disk.
+    restarted = ca.ConciergeState(ca.CONCIERGE_KEY, None)
+    model.calls.clear()
+    web_turn(HZ, "And on Horizon now?")
+    web_turn(US, "And on FinTekkers now?")
+
+    ca.poll_once(None, restarted)
+
+    resumed = {(HZ if "And on Horizon now?" in c["prompt"] else US): c["session_id"] for c in model.calls}
+    assert resumed == saved
+    assert whatsapp_off == []
+
+
+def test_hz1053_whatsapp_on_with_no_allowlist_still_refuses_to_start(monkeypatch):
+    monkeypatch.setattr(config, "FARM_WA_ENABLED", True)
+    monkeypatch.setattr(config, "FARM_WA_ALLOWED_JIDS", [])
+    monkeypatch.setattr(ca.credentials, "drop_from_process_environ", lambda: [])
+    monkeypatch.setattr(ca.sys, "argv", ["concierge_agent", "--once"])
+    monkeypatch.setattr(ca, "make_transport", lambda: pytest.fail("transport built before the allowlist check"))
+    with pytest.raises(SystemExit, match="FARM_WA_ALLOWED_JIDS is empty"):
+        ca.main()
+
+
+def test_hz1053_whatsapp_on_poll_once_polls_whatsapp_and_falls_back_to_the_inbox(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ca, "poll_messages_once", lambda t, s: calls.append("whatsapp"))
+    monkeypatch.setattr(ca, "poll_inbox_once", lambda s: calls.append("inbox"))
+    t = FakeTransport()
+    ca.poll_once(t, state_of(t))
+    assert calls == ["whatsapp"]
+
+    calls.clear()
+
+    def bridge_down(t, s):
+        calls.append("whatsapp")
+        raise ca.TransportError("bridge down")
+
+    monkeypatch.setattr(ca, "poll_messages_once", bridge_down)
+    ca.poll_once(t, state_of(t))
+    assert calls == ["whatsapp", "inbox"]
+
+
+def test_hz1053_enabling_whatsapp_later_baselines_the_cursor_and_replays_nothing(monkeypatch):
+    cursor = STATE_DIR / f"concierge-cursor-{ca.CONCIERGE_KEY}.txt"
+    off = ca.ConciergeState(ca.CONCIERGE_KEY, None)
+    assert off.cursor == 0 and not cursor.exists()
+
+    t = FakeTransport()
+    for text in ("old one", "old two", "old three"):
+        t.seed(text)
+    on = ca.ConciergeState(ca.CONCIERGE_KEY, t)
+
+    assert on.cursor == 3
+    assert cursor.read_text() == "3"
 
 
 def test_metric_5_an_unclaimed_turn_past_its_limit_reads_failed(monkeypatch, farmd_client):

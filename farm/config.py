@@ -258,10 +258,18 @@ def default_provider():
 # scripted JSONL event stream (HZ-489).
 FARM_MUSE_BIN = os.environ.get("FARM_MUSE_BIN", "muse")
 
+# ---- Project agent (HZ-1053) ----
+# farmd launches and supervises the project agent (the farm-concierge-_shared
+# session) on every farm with an active project. Test harnesses set
+# FARM_AGENT_DISABLED=1: the session name is not scoped by FARM_HOME, so a
+# test farmd on the host tmux would otherwise replace the live agent.
+FARM_AGENT_DISABLED = os.environ.get("FARM_AGENT_DISABLED", "0").strip().lower() in ("1", "true", "yes")
+
 # ---- WhatsApp concierge (HZ-7) ----
-# Off by default: the concierge only launches with FARM_WA_ENABLED=1 AND a
-# non-empty sender allowlist. An empty allowlist means deny-all, never
-# allow-all.
+# Off by default. FARM_WA_ENABLED gates only the WhatsApp adapter, not the
+# agent process (HZ-1053): with it set, the agent also polls WhatsApp and
+# refuses to start on an empty sender allowlist. An empty allowlist means
+# deny-all, never allow-all.
 FARM_WA_ENABLED = os.environ.get("FARM_WA_ENABLED", "0").strip().lower() in ("1", "true", "yes")
 FARM_WA_TRANSPORT = os.environ.get("FARM_WA_TRANSPORT", "mcp_bridge")
 FARM_WA_POLL_S = int(os.environ.get("FARM_WA_POLL_S", "5"))

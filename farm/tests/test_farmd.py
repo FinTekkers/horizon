@@ -127,6 +127,7 @@ def test_running_farm_never_reaches_real_tmux(running_farm, fake_tmux, monkeypat
         slept.append(seconds)
 
     monkeypatch.setattr(farmd.time, "sleep", one_pass_sleep)
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", True)
 
     with pytest.raises(_StopWatchdog):
@@ -999,22 +1000,76 @@ def test_claim_and_launch_does_not_launch_a_run_the_server_already_gave_up_on(tm
     assert "202" not in farmd.RUN_SESSIONS
 
 
-def test_concierge_does_not_launch_when_the_flag_is_off(monkeypatch):
+def test_concierge_launches_with_the_flag_off(monkeypatch):
+    """HZ-1053: the project agent runs whether or not WhatsApp is on."""
     launched = []
     monkeypatch.setattr(farmd.tmux_mgr, "new_session", lambda name, *a, **k: launched.append(name))
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
     monkeypatch.setitem(farmd.state, "project", {"id": 1, "name": "My Proj"})
-    assert farmd._maybe_launch_concierge() is False
-    assert launched == []
+    assert farmd._maybe_launch_concierge() is True
+    assert launched == ["farm-concierge-_shared"]
 
 
 def test_concierge_launches_when_the_flag_is_on(monkeypatch):
     launched = []
     monkeypatch.setattr(farmd.tmux_mgr, "new_session", lambda name, *a, **k: launched.append(name))
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", True)
     monkeypatch.setitem(farmd.state, "project", {"id": 1, "name": "My Proj"})
     assert farmd._maybe_launch_concierge() is True
     assert launched == ["farm-concierge-_shared"]
+
+
+def _one_watchdog_pass(monkeypatch):
+    test_thread, real_sleep, slept = threading.current_thread(), time.sleep, []
+
+    def one_pass_sleep(seconds):
+        if threading.current_thread() is not test_thread:
+            return real_sleep(seconds)
+        if slept:
+            raise _StopWatchdog
+        slept.append(seconds)
+
+    monkeypatch.setattr(farmd.time, "sleep", one_pass_sleep)
+    with pytest.raises(_StopWatchdog):
+        farmd._watchdog()
+    return slept
+
+
+def _new_sessions(fake_tmux):
+    return [call[call.index("-s") + 1] for call in fake_tmux.calls if call[0] == "new-session"]
+
+
+def test_hz1053_whatsapp_off_farmd_launches_and_watchdog_revives_the_agent(running_farm, fake_tmux, monkeypatch):
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+
+    assert farmd._maybe_launch_concierge() is True
+    assert "farm-concierge-_shared" in fake_tmux.sessions
+    fake_tmux.calls.clear()
+
+    tmux_mgr.kill_session("farm-concierge-_shared")
+    assert "farm-concierge-_shared" not in fake_tmux.sessions
+
+    slept = _one_watchdog_pass(monkeypatch)
+
+    assert slept == [15]  # one watchdog cycle
+    assert _new_sessions(fake_tmux) == ["farm-concierge-_shared"]
+    assert "farm-concierge-_shared" in fake_tmux.sessions
+
+
+def test_hz1053_with_the_agent_disabled_farmd_never_launches_or_revives_it(running_farm, fake_tmux, monkeypatch):
+    """Test harnesses set FARM_AGENT_DISABLED: the session name is not scoped
+    by FARM_HOME, so a test farmd must never create farm-concierge-*."""
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", True)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", True)
+
+    assert farmd._maybe_launch_concierge() is False
+    _one_watchdog_pass(monkeypatch)
+
+    assert not [n for n in _new_sessions(fake_tmux) if n.startswith("farm-concierge-")]
+    assert not [n for n in fake_tmux.sessions if n.startswith("farm-concierge-")]
 
 
 # ---- HZ-5 cost guardrail ----
