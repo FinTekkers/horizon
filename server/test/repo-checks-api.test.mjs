@@ -146,7 +146,7 @@ for (const [name, headers] of [
   })
 }
 
-test('an API token is 401 human_gate_key_required even with the right PIN, and changes nothing', async () => {
+test('an API token is 403 agent_control_off even with the right PIN while Agent control is off, and changes nothing', async () => {
   seed()
   const created = await app.inject({
     method: 'POST',
@@ -159,8 +159,9 @@ test('an API token is 401 human_gate_key_required even with the right PIN, and c
     authorization: `Bearer ${created.json().token}`,
     'x-human-key': alice.pin,
   })
-  assert.equal(res.statusCode, 401)
-  assert.deepEqual(res.json(), { error: 'human_gate_key_required' })
+  // HZ-1051: a token passes only on an agent-controlled project.
+  assert.equal(res.statusCode, 403)
+  assert.deepEqual(res.json(), { error: 'agent_control_off' })
   assert.deepEqual(rowOf('FinTekkers/ui-service'), seededRow)
 })
 
@@ -243,7 +244,9 @@ test('setRepoCheckCommands is called from exactly two places in server/src: the 
     const route = handler.lastIndexOf(routes[i])
     assert.ok(route > 0, `caller ${i} sits after the ${routes[i]} registration`)
     assert.ok(handler.slice(route).startsWith(routes[i]) && !handler.slice(route).includes('fastify.get('), `caller ${i} is in a write handler`)
-    assert.match(handler.slice(route), /if \(!humanAuthorized\(request, reply\)\) return/)
+    // HZ-1051: the Admin route's guard is setupWriteGuard — the PIN for a
+    // session, Agent control for a token.
+    assert.match(handler.slice(route), i === 0 ? /const setup = setupWriteGuard\(request, reply, request\.params\.id\)\n\s*if \(!setup\) return/ : /if \(!humanAuthorized\(request, reply\)\) return/)
   })
   // No other column write anywhere in server/src.
   for (const file of readdirSync(srcDir).filter((f) => f.endsWith('.js'))) {

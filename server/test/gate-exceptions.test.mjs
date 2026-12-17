@@ -265,8 +265,8 @@ test('guardrail 1: an API token, a session with no PIN and a cross-site request 
   const body = validBody(id)
   const token = loginFixtureToken(auth, owner.user)
   const viaToken = await accept(id, body, { ...token.headers, 'x-human-key': owner.pin })
-  assert.equal(viaToken.statusCode, 401, viaToken.body)
-  assert.equal(viaToken.json().error, 'human_gate_key_required')
+  assert.equal(viaToken.statusCode, 403, viaToken.body)
+  assert.equal(viaToken.json().error, 'human_session_required')
 
   const freshSession = `${config.SESSION_COOKIE_NAME}=${auth.createSession(owner.user.id)}`
   const noPin = await accept(id, body, { cookie: freshSession, 'x-horizon-csrf': '1' })

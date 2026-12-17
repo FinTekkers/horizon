@@ -187,21 +187,22 @@ test('metric 2: when the status update throws after the issue is filed, a retry 
   assert.equal(row.filed_item_id, retry.json().itemId)
 })
 
-test('guardrail 1: no session, a session without the PIN, and an API token with the right PIN are each 401 on both routes; nothing changes', async () => {
+// HZ-1051: a token is 403 — authenticated, with the wrong kind of credential.
+test('guardrail 1: no session or a session without the PIN is 401, and an API token with the right PIN is 403, on both routes; nothing changes', async () => {
   const id = newItem('guarded asker')
   const askId = seedAsk(id)
   const before = stub.creates().length
   const feedback = () => db.prepare('SELECT COUNT(*) AS n FROM feedback WHERE item_id = ?').get(id).n
   const callers = {
-    'no session': { 'x-human-key': owner.pin },
-    'session, no PIN': { cookie: owner.cookie },
-    'token with PIN': { ...token.headers, 'x-human-key': owner.pin },
+    'no session': [{ 'x-human-key': owner.pin }, 401],
+    'session, no PIN': [{ cookie: owner.cookie }, 401],
+    'token with PIN': [{ ...token.headers, 'x-human-key': owner.pin }, 403],
   }
-  for (const [who, headers] of Object.entries(callers)) {
+  for (const [who, [headers, status]] of Object.entries(callers)) {
     const file = await fileIt(id, askId, headers)
-    assert.equal(file.statusCode, 401, `${who} file: ${file.body}`)
+    assert.equal(file.statusCode, status, `${who} file: ${file.body}`)
     const dismiss = await app.inject({ method: 'POST', url: `/api/items/${id}/asks/${askId}/dismiss`, headers, payload: { reason: 'not needed' } })
-    assert.equal(dismiss.statusCode, 401, `${who} dismiss: ${dismiss.body}`)
+    assert.equal(dismiss.statusCode, status, `${who} dismiss: ${dismiss.body}`)
   }
   assert.equal(createsSince(before).length, 0)
   assert.equal(feedback(), 0)

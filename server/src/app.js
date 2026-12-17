@@ -43,6 +43,7 @@ import { db } from './db.js'
 import { getActiveProjectId, getRepoUrl, setSetting, getToken } from './settings.js'
 import * as auth from './auth.js'
 import * as access from './access.js'
+import * as agentControl from './agentControl.js'
 import { RUN_USER_RE, TOKEN_REF_RE } from './projectIsolation.js'
 import * as tenantTokens from './tenantTokens.js'
 import { checkTenantToken } from './tokenCheck.js'
@@ -121,6 +122,7 @@ const trackerOf = (item) => forItem(item).tracker
 import { statsVisible } from '../../domain/js/itemStats.js'
 import { RULE_MAX_CHARS, NEEDS_MAX_CHARS } from './ruleBlock.js'
 import {
+  AGENT_SETUP_SECURITY,
   API_SECURITY,
   ERROR_OBJECT,
   HUMAN_GATE_SECURITY,
@@ -411,7 +413,15 @@ function setPinAuthorized(request, reply) {
 
 // The one core of both PIN guards, so neither can drift from the session and
 // same-origin rules.
+//
+// HZ-1051: a personal API token gets 403 human_session_required — it is
+// authenticated, just with the wrong kind of credential (as requireSession
+// says). Any other non-session caller keeps 401.
 function pinAuthorized(request, reply, { allowVerifiedSession }) {
+  if (request.auth?.via === 'token') {
+    reply.code(403).send({ error: 'human_session_required' })
+    return false
+  }
   if (request.auth?.via !== 'session') {
     reply.code(401).send({ error: 'human_gate_key_required' })
     return false
@@ -442,6 +452,10 @@ function pinAuthorized(request, reply, { allowVerifiedSession }) {
 // HZ-990: a browser session on a same-origin request, with no PIN: the apply
 // of a change set, whose proof is the live approval the PIN made.
 function sameOriginSession(request, reply) {
+  if (request.auth?.via === 'token') {
+    reply.code(403).send({ error: 'human_session_required' })
+    return false
+  }
   if (request.auth?.via !== 'session') {
     reply.code(401).send({ error: 'session_required' })
     return false
@@ -477,6 +491,27 @@ function sameOrigin(request) {
   if (site === 'cross-site' || site === 'same-site') return 'refused'
   if (request.headers['x-horizon-csrf'] === '1' || request.headers['x-human-key']) return 'ok'
   return 'unproven'
+}
+
+// HZ-1051: the guard on the 9 setup writes (agentControl.AGENT_SETUP_ACTIONS).
+// Any caller but a token gets exactly today's check: humanAuthorized, or none
+// for the two routes that never asked for the PIN (`pin: false`). A token gets
+// 403 agent_control_off unless `projectId`'s marker is on — read from the DB
+// here, on this request, before any lookup or write, so a refusal changes
+// nothing. Returns null on a refusal (already answered), else a recorder whose
+// record(action, target) writes the token's one activity entry; it does
+// nothing for a session, whose writes keep today's trail.
+const SESSION_SETUP = Object.freeze({ record() {} })
+function setupWriteGuard(request, reply, projectId, { pin = true } = {}) {
+  if (request.auth?.via !== 'token') {
+    if (pin && !humanAuthorized(request, reply)) return null
+    return SESSION_SETUP
+  }
+  if (!agentControl.isAgentControlOn(projectId)) {
+    reply.code(403).send({ error: 'agent_control_off' })
+    return null
+  }
+  return { record: (action, target) => agentControl.recordAgentSetup(projectId, action, target, actorOf(request)) }
 }
 
 // HZ-179: a token may not mint, list or revoke tokens — a leaked token must
@@ -4938,15 +4973,20 @@ export function buildApp({
           properties: { content: { type: 'string', maxLength: 20000 } },
         },
         response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 503: ERROR_OBJECT },
-        security: HUMAN_GATE_SECURITY,
+        security: AGENT_SETUP_SECURITY,
       },
     },
     (request, reply) => {
-      if (!humanAuthorized(request, reply)) return
+      // HZ-1051: a project or repo rule is a setup write; the marker is the
+      // rule's own project (unknown or unconnected: null, so a token is refused).
+      const setup = setupWriteGuard(request, reply, access.projectForScope('member:rule', request))
+      if (!setup) return
       const target = ruleTarget(request, reply)
       if (!target) return
       try {
-        return { ok: true, version: rulesStore.saveRule(target.scope, target.key, request.body.content, actorOf(request)) }
+        const version = rulesStore.saveRule(target.scope, target.key, request.body.content, actorOf(request))
+        setup.record(target.scope === 'project' ? 'project_rules' : 'repo_rules', target.key)
+        return { ok: true, version }
       } catch (err) {
         return rulesError(err, reply)
       }
@@ -5169,14 +5209,19 @@ export function buildApp({
           properties: { key: DEPLOY_TARGET_KEY, ...DEPLOY_TARGET_FIELDS.properties },
         },
         response: { 201: OK_OBJECT, ...DEPLOY_TARGET_WRITE_RESPONSES },
-        security: HUMAN_GATE_SECURITY,
+        security: AGENT_SETUP_SECURITY,
       },
     },
     (request, reply) => {
-      if (!humanAuthorized(request, reply)) return
+      // HZ-1051: the marker is that of the project body.repo is connected to.
+      const setup = setupWriteGuard(request, reply, agentControl.projectOfRepo(request.body.repo))
+      if (!setup) return
       const result = createTarget(targetFromBody(request.body.key, request.body))
       // HO-839: a new target's image is pre-pulled on the farm too.
-      if (result.ok) orchestrator.prePullOnImageChange(null, result.target?.containerImage)
+      if (result.ok) {
+        orchestrator.prePullOnImageChange(null, result.target?.containerImage)
+        setup.record('deploy_target_create', request.body.key)
+      }
       return deployTargetResult(request, reply, result, 'create', 201)
     },
   )
@@ -5189,15 +5234,27 @@ export function buildApp({
         params: { type: 'object', required: ['key'], properties: { key: DEPLOY_TARGET_KEY } },
         body: DEPLOY_TARGET_FIELDS,
         response: { 200: OK_OBJECT, ...DEPLOY_TARGET_WRITE_RESPONSES },
-        security: HUMAN_GATE_SECURITY,
+        security: AGENT_SETUP_SECURITY,
       },
     },
     (request, reply) => {
-      if (!humanAuthorized(request, reply)) return
-      const imageBefore = findTargetByKey(request.params.key)?.containerImage ?? null
+      // HZ-1051: for a token, the row's current repo and body.repo must be in
+      // the same project, and that project's marker must be on — an agent
+      // cannot move a target into or out of another project.
+      const before = findTargetByKey(request.params.key)
+      const projectId = agentControl.projectOfRepo(request.body.repo)
+      if (request.auth?.via === 'token' && before && agentControl.projectOfRepo(before.repo) !== projectId) {
+        return reply.code(403).send({ error: 'agent_cross_project' })
+      }
+      const setup = setupWriteGuard(request, reply, projectId)
+      if (!setup) return
+      const imageBefore = before?.containerImage ?? null
       const result = updateTarget(request.params.key, request.body)
       // HO-839: a changed image is pre-pulled on the farm, off this request.
-      if (result.ok) orchestrator.prePullOnImageChange(imageBefore, result.target?.containerImage)
+      if (result.ok) {
+        orchestrator.prePullOnImageChange(imageBefore, result.target?.containerImage)
+        setup.record('deploy_target_update', request.params.key)
+      }
       return deployTargetResult(request, reply, result, 'update')
     },
   )
@@ -5321,6 +5378,10 @@ export function buildApp({
       },
     },
     async (request, reply) => {
+      // HZ-1051: a session keeps today's no-PIN connect; a token needs the
+      // project's marker on, checked before any GitHub call.
+      const setup = setupWriteGuard(request, reply, request.params.id, { pin: false })
+      if (!setup) return
       const repo = forKind('github').vcs.parseRepo(request.body.repo)
       if (!repo) {
         return reply
@@ -5335,6 +5396,7 @@ export function buildApp({
         if (stored.error === 'project_not_found') return reply.code(404).send({ error: 'Project not found' })
         if (stored.error === 'repo_already_connected') return reply.code(409).send({ error: 'That repository is already connected' })
         if (stored.error === 'backend_conflict') return reply.code(409).send(backendConflictBody(stored))
+        setup.record('repo_connect', repo)
         broadcast()
         return { ...stored, defaultBranch: null, webhook: null }
       }
@@ -5353,6 +5415,7 @@ export function buildApp({
       // HZ-244: set up the repo's GitHub webhook. Never fails the connect — the
       // outcome rides along as `webhook` for Admin to show.
       const webhook = await webhooks.ensure(canonical).catch(() => ({ status: 'error', lastResponseCode: null, reason: null }))
+      setup.record('repo_connect', canonical)
       broadcast()
       return { ...result, defaultBranch: store.getDefaultBranch(canonical)?.branch ?? null, webhook }
     },
@@ -5414,9 +5477,15 @@ export function buildApp({
       },
     },
     async (request, reply) => {
+      // HZ-1051: one of the 9 setup actions, so a token needs the marker on
+      // and its check is recorded in the project's activity even though this
+      // is a GET — keep the record() call. A session is unchanged.
+      const setup = setupWriteGuard(request, reply, request.params.id, { pin: false })
+      if (!setup) return
       const project = store.listProjects().find((p) => p.id === request.params.id)
       if (!project) return reply.code(404).send({ error: 'Project not found' })
       const settled = await Promise.allSettled(project.repos.map((r) => webhooks.inspect(r.repo)))
+      setup.record('webhook_check', project.name)
       return {
         webhooks: project.repos.map((r, i) => ({
           repo: r.repo,
@@ -5436,7 +5505,7 @@ export function buildApp({
     {
       config: { scope: 'owner' },
       schema: {
-        security: HUMAN_GATE_SECURITY,
+        security: AGENT_SETUP_SECURITY,
         params: {
           type: 'object',
           required: ['id'],
@@ -5451,7 +5520,8 @@ export function buildApp({
       },
     },
     async (request, reply) => {
-      if (!humanAuthorized(request, reply)) return
+      const setup = setupWriteGuard(request, reply, request.params.id)
+      if (!setup) return
       const project = store.listProjects().find((p) => p.id === request.params.id)
       if (!project) return reply.code(404).send({ error: 'Project not found' })
       const repo = project.repos.find((r) => r.repo === request.body.repo)?.repo
@@ -5464,6 +5534,7 @@ export function buildApp({
         return reply.code(502).send({ error: httpStatus ? `GitHub returned ${httpStatus}` : 'GitHub could not be reached' })
       }
       request.log.info({ repo, action }, 'webhook fixed')
+      setup.record('webhook_fix', repo)
       return { ok: true, repo, action, webhook: { status, lastResponseCode, reason } }
     },
   )
@@ -5697,6 +5768,44 @@ export function buildApp({
     },
   )
 
+  // HZ-1051: a project's Agent control switch (agentControl.js). Owner only
+  // (the route guard answers anyone else 404) and a browser session with the
+  // PIN — a token gets 403, so no agent can turn it on. Checked before the
+  // lookup so a refusal never touches state. With it on, EVERY personal token
+  // of a user who can reach the project (in practice the owner's, CI scripts
+  // included) may make its setup writes; reads are not limited by it. Turning
+  // it off stops them on the next request.
+  fastify.post(
+    '/api/projects/:id/agent-control',
+    {
+      config: { scope: 'owner' },
+      schema: {
+        security: HUMAN_GATE_SECURITY,
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'integer', minimum: 1 } },
+        },
+        body: {
+          type: 'object',
+          required: ['enabled'],
+          // propertyNames, not additionalProperties: false, which Fastify's
+          // ajv strips silently — an extra key is refused outright.
+          propertyNames: { enum: ['enabled'] },
+          properties: { enabled: { type: 'boolean' } },
+        },
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT },
+      },
+    },
+    (request, reply) => {
+      if (!humanAuthorized(request, reply)) return
+      const result = agentControl.setAgentControl(request.params.id, request.body.enabled, actorOf(request))
+      if (result.error) return reply.code(404).send({ error: 'Project not found' })
+      broadcast()
+      return { ok: true, projectId: request.params.id, old: result.old, new: result.new, ...(result.unchanged ? { unchanged: true } : {}) }
+    },
+  )
+
   // HZ-662: a tenant project's GitHub credential reference and run user. Owner
   // only (the route guard answers anyone else 404) and gate-PIN protected,
   // checked before the lookup so a bad PIN never touches state. The ref must
@@ -5910,7 +6019,7 @@ export function buildApp({
     {
       config: { scope: 'member:project' },
       schema: {
-        security: HUMAN_GATE_SECURITY,
+        security: AGENT_SETUP_SECURITY,
         params: {
           type: 'object',
           required: ['id', 'stepIndex'],
@@ -5928,11 +6037,15 @@ export function buildApp({
       },
     },
     (request, reply) => {
-      if (!humanAuthorized(request, reply)) return
       const { id, stepIndex } = request.params
+      const setup = setupWriteGuard(request, reply, id)
+      if (!setup) return
       const result = store.setProjectStepProvider(id, stepIndex, request.body.provider, actorOf(request))
       if (result.error === 'not_found') return reply.code(404).send({ error: 'Project not found' })
       if (result.error) return reply.code(400).send({ error: result.error })
+      // HZ-1051: a change is already one step_provider row naming the token
+      // (the store's); only a same-value write needs the agent's own entry.
+      if (result.unchanged) setup.record('step_provider', String(stepIndex))
       broadcast()
       return { ok: true, projectId: id, stepIndex, old: result.old, new: result.new, ...(result.unchanged ? { unchanged: true } : {}) }
     },
@@ -6060,10 +6173,11 @@ export function buildApp({
   )
 
   // HZ-245: a repo's check commands (install, test, lint, e2e). Gate-PIN
-  // protected and browser-session only, like a gate: these commands judge
-  // every agent's work, so no API token or agent may write them. Checked
-  // before the repo lookup so a bad PIN never touches state. Reading them
-  // needs only a login — they ride on snapshot()'s projects.
+  // protected for a session: these commands judge every agent's work. HZ-1051:
+  // a token may write them only while the project's Agent control is on — the
+  // owner's choice, checked on this request. Checked before the repo lookup
+  // so a refusal never touches state. Reading them needs only a login — they
+  // ride on snapshot()'s projects.
   const CHECK_COMMAND_SCHEMA = { type: 'string', maxLength: 2000 }
   // HZ-750: the slots whose fix rounds first re-run only the failed tests.
   const TARGETED_SCHEMA = {
@@ -6077,7 +6191,7 @@ export function buildApp({
     {
       config: { scope: 'member:project' },
       schema: {
-        security: HUMAN_GATE_SECURITY,
+        security: AGENT_SETUP_SECURITY,
         params: {
           type: 'object',
           required: ['id'],
@@ -6101,10 +6215,12 @@ export function buildApp({
       },
     },
     (request, reply) => {
-      if (!humanAuthorized(request, reply)) return
+      const setup = setupWriteGuard(request, reply, request.params.id)
+      if (!setup) return
       const { repo, targeted, ...checks } = request.body
       const result = store.setRepoCheckCommands(request.params.id, repo, checks, targeted)
       if (result.error) return reply.code(404).send({ error: 'That repository is not connected to this project' })
+      setup.record('repo_checks', repo)
       broadcast()
       return { ok: true, repo, checks: result.checks, targeted: result.targeted }
     },

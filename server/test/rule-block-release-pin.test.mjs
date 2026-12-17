@@ -102,9 +102,10 @@ function blockedItem(id, { paused = false } = {}) {
   assert.ok(rawBlock(id), `${id} is rule-blocked`)
 }
 
-function assertRefused(res, id, paused) {
-  assert.equal(res.statusCode, 401, res.body)
-  assert.deepEqual(res.json(), { error: 'human_gate_key_required' })
+// HZ-1051: a token is 403 human_session_required; any other refusal is 401.
+function assertRefused(res, id, paused, { status = 401, error = 'human_gate_key_required' } = {}) {
+  assert.equal(res.statusCode, status, res.body)
+  assert.deepEqual(res.json(), { error })
   assert.ok(rawBlock(id), `${id}: the block stays after a refused resume`)
   assert.equal(pausedCol(id), paused ? 1 : 0, `${id}: the paused flag is unchanged`)
 }
@@ -120,7 +121,7 @@ for (const [label, paused] of [
     assertRefused(await pause(id, false, { cookie: owner.cookie }), id, paused)
     assertRefused(await pause(id, false, browser()), id, paused)
     assertRefused(await pause(id, false, browser({ 'x-human-key': WRONG_PIN })), id, paused)
-    assertRefused(await pause(id, false, { ...token.headers, 'x-human-key': PIN }), id, paused)
+    assertRefused(await pause(id, false, { ...token.headers, 'x-human-key': PIN }), id, paused, { status: 403, error: 'human_session_required' })
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM event WHERE item_id = ? AND text = 'resumed work'").get(id).n, 0)
 
     const ok = await pause(id, false, browser({ 'x-human-key': PIN }))

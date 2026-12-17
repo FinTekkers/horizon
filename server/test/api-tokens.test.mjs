@@ -228,7 +228,7 @@ const GATE_ROUTES = [
   { label: 'resolve-conflicts', url: '/api/items/TOK-CONFLICT/resolve-conflicts', payload: {} },
 ]
 
-test('positive control: a session with the PIN approves, so the token-with-PIN 401 below is not a wrong PIN', async () => {
+test('positive control: a session with the PIN approves, so the token-with-PIN 403 below is not a wrong PIN', async () => {
   const res = await app.inject({
     method: 'POST',
     url: '/api/items/TOK-GATE-SESSION/move',
@@ -239,17 +239,19 @@ test('positive control: a session with the PIN approves, so the token-with-PIN 4
   assert.equal(store.getItem('TOK-GATE-SESSION').cursor, GATE_INDEX + 1)
 })
 
-test('a valid token WITHOUT the PIN gets 401 human_gate_key_required on approve, return and resolve-conflicts', async () => {
+// HZ-1051: 403 human_session_required — the token is authenticated, just the
+// wrong kind of credential for a gate.
+test('a valid token WITHOUT the PIN gets 403 human_session_required on approve, return and resolve-conflicts', async () => {
   const { token } = await newToken(alice, 'gate-no-pin')
   for (const route of GATE_ROUTES) {
     const res = await app.inject({ method: 'POST', url: route.url, headers: bearer(token), payload: route.payload })
-    assert.equal(res.statusCode, 401, route.label)
-    assert.deepEqual(res.json(), { error: 'human_gate_key_required' }, route.label)
+    assert.equal(res.statusCode, 403, route.label)
+    assert.deepEqual(res.json(), { error: 'human_session_required' }, route.label)
   }
   assert.equal(store.getItem('TOK-GATE-TOKEN').cursor, GATE_INDEX)
 })
 
-test('a valid token WITH the correct PIN still gets 401 on approve, return and resolve-conflicts', async () => {
+test('a valid token WITH the correct PIN still gets 403 on approve, return and resolve-conflicts', async () => {
   const { token } = await newToken(alice, 'gate-with-pin')
   for (const route of GATE_ROUTES) {
     const res = await app.inject({
@@ -258,13 +260,13 @@ test('a valid token WITH the correct PIN still gets 401 on approve, return and r
       headers: { ...bearer(token), 'x-human-key': alice.pin },
       payload: route.payload,
     })
-    assert.equal(res.statusCode, 401, route.label)
-    assert.deepEqual(res.json(), { error: 'human_gate_key_required' }, route.label)
+    assert.equal(res.statusCode, 403, route.label)
+    assert.deepEqual(res.json(), { error: 'human_session_required' }, route.label)
   }
   assert.equal(store.getItem('TOK-GATE-TOKEN').cursor, GATE_INDEX, 'the gate moved')
 })
 
-test('a token with the PIN gets 401 on the other human-gated routes too', async () => {
+test('a token with the PIN gets 403 on the other human-gated routes too', async () => {
   const { token } = await newToken(alice, 'other-gates')
   const headers = { ...bearer(token), 'x-human-key': alice.pin }
   for (const [method, url, payload] of [
@@ -273,8 +275,8 @@ test('a token with the PIN gets 401 on the other human-gated routes too', async 
     ['PUT', '/api/definitions/role/pm', { content: 'x' }],
   ]) {
     const res = await app.inject({ method, url, headers, payload })
-    assert.equal(res.statusCode, 401, url)
-    assert.deepEqual(res.json(), { error: 'human_gate_key_required' }, url)
+    assert.equal(res.statusCode, 403, url)
+    assert.deepEqual(res.json(), { error: 'human_session_required' }, url)
   }
 })
 
