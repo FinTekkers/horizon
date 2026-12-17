@@ -3905,7 +3905,9 @@ export function buildApp({
           required: ['ui'],
           properties: { ui: { type: 'boolean' }, reason: { type: 'string', maxLength: 500 } },
         },
-        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 502: ERROR_OBJECT },
+        // Only the statuses a caller acts on are documented (the OpenAPI size
+        // line); a wrong PIN's 403 and an unknown id's 404 are still answered.
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT, 409: ERROR_OBJECT, 502: ERROR_OBJECT },
         security: HUMAN_GATE_SECURITY,
       },
     },
