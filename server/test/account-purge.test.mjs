@@ -515,3 +515,16 @@ test('purging a project keeps another project’s Plan hold that names it; purgi
   assert.equal(purge.purgeUser(owner.u.id).ok, true)
   assert.equal(db.prepare('SELECT 1 FROM plan_hold WHERE id = ?').get(id), undefined)
 })
+
+// ---- HZ-1061: the agent thread is append-only, and a purge still removes it ----
+
+test('purging a project removes its project_agent_turn rows and empties purge_release; outside a purge they cannot be deleted', () => {
+  const { u, p1 } = seedCustomer()
+  const projectId = p1.project.id
+  const insert = db.prepare("INSERT INTO project_agent_turn (project_id, channel, turn_id, kind, text) VALUES (?, 'web', 't_purge01', ?, ?) RETURNING id")
+  const ids = [insert.get(projectId, 'owner', 'secret question').id, insert.get(projectId, 'reply', 'secret answer').id]
+  assert.throws(() => db.prepare('DELETE FROM project_agent_turn WHERE id = ?').run(ids[0]), /project_agent_turn is append-only/)
+  assert.equal(purge.purgeUser(u.id).ok, true)
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM project_agent_turn WHERE id IN (${ids.join(',')})`).get().n, 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM purge_release').get().n, 0)
+})

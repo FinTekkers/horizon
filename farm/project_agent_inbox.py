@@ -16,6 +16,10 @@ under its own project: status() for a turn id of another project is None.
 A turn is claimed before any action runs, so a crash never replays one. A
 turn with no reply PENDING_LIMIT_S after it was queued — the concierge is
 not running, or died mid-turn — reads as failed, never pending forever.
+
+HZ-1061: a web turn may carry `history`, the thread so far as Horizon stores
+it (oldest first, at most HISTORY_MAX turns). It is kept on the turn file for
+the concierge's prompt and never returned by status().
 """
 
 import json
@@ -33,6 +37,11 @@ KEEP_PER_PROJECT = 200
 TEXT_MAX = 2000
 TURN_ID_SHAPE = re.compile(r"^t_[a-z0-9]{6,32}$")
 NO_REPLY_ERROR = f"no reply within {PENDING_LIMIT_S}s — the project agent is not running"
+HISTORY_MAX = 200
+# Each history entry's reply or error is cut to this, so one body cannot
+# carry an unbounded prompt; the owner's text is cut to TEXT_MAX.
+HISTORY_REPLY_MAX = 8000
+HISTORY_STATUSES = ("done", "failed", "pending")
 
 
 def _dir(project_id: int) -> Path:
@@ -76,8 +85,34 @@ def _prune(project_id: int) -> None:
         old.unlink(missing_ok=True)
 
 
-def enqueue(project_id: int, text: str, source: str) -> str:
-    """Queues one turn for the project's session; returns its turn id."""
+def clean_history(history) -> list[dict] | None:
+    """The thread a web turn carries, in its order, each entry reduced to
+    turnId, text, status, reply and error with long text cut; None when it
+    is not a list of at most HISTORY_MAX entries, each with string text."""
+    if not isinstance(history, list) or len(history) > HISTORY_MAX:
+        return None
+    cleaned = []
+    for entry in history:
+        if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+            return None
+        status = entry.get("status") if entry.get("status") in HISTORY_STATUSES else "pending"
+        reply, error = entry.get("reply"), entry.get("error")
+        cleaned.append(
+            {
+                "turnId": str(entry.get("turnId") or ""),
+                "text": entry["text"][:TEXT_MAX],
+                "status": status,
+                "reply": reply[:HISTORY_REPLY_MAX] if isinstance(reply, str) else None,
+                "error": error[:HISTORY_REPLY_MAX] if isinstance(error, str) else None,
+            }
+        )
+    return cleaned
+
+
+def enqueue(project_id: int, text: str, source: str, history: list[dict] | None = None) -> str:
+    """Queues one turn for the project's session; returns its turn id.
+    `history` (web turns only) is the thread so far, as clean_history
+    returns it."""
     if source not in SOURCES:
         raise ValueError(f"unknown turn source {source!r}")
     turn_id = f"t_{secrets.token_hex(6)}"
@@ -94,6 +129,8 @@ def enqueue(project_id: int, text: str, source: str) -> str:
         "changeSetId": None,
         "error": None,
     }
+    if history is not None:
+        turn["history"] = history
     _write(_dir(project_id) / f"{turn_id}.json", turn)
     _prune(project_id)
     return turn_id

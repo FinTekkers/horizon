@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { createAgentPlan, getAgentTurn, sendAgentMessage } from '../api'
+import { createAgentPlan, getAgentHistory, getAgentTurn, sendAgentMessage } from '../api'
 import { STEPS, gateStepIndexes } from '../../../domain/js/lifecycle.js'
 import { ChangeSetDialog } from './ChangeSetDialog'
 import { ChatIcon } from './icons'
@@ -7,8 +7,11 @@ import { ChatIcon } from './icons'
 // HZ-993: the Agent screen's conversation with the project's agent (HZ-992:
 // one session per project, run by the farm). The owner's messages go through
 // /api/project-agents/:id/messages and each reply is read back by its turn.
-// The thread this tab has had is kept per project in sessionStorage, so a
-// reload shows it again; the farm keeps the replies.
+// HZ-1061: Horizon stores the thread, per project and channel, so every tab
+// and device shows the same one — exactly the turns the agent gets as its
+// history. It is loaded from /api/project-agents/:id/history; nothing of it
+// is kept in sessionStorage, and the keys older builds wrote there
+// (horizon.agent.<id>) are removed on load.
 //
 // Two cards carry the thread's actions, one primary button each:
 //   - Proposed Plan, while the conversation has no Plan: its title, outcome,
@@ -21,7 +24,8 @@ import { ChatIcon } from './icons'
 
 const FIRST_GATE = STEPS[gateStepIndexes(STEPS, 'plan')[0]].label
 const POLL_MS = 2000
-const KEEP = 50
+const LEGACY_KEY_PREFIX = 'horizon.agent.'
+const HISTORY_ERROR = 'The conversation could not be loaded. Reload to try again.'
 
 const SEND_ERRORS = {
   owner_required: 'Only the owner talks to the project agent. Nothing was sent.',
@@ -40,23 +44,12 @@ const CREATE_ERRORS = {
 }
 const APPLY_ERROR = 'The change set was not applied.'
 
-const storageKey = (projectId) => `horizon.agent.${projectId}`
-
-function readThread(projectId) {
+// The thread older builds kept per tab; the server holds it now.
+function removeLegacyThreads() {
   try {
-    const raw = JSON.parse(sessionStorage.getItem(storageKey(projectId)) ?? '[]')
-    return Array.isArray(raw) ? raw.filter((e) => e && (e.kind === 'turn' || e.kind === 'created')) : []
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith(LEGACY_KEY_PREFIX)) sessionStorage.removeItem(key)
   } catch {
-    return []
-  }
-}
-
-function writeThread(projectId, entries) {
-  try {
-    const kept = entries.filter((e) => (e.kind === 'turn' && e.turnId) || e.kind === 'created').slice(-KEEP)
-    sessionStorage.setItem(storageKey(projectId), JSON.stringify(kept.map(({ kind, turnId, text, id, revision }) => ({ kind, turnId, text, id, revision }))))
-  } catch {
-    // Storage unavailable: the thread lasts until the tab reloads.
+    // Storage unavailable: there is nothing to remove.
   }
 }
 
@@ -205,8 +198,10 @@ function ChangeSetCard({ planId, set, message, onApply }) {
 const EMPTY_FIELDS = { title: '', outcome: '', metric: '', guardrails: '', repo: '' }
 
 export default function AgentConversation({ project, plan, pendingSet, drafting, fields, onFieldsChange, onStartDraft, onCreated, onPlanChanged, isOwner, compact = false }) {
-  const [entries, setEntries] = useState(() => readThread(project.id))
+  const [entries, setEntries] = useState([])
   const [turns, setTurns] = useState({})
+  const [historyError, setHistoryError] = useState(false)
+  const [threadProject, setThreadProject] = useState(project.id)
   const [text, setText] = useState('')
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState(null)
@@ -214,7 +209,36 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
   const [applyMessage, setApplyMessage] = useState(null)
   const threadRef = useRef(null)
 
-  useEffect(() => writeThread(project.id, entries), [project.id, entries])
+  // Another project: its thread replaces this one before anything renders.
+  if (threadProject !== project.id) {
+    setThreadProject(project.id)
+    setEntries([])
+    setTurns({})
+    setHistoryError(false)
+  }
+
+  useEffect(removeLegacyThreads, [])
+
+  // The stored thread, oldest first. Turns sent before it arrives stay after
+  // it; a reply for another project, still on its way, is dropped.
+  useEffect(() => {
+    let live = true
+    getAgentHistory(project.id).then(
+      ({ turns: stored = [] }) => {
+        if (!live) return
+        const ids = new Set(stored.map((t) => t.turnId))
+        setEntries((cur) => [...stored.map(({ turnId, text }) => ({ kind: 'turn', turnId, text })), ...cur.filter((e) => !ids.has(e.turnId))])
+        setTurns((cur) => ({
+          ...Object.fromEntries(stored.map(({ turnId, status, reply, notes, changeSetId, error }) => [turnId, { status, reply, notes, changeSetId, error }])),
+          ...cur,
+        }))
+      },
+      () => live && setHistoryError(true),
+    )
+    return () => {
+      live = false
+    }
+  }, [project.id])
 
   // Every turn still waiting is read again every POLL_MS until it settles.
   const waiting = entries.filter((e) => e.kind === 'turn' && e.turnId && (!turns[e.turnId] || turns[e.turnId].status === 'pending')).map((e) => e.turnId)
@@ -299,6 +323,11 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
         </div>
       )}
       <div className="agent__thread" ref={threadRef}>
+        {historyError && (
+          <div className="banner banner--error" role="alert">
+            {HISTORY_ERROR}
+          </div>
+        )}
         {empty && (
           <div className="empty">
             <div className="empty__icon" aria-hidden="true">

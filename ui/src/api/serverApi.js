@@ -557,6 +557,11 @@ export function getAgentTurn(projectId, turnId) {
   return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/messages/${encodeURIComponent(turnId)}`)
 }
 
+// HZ-1061: the project's stored thread for one channel, oldest first.
+export function getAgentHistory(projectId, channel = 'web') {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/history?channel=${encodeURIComponent(channel)}`)
+}
+
 // pinFetch's rejection, for a caller that reports a lost answer as
 // Error('network'): Error('pin_needed') is passed on, anything else is null.
 function networkOrPin(err) {

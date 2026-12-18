@@ -2201,6 +2201,42 @@ db.exec(`
     BEGIN SELECT RAISE(ABORT, 'plan_hold is append-only'); END;
 `)
 
+// HZ-1061: the owner's conversation with a project's agent
+// (server/src/projectAgent.js), per project and channel. A turn is one
+// turn_id: its 'owner' row (the owner's text, written once farmd queued it)
+// and at most one outcome row ('reply' or 'failed', text = the reply or the
+// error). Only 'web' is written; 'whatsapp' is accepted for later. Nothing is
+// ever deleted: reads return the newest projectAgent.HISTORY_LIMIT turns.
+// change_set_id is a plain integer, no FK, so the table stays out of the
+// work_item purge chain. Append-only: the triggers refuse every UPDATE, and
+// every DELETE except an account purge's — accountPurge.applyDeletes lists
+// each project it removes in purge_release as 'project:<id>' (the column is
+// named item_id; no item id starts with 'project:').
+db.exec(`
+  CREATE TABLE IF NOT EXISTS project_agent_turn (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id    INTEGER NOT NULL REFERENCES project(id),
+    channel       TEXT    NOT NULL CHECK (channel IN ('web','whatsapp')),
+    turn_id       TEXT    NOT NULL,
+    kind          TEXT    NOT NULL CHECK (kind IN ('owner','reply','failed')),
+    text          TEXT    NOT NULL,
+    notes_json    TEXT    NOT NULL DEFAULT '[]',
+    change_set_id INTEGER,
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_project_agent_turn_owner
+    ON project_agent_turn(project_id, channel, turn_id) WHERE kind = 'owner';
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_project_agent_turn_outcome
+    ON project_agent_turn(project_id, channel, turn_id) WHERE kind <> 'owner';
+  CREATE INDEX IF NOT EXISTS idx_project_agent_turn_thread
+    ON project_agent_turn(project_id, channel, id);
+  CREATE TRIGGER IF NOT EXISTS project_agent_turn_no_update BEFORE UPDATE ON project_agent_turn
+    BEGIN SELECT RAISE(ABORT, 'project_agent_turn is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS project_agent_turn_no_delete BEFORE DELETE ON project_agent_turn
+    WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = 'project:' || OLD.project_id)
+    BEGIN SELECT RAISE(ABORT, 'project_agent_turn is append-only'); END;
+`)
+
 // HZ-990: the owner's one-PIN approval of a change set
 // (server/src/changeSetApproval.js) and the ledger of its apply
 // (server/src/changeSetApply.js). An approval binds the gate PIN to one set's
