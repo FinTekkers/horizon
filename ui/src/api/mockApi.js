@@ -17,6 +17,7 @@ import { STEPS, isClosed, firstStepIndex, stepIndexOf } from '../../../domain/js
 import { DEFAULT_PRIORITY } from '../../../domain/js/priorities.js'
 import { PERSONAS, isPersona } from '../domain/personas'
 import PRODUCTIVITY_FIXTURE from '../../../domain/fixtures/productivity.json'
+import { PROVIDERS } from '../../../domain/js/providers.js'
 
 // HZ-711: each seed item's `moves` as the server would send it at its seed
 // step (server/src/moveItem.js movesView) — written out, never worked out
@@ -800,11 +801,15 @@ export async function getVerifyReport({ since, n = 50 }) {
 }
 
 // HZ-563: a fixed amber Farm health reading, the shape GET /api/admin/farm-health returns.
+const catalogueModels = (name) => PROVIDERS.find((p) => p.name === name)?.models ?? []
+const MOCK_CLAUDE = catalogueModels('claude')
+const MOCK_MUSE = catalogueModels('muse')
+
 export async function getFarmHealth() {
   const now = Date.now()
   const ago = (s) => new Date(now - s * 1000).toISOString()
   const slot = (busy, limit, waiting = 0) => ({ busy, limit, waiting })
-  const service = (name, detail = null) => ({ name, unit: name, detail, state: 'active', up: true })
+  const service = (name, detail = null) => ({ name, unit: name, detail, state: 'active', up: true, installed: true })
   return {
     state: 'amber',
     reason: '1 step is waiting for a slot',
@@ -868,6 +873,13 @@ export async function getFarmHealth() {
       htmlReason: null,
       probe: { state: 'failed', checkedAt: ago(7200).slice(0, 19) + 'Z', label: "needs an org-visibility confirmation a headless run can't give", fresh: true },
       maxAgeS: 7 * 86400,
+      // HZ-1046: every tool's availability, and the cached Studio check.
+      tools: [
+        { tool: 'claude', available: false, code: 'claude_probe_failed' },
+        { tool: 'studio', available: false, code: 'studio_not_installed' },
+        { tool: 'html', available: true, code: null },
+      ],
+      studio: { state: 'not_installed', checkedAt: null },
       projectsStatus: 'ok',
       projects: [
         {
@@ -904,6 +916,41 @@ export async function getFarmHealth() {
     ],
     // HZ-1023: no default-provider notes with HORIZON_DEFAULT_PROVIDER unset.
     provider: { notes: [] },
+    // HZ-1046: Muse off on farmd only; chain skip unset on both. Model ids
+    // come from the catalogue (they live in domain/ only).
+    models: {
+      status: 'ok',
+      chainSkip: { server: false, farm: false },
+      providers: [
+        {
+          name: 'claude',
+          label: 'Claude',
+          farm: { state: 'on', reason: null },
+          server: { state: 'on', reason: null },
+          models: [
+            { id: MOCK_CLAUDE[0].id, label: MOCK_CLAUDE[0].label, selectable: true, default: true, limitedUntil: null, lastRanAt: ago(600) },
+            { id: MOCK_CLAUDE[1].id, label: MOCK_CLAUDE[1].label, selectable: true, default: false, limitedUntil: ago(-3 * 3600), lastRanAt: ago(9000) },
+          ],
+        },
+        {
+          name: 'muse',
+          label: 'Muse',
+          farm: { state: 'off', reason: 'Muse is off: FARM_MUSE_BIN does not resolve to a runnable binary' },
+          server: { state: 'on', reason: null },
+          models: [{ id: MOCK_MUSE[0].id, label: MOCK_MUSE[0].label, selectable: true, default: false, limitedUntil: null, lastRanAt: null }],
+        },
+      ],
+      dispatchChain: [
+        { provider: 'claude', model: MOCK_CLAUDE[0].id, label: `Claude · ${MOCK_CLAUDE[0].label}`, state: 'ready', reason: null, until: null, usedNow: true },
+        { provider: 'muse', model: MOCK_MUSE[0].id, label: `Muse · ${MOCK_MUSE[0].label}`, state: 'farm-off', reason: 'Muse is off: FARM_MUSE_BIN does not resolve to a runnable binary', until: null, usedNow: false },
+        { provider: 'claude', model: MOCK_CLAUDE[1].id, label: `Claude · ${MOCK_CLAUDE[1].label}`, state: 'limited', reason: null, until: ago(-3 * 3600), usedNow: false },
+      ],
+      modelFallback: [
+        { provider: 'claude', model: MOCK_CLAUDE[0].id, label: `Claude · ${MOCK_CLAUDE[0].label}`, state: 'ready' },
+        { provider: 'claude', model: MOCK_CLAUDE[1].id, label: `Claude · ${MOCK_CLAUDE[1].label}`, state: 'ready' },
+        { provider: 'muse', model: MOCK_MUSE[0].id, label: `Muse · ${MOCK_MUSE[0].label}`, state: 'farm-off' },
+      ],
+    },
   }
 }
 

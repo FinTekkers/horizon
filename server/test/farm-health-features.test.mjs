@@ -100,8 +100,14 @@ test('metric 2: with no new env set, everything but features matches the pre-reg
   for (const f of FEATURES) delete process.env[f.switch]
   for (const farmPaths of [paths(farmdRows()), { '/farm/status': STATUS_READING, '/farm/design': DESIGN_READING }]) {
     // HZ-1023: `provider` is newer than the baseline too; unset, it holds no notes.
-    const { features, provider, ...rest } = await publicBody(stubDeps({ farmPaths }))
-    assert.deepEqual(rest, BASELINE)
+    // HZ-1046: so are `models`, each service's `installed` and the design
+    // block's `tools` and `studio`; a farmd that sends none leaves them null.
+    const { features, provider, models, ...rest } = await publicBody(stubDeps({ farmPaths }))
+    const { tools, studio, ...design } = rest.design
+    assert.deepEqual({ ...rest, design, services: rest.services.map(({ installed, ...s }) => s) }, BASELINE)
+    assert.ok(rest.services.every((s) => s.installed === true))
+    assert.deepEqual([tools, studio], [null, null])
+    assert.equal(models.status, 'unknown')
     assert.deepEqual(provider, { notes: [] })
     assert.ok(Array.isArray(features) && features.length === FEATURES.length)
   }

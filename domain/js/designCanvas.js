@@ -112,6 +112,20 @@ export const SKIP_TEXT = Object.freeze({
   studio_not_installed: Object.freeze({ tool: 'studio', text: 'Meta Studio (`meta`) is not installed on this box' }),
 })
 
+// HZ-1046: Farm health's words for the cached Studio liveness answer, one key
+// per farm/design_backend.py STUDIO_STATES value (pinned equal by
+// farm/tests/test_design_backend.py). Advisory only: a round still picks
+// Studio when `meta` is on the PATH.
+export const STUDIO_LIVENESS_TEXT = Object.freeze({
+  answers: 'Studio answers',
+  refused: 'Studio is installed but refused a read',
+  timeout: 'Studio did not answer within 10 s',
+  not_installed: 'Meta Studio (`meta`) is not installed on this box',
+  unchecked: 'Not checked yet',
+})
+// The states that mean Studio is installed but not answering.
+export const STUDIO_NOT_ANSWERING = Object.freeze(['refused', 'timeout'])
+
 // The known codes of a stored list, in order, as [{ tool, code, text }];
 // anything else is dropped.
 export function skipsOf(codes) {

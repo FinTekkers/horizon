@@ -916,6 +916,12 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_gate_decision_created ON gate_decision(created_at);
   CREATE INDEX IF NOT EXISTS idx_event_created ON event(created_at);
 `)
+// HZ-1046: Farm health's "last ran" per model (store.lastRunByModel), read on
+// every collection, without scanning every run.
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_step_run_model_done ON step_run(provider, model, ended_at)
+    WHERE status = 'done' AND model IS NOT NULL;
+`)
 // HZ-570: an implement run's test-results upload ledger. /complete stamps
 // test_runs_expected (the rows farmd will post); the test-runs route sets
 // test_runs_stored and test_runs_stored_at in the same transaction as the

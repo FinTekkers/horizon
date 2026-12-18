@@ -178,3 +178,26 @@ test('HZ-1023: a provider note is the lowest amber rule', () => {
   const busy = { ...normal(), capacity: { agents: { busy: 4, limit: 4 } }, provider: { notes } }
   assert.equal(deriveHealth(busy).reason, 'All 4 agent slots are busy')
 })
+
+// ---- HZ-1046: units this host does not have; models never feed the state ----
+
+test('HZ-1046: a not-installed row is neither up nor down; an installed down row is still red', () => {
+  const services = [...allUp(), { name: 'nginx', up: false, installed: false }, { name: 'earlyoom', up: false, installed: false }]
+  assert.equal(deriveHealth({ ...normal(), services }).state, 'green')
+  const oneDown = [...services, { name: 'whatsapp-bridge', up: false, installed: true }]
+  assert.deepEqual(deriveHealth({ ...normal(), services: oneDown }), { state: 'red', reason: 'whatsapp-bridge is down' })
+  // A row with no installed key (an older snapshot) still counts as down.
+  assert.equal(deriveHealth({ ...normal(), services: [...allUp(), { name: 'nginx', up: false }] }).state, 'red')
+})
+
+test('HZ-1046 guardrail 1: every provider off on farmd and Studio refused leave the page green', async () => {
+  const farmHealth = await import('../src/farmHealth.js')
+  const { stubDeps, STATUS_READING, DESIGN_READING } = await import('./helpers/farmHealthStubDeps.mjs')
+  const providers = { chainSkip: true, providers: ['claude', 'muse'].map((name) => ({ name, state: 'off', reason: 'listed in HORIZON_PROVIDERS_OFF' })), modelFallback: [] }
+  const design = { ...DESIGN_READING, studio: { state: 'refused', checkedAt: '2026-12-07T09:00:00Z' } }
+  const snapshot = await farmHealth.collectOnce(stubDeps({ farmPaths: { '/farm/status': STATUS_READING, '/farm/design': design, '/farm/providers': providers } }))
+  assert.equal(snapshot.models.status, 'ok')
+  assert.ok(snapshot.models.dispatchChain.every((r) => r.state === 'farm-off'))
+  assert.equal(snapshot.design.studio.state, 'refused')
+  assert.equal(snapshot.state, 'green', snapshot.reason)
+})

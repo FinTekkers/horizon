@@ -9,6 +9,8 @@ import json
 import re
 import shutil
 import subprocess
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -609,3 +611,211 @@ def test_the_skip_codes_are_the_js_contract():
     out = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert out["codes"] == design_backend.SKIP_CODES
     assert out["order"] == list(design_backend.WATERFALL)
+
+
+# ---- HZ-1046: every tool's availability, and the cached Studio liveness answer ----
+
+STUDIO_SECRET = "studio said sk-ant-api03-LIVELIVELIVE from /home/ubuntu/.meta/creds"
+
+
+@pytest.fixture
+def liveness(monkeypatch):
+    """A clean liveness cache; any refresh thread a test starts is released and
+    joined at teardown, so none outlives the test (a sleeping daemon can crash
+    pytest at exit)."""
+    monkeypatch.setattr(design_backend, "_liveness", None)
+    monkeypatch.setattr(design_backend, "_liveness_thread", None)
+    release = threading.Event()
+    yield release
+    release.set()
+    thread = design_backend._liveness_thread
+    if thread is not None:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def _live_threads():
+    return [t for t in threading.enumerate() if t.name == "studio-liveness" and t.is_alive()]
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["meta", "no-meta"])
+@pytest.mark.parametrize("probe", ["passing", "missing", "failed", "stale", "unreadable"])
+def test_status_lists_every_waterfall_tool_whatever_the_waterfall_reached(probe, installed, meta, farm_home, liveness):
+    meta["installed"] = installed
+    _set_probe(probe, farm_home)
+    tools = design_backend.status(now=NOW)["tools"]
+    assert [t["tool"] for t in tools] == list(design_backend.WATERFALL)
+    by_tool = {t["tool"]: t for t in tools}
+    claude_code = {"passing": None, "missing": "claude_probe_missing", "failed": "claude_probe_failed", "stale": "claude_probe_stale", "unreadable": "claude_probe_unreadable"}[probe]
+    assert by_tool["claude"] == {"tool": "claude", "available": probe == "passing", "code": claude_code}
+    assert by_tool["studio"] == {"tool": "studio", "available": installed, "code": None if installed else "studio_not_installed"}
+    assert by_tool["html"] == {"tool": "html", "available": True, "code": None}
+    for t in tools:
+        assert t["code"] is None or design_backend.SKIP_CODES[t["code"]] == t["tool"]
+
+
+def test_html_reads_unavailable_with_no_capture_worker(monkeypatch, meta, liveness):
+    monkeypatch.setattr(design_backend, "html_availability", lambda: (False, "no worker"))
+    assert design_backend.status(now=NOW)["tools"][-1] == {"tool": "html", "available": False, "code": None}
+
+
+def test_liveness_never_waits_and_runs_one_refresh_at_a_time(meta, liveness):
+    meta["installed"] = True
+    started, calls = threading.Event(), []
+
+    def refresh():
+        calls.append(1)
+        started.set()
+        liveness.wait(10)  # blocked until the test lets it go
+        return design_backend.STUDIO_ANSWERS
+
+    kw = {"refresh": refresh}
+    first = design_backend.studio_liveness(**kw)
+    assert started.wait(5)
+    # Returned while the refresh is still blocked on its Event.
+    assert not liveness.is_set()
+    assert first == {"state": design_backend.STUDIO_UNCHECKED, "checkedAt": None}
+    second = design_backend.studio_liveness(**kw)
+    assert second["state"] == design_backend.STUDIO_UNCHECKED
+    assert len(_live_threads()) == 1 and calls == [1]
+    liveness.set()
+    design_backend._liveness_thread.join(5)
+    third = design_backend.studio_liveness(**kw)
+    assert third["state"] == design_backend.STUDIO_ANSWERS and third["checkedAt"]
+    assert calls == [1], "a fresh answer starts no second refresh"
+
+
+def test_the_design_route_returns_while_a_refresh_is_blocked(meta, liveness, monkeypatch):
+    meta["installed"] = True
+    started = threading.Event()
+
+    def blocked():
+        started.set()
+        liveness.wait(10)
+        return design_backend.STUDIO_ANSWERS
+
+    monkeypatch.setattr(design_backend, "_refresh_liveness", blocked)
+    from fastapi.testclient import TestClient
+
+    from farm import farmd
+
+    client = TestClient(farmd.app, client=("127.0.0.1", 50000))
+    t0 = time.monotonic()
+    body = client.get("/farm/design").json()
+    assert started.wait(5)
+    assert not liveness.is_set(), "the route answered while the refresh was still blocked"
+    assert body["studio"] == {"state": design_backend.STUDIO_UNCHECKED, "checkedAt": None}
+    assert client.get("/farm/design").json()["studio"]["state"] == design_backend.STUDIO_UNCHECKED
+    assert len(_live_threads()) == 1
+    assert time.monotonic() - t0 < 5  # loose: the Event above is the real check
+
+
+def test_liveness_refreshes_only_after_the_ttl(meta, liveness):
+    meta["installed"] = True
+    now = [1000.0]
+    calls = []
+
+    def refresh():
+        calls.append(now[0])
+        return design_backend.STUDIO_REFUSED
+
+    def settle():
+        design_backend._liveness_thread.join(5)
+
+    design_backend.studio_liveness(clock=lambda: now[0], refresh=refresh)
+    settle()
+    now[0] += design_backend.STUDIO_LIVENESS_TTL_S - 1
+    assert design_backend.studio_liveness(clock=lambda: now[0], refresh=refresh)["state"] == design_backend.STUDIO_REFUSED
+    settle()
+    assert len(calls) == 1
+    now[0] += 1
+    design_backend.studio_liveness(clock=lambda: now[0], refresh=refresh)
+    settle()
+    assert len(calls) == 2
+
+
+def test_no_meta_answers_not_installed_and_starts_no_thread(meta, liveness):
+    meta["installed"] = False
+    before = threading.active_count()
+    assert design_backend.studio_liveness(refresh=lambda: pytest.fail("no refresh without meta")) == {
+        "state": design_backend.STUDIO_NOT_INSTALLED,
+        "checkedAt": None,
+    }
+    assert design_backend._liveness_thread is None and threading.active_count() == before
+
+
+def test_a_features_read_starts_no_liveness_thread(meta, liveness, monkeypatch):
+    from farm import features as farm_features
+
+    meta["installed"] = True
+    monkeypatch.setattr(design_backend, "_refresh_liveness", lambda: pytest.fail("a features read refreshed Studio liveness"))
+    farm_features.detect_design_backend()
+    assert design_backend.status()["studio"]["state"] == design_backend.STUDIO_UNCHECKED
+    assert design_backend._liveness_thread is None
+
+
+def test_refresh_reads_build_rules_once_with_a_10s_timeout(monkeypatch):
+    seen = []
+
+    def studio(args, *, stdin=None, timeout_s=None):
+        seen.append((args, stdin, timeout_s))
+        return 0, {"outside": "rules"}
+
+    monkeypatch.setattr(design_canvas, "run_studio", studio)
+    assert design_backend._refresh_liveness() == design_backend.STUDIO_ANSWERS
+    assert seen == [(["studio.system", "rules", f"--system={design_canvas.DESIGN_SYSTEM}"], None, 10)]
+    assert design_backend.STUDIO_LIVENESS_TIMEOUT_S == 10
+
+
+@pytest.mark.parametrize(
+    "error, state",
+    [
+        (design_canvas.StudioMissing(f"meta studio.system could not run ({STUDIO_SECRET})"), design_backend.STUDIO_NOT_INSTALLED),
+        (design_canvas.StudioError(f"meta studio.system rules timed out after 10s {STUDIO_SECRET}"), design_backend.STUDIO_TIMED_OUT),
+        (design_canvas.StudioError(f"could not read the fds build rules: {STUDIO_SECRET}"), design_backend.STUDIO_REFUSED),
+        (RuntimeError(STUDIO_SECRET), design_backend.STUDIO_REFUSED),
+    ],
+    ids=["missing", "timed-out", "refused", "other"],
+)
+def test_refresh_maps_each_failure_and_logs_only_scrubbed_text(error, state, monkeypatch, capsys):
+    def studio(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(design_canvas, "run_studio", studio)
+    assert design_backend._refresh_liveness() == state
+    log = capsys.readouterr().out
+    assert "Studio liveness" in log and "LIVELIVELIVE" not in log
+
+
+def test_no_studio_text_reaches_status(meta, liveness, monkeypatch):
+    meta["installed"] = True
+
+    def studio(*_args, **_kwargs):
+        return 1, {"message": STUDIO_SECRET}
+
+    monkeypatch.setattr(design_canvas, "run_studio", studio)
+    design_backend.status(liveness=True)
+    design_backend._liveness_thread.join(5)
+    body = design_backend.status(liveness=True)
+    assert body["studio"]["state"] == design_backend.STUDIO_REFUSED
+    assert "LIVELIVELIVE" not in json.dumps(body) and "/home/ubuntu" not in json.dumps(body)
+
+
+def test_run_studio_keeps_its_default_timeout(monkeypatch):
+    seen = []
+
+    def run(cmd, *, timeout=None, **_kwargs):
+        seen.extend([timeout])
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"outside": "rules"}', stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    design_canvas.system_rules()
+    assert seen == [design_canvas.STUDIO_TIMEOUT_S]
+
+
+def test_the_studio_states_are_the_js_contract():
+    node = shutil.which("node")
+    assert node, "node is needed to read the server's own STUDIO_LIVENESS_TEXT"
+    script = f"import {{ STUDIO_LIVENESS_TEXT }} from {json.dumps(JS.as_uri())}; console.log(JSON.stringify(Object.keys(STUDIO_LIVENESS_TEXT)))"
+    out = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out == list(design_backend.STUDIO_STATES)

@@ -312,6 +312,8 @@ button { font-family: var(--font-sans); }
 .farm-health__dot--green { background: var(--health-ok); }
 .farm-health__dot--amber { background: var(--warning); }
 .farm-health__dot--red { background: var(--danger); }
+/* HZ-1046: a unit this host does not have. */
+.farm-health__dot--muted { background: var(--muted); }
 .farm-health__spacer { flex: 1; }
 .farm-health__overall {
   display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px 20px;
@@ -436,9 +438,48 @@ button { font-family: var(--font-sans); }
 .farm-health__rung--skipped .farm-health__rung-n { background: var(--warning-bg); color: var(--warning-ink); }
 .farm-health__rung--skipped .farm-health__rung-state { color: var(--warning-ink); }
 .farm-health__rung--idle .farm-health__rung-name, .farm-health__rung--idle .farm-health__rung-state { color: var(--muted); }
+/* HZ-1046: the ladder also draws both model fallback orders, and an idle tool says whether it can run. */
+.farm-health__rung-name small { display: block; font: 500 11px var(--font-mono); color: var(--muted-strong); overflow-wrap: anywhere; }
+.farm-health__rung--limited .farm-health__rung-n { background: var(--warning-bg); color: var(--warning-ink); }
+.farm-health__rung--limited .farm-health__rung-state { color: var(--warning-ink); }
+.farm-health__rung--farm-off .farm-health__rung-n { background: var(--danger-bg); color: var(--danger-ink); }
+.farm-health__rung--farm-off .farm-health__rung-state { color: var(--danger-ink); }
+.farm-health__rung--idle.farm-health__rung--can .farm-health__rung-state { color: var(--success-ink); }
+.farm-health__rung--idle.farm-health__rung--cant .farm-health__rung-state { color: var(--warning-ink); }
+.farm-health__rung--amber { background: var(--warning-bg); }
+.farm-health__rung--amber .farm-health__rung-n { background: var(--warning); color: var(--on-warning); }
+.farm-health__rung--amber .farm-health__rung-state { color: var(--admin-warning-text); }
 @media (max-width: 760px) {
   .farm-health__rung { grid-template-columns: 26px minmax(0, 1fr); }
   .farm-health__rung-state { grid-column: 2; }
+}
+/* HZ-1046: Agent models, above Design steps. */
+.farm-health__models { display: flex; flex-direction: column; gap: 12px; }
+.farm-health__models .farm-health__card-head { gap: 12px; flex-wrap: wrap; }
+.farm-health__models code { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 5px; border-radius: 5px; background: var(--subtle); }
+.farm-health__models-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 13px; color: var(--muted-strong); }
+.farm-health__models-meta strong { color: var(--deep); }
+.farm-health__models-warn { color: var(--admin-warning-text); font-weight: 700; }
+.farm-health__providers, .farm-health__fallback { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+.farm-health__provider-views { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted-strong); }
+.farm-health__provider-views > span { display: inline-flex; align-items: center; gap: 6px; }
+.farm-health__model-id { display: block; font: 500 11px var(--font-mono); color: var(--muted-strong); overflow-wrap: anywhere; }
+.farm-health__fallback-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.farm-health__fallback-title { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted-strong); text-transform: uppercase; letter-spacing: 0.04em; }
+.farm-health__pause { margin: 0; padding: 10px 14px; border-left: 3px solid var(--danger); border-radius: 6px; background: var(--subtle); font-size: 13px; font-weight: 700; color: var(--danger-ink); }
+.farm-health__unknown { display: flex; gap: 10px; align-items: baseline; margin: 0; padding: 16px 18px; border: 1px dashed var(--hover-border); border-radius: 14px; background: var(--surface); font-size: 14px; color: var(--text-secondary); }
+.farm-health__unknown strong { color: var(--deep); }
+.farm-health__tools { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.farm-health__tool-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; min-height: 44px; border: 1px solid var(--subtle); border-radius: 10px; font-size: 13px; }
+.farm-health__tool-row b { min-width: 96px; color: var(--deep); }
+.farm-health__tool-row span:last-child { color: var(--text-secondary); }
+@media (max-width: 760px) {
+  .farm-health__providers, .farm-health__fallback { grid-template-columns: minmax(0, 1fr); }
+  .farm-health__models-table thead { display: none; }
+  .farm-health__models-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 10px; padding: 10px 0; border-top: 1px solid var(--subtle); }
+  .farm-health__models-table td { padding: 0; border: 0; font-size: 13px; }
+  .farm-health__models-table td:first-child { grid-column: 1 / -1; font-size: 14px; }
+  .farm-health__models-table td[data-label]::before { content: attr(data-label) ': '; color: var(--muted-strong); font-weight: 600; }
 }
 .farm-health__design-file { display: block; font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .farm-health__design-table td { vertical-align: top; overflow-wrap: anywhere; }

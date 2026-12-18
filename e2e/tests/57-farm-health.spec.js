@@ -34,7 +34,18 @@ async function expectRedPage(page) {
   const design = page.getByRole('region', { name: 'Design steps' })
   await expect(design.getByText('Design status unknown.')).toBeVisible()
   await expect(design.getByRole('heading', { name: 'Projects with the design sub-step' })).toBeVisible()
+  await expectAgentModels(page)
   await expectFeatures(page)
+}
+
+// HZ-1046: with no farmd to ask, Agent models says it can't read the farm's
+// providers, and the dispatch order still renders from the server's own view.
+async function expectAgentModels(page) {
+  const models = page.getByRole('region', { name: 'Agent models' })
+  await expect(models.getByText('Model status unknown.')).toBeVisible()
+  const dispatch = models.getByRole('list', { name: 'Dispatch (implement step)' })
+  await expect(dispatch.getByRole('listitem').first()).toBeVisible()
+  await expect(models.getByText('Unknown until farmd answers.')).toBeVisible()
 }
 
 // HZ-1021: one read-only row per feature registry entry. Both entries are
@@ -83,7 +94,7 @@ test('on a phone the page keeps every section, one card a row', async ({ page })
   await page.setViewportSize({ width: 390, height: 1700 })
   await page.goto('/farm-health')
   await expectRedPage(page)
-  for (const name of ['Capacity', 'Running now', 'Box', 'Capacity slots', 'Services', 'Recent', 'Design steps', 'Features']) {
+  for (const name of ['Capacity', 'Running now', 'Box', 'Capacity slots', 'Services', 'Recent', 'Agent models', 'Design steps', 'Features']) {
     await expect(page.getByRole('heading', { level: 2, name, exact: true })).toBeVisible()
   }
   // HZ-574: with no farm to ask, the Capacity slots card says so rather than
