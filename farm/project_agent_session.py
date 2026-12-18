@@ -7,7 +7,7 @@ project's files are its own.
 
 Beside the session file, concierge-session-_p<id>-web.usage.json tracks how
 big the session's context is, {"contextTokens": int, "estimated": bool,
-"at": float}. Once it reaches config.FARM_AGENT_ROLLOVER_TOKENS the next turn
+"at": float}. Once it reaches config.FARM_AGENT_ROLLOVER_AT the next turn
 starts a fresh session.
 
 farmd's "New conversation" route and the concierge both use these helpers,
@@ -49,7 +49,7 @@ def context_tokens(project_id: int) -> int:
 
 
 def needs_rollover(project_id: int) -> bool:
-    return context_tokens(project_id) >= config.FARM_AGENT_ROLLOVER_TOKENS
+    return context_tokens(project_id) >= config.FARM_AGENT_ROLLOVER_AT
 
 
 def request_tokens(usage: dict | None, num_turns) -> int | None:

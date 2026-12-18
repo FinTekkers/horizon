@@ -692,7 +692,7 @@ def test_hz1060_the_reset_route_works_with_whatsapp_off_and_refuses_a_wrong_secr
 
 
 def test_hz1060_metric_3_rollover_fires_at_the_real_request_size_not_the_summed_one(monkeypatch, serve, stub, hubs):
-    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_TOKENS", 1000)
+    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_AT", 1000)
     model = UsageModel(
         monkeypatch,
         ({"reply": "First answer."}, usage(2000, 10), 4),  # 4 requests of ~500: summed 2000 is over, each is under
@@ -733,7 +733,7 @@ def test_hz1060_metric_3_rollover_fires_at_the_real_request_size_not_the_summed_
 
 def test_hz1060_metric_3_with_no_usage_the_estimate_still_rolls_over(monkeypatch, serve, stub, hubs):
     """Muse reports no usage: the size is estimated from the text."""
-    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_TOKENS", 50)
+    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_AT", 50)
     model = UsageModel(monkeypatch, ({"reply": "No usage here."}, None, None))
     state = state_of()
 
@@ -752,7 +752,7 @@ def test_hz1060_metric_3_with_no_usage_the_estimate_still_rolls_over(monkeypatch
 
 
 def test_hz1060_guardrail_3_whatsapp_resumes_its_own_session_after_a_web_reset_and_a_rollover(monkeypatch, serve, stub, hubs, farmd_client):
-    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_TOKENS", 1000)
+    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_AT", 1000)
     model = Model(monkeypatch)
     t = FakeTransport()
     state = state_of(t)
