@@ -884,7 +884,10 @@ try {
 // writes them). agent_run is 1 for an agent run, 0 for a run with no agent (a
 // job, a server step, a deploy that only read its log) whose figures are then
 // 0, and NULL when not recorded. Nullable with no default: every earlier row
-// stays NULL — not captured, never 0 — and nothing is backfilled. Read only by
+// stays NULL — not captured, never 0. HZ-1047: tokens with cost_usd NULL mean
+// the provider counts tokens but has no price (Muse). The one backfill is
+// server/scripts/backfill-muse-usage.mjs: it fills past Muse rows' tokens and
+// turns from the Muse session logs, never a cost. Read by
 // GET /api/admin/productivity (server/src/productivity.js).
 for (const sql of [
   'ALTER TABLE step_run ADD COLUMN input_tokens INTEGER',

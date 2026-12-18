@@ -67,16 +67,16 @@ function item(id, { projectId, cursor, kind = 'change', repo = 'acme/stats', cre
 
 // usage: [input, output, cache read, cache write, cost, turns], or 'none' for
 // a run with no agent (0s, turns NULL).
-function run(itemId, stepIndex, { attempt = 1, agent, started, agentStarted = null, ended, checksMs = 0, usage, model = 'claude-opus-5-5' }) {
+function run(itemId, stepIndex, { attempt = 1, agent, started, agentStarted = null, ended, checksMs = 0, usage, model = 'claude-opus-5-5', provider = 'claude' }) {
   const none = usage === 'none'
   const [input, output, cacheRead, cacheWrite, cost, turns] = none ? [0, 0, 0, 0, 0, null] : usage
   return db
     .prepare(
       `INSERT INTO step_run (item_id, step_index, attempt, agent, status, output, started_at, agent_started_at, ended_at, checks_ms, model, provider,
          agent_run, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, num_turns)
-       VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, 'claude', ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(itemId, stepIndex, attempt, agent, SECRET_TEXT, started, agentStarted, ended, checksMs, none ? null : model, none ? 0 : 1, input, output, cacheRead, cacheWrite, cost, turns)
+    .run(itemId, stepIndex, attempt, agent, SECRET_TEXT, started, agentStarted, ended, checksMs, none ? null : model, provider, none ? 0 : 1, input, output, cacheRead, cacheWrite, cost, turns)
     .lastInsertRowid
 }
 
@@ -345,4 +345,52 @@ test('guardrail 4: no prompt, output, note, ask or ruling text, path or token re
   }
   const extra = [...keysOf(itemStats('IS-1'))].filter((key) => !STATS_KEYS.has(key))
   assert.deepEqual(extra, [], 'every key is in STATS_KEYS')
+})
+
+// ---- HZ-1047: an unpriced run makes the item's cost unknown, not partial ----
+
+const UNPRICED_PROJECT = project('Unpriced')
+// IS-U: Plan options at $1.25, Review at $0.75, and one Muse Implement run
+// with 8,600 tokens and no price. IS-P: the same with no Muse run.
+for (const [id, unpriced] of [['IS-U', true], ['IS-P', false]]) {
+  item(id, { projectId: UNPRICED_PROJECT, cursor: endIndex('change') })
+  run(id, PLAN_OPTIONS, { agent: 'Ensemble', started: '2026-11-11 09:00:00', ended: '2026-11-11 09:10:00', usage: [1000, 200, 0, 0, 1.25, 4] })
+  if (unpriced) {
+    run(id, IMPLEMENT, { agent: 'Eng', started: '2026-11-11 09:10:00', ended: '2026-11-11 09:40:00', usage: [8000, 600, 4000, 0, null, 3], provider: 'muse', model: 'muse-spark-1.3' })
+  }
+  run(id, REVIEW, { agent: 'Review', started: '2026-11-11 09:40:00', ended: '2026-11-11 09:50:00', usage: [700, 100, 0, 0, 0.75, 2] })
+  run(id, DEPLOY, { agent: 'DevOps', started: '2026-11-11 09:50:00', ended: '2026-11-11 09:55:00', usage: 'none' })
+  decide(id, CLOSE_GATE, 'approved', '2026-11-11 11:00:00')
+}
+
+test('HZ-1047: $1.25 + $0.75 + an unpriced run is cost unknown on the totals, its phase, the implementation and Productivity', () => {
+  const stats = itemStats('IS-U', { now: NOW })
+  assert.equal(stats.totals.cost_usd, null)
+  assert.equal(stats.totals.tokens, 1200 + 8600 + 800)
+  assert.equal(stats.totals.input_tokens, 1000 + 8000 + 700)
+  assert.equal(stats.implementation.cost_usd, null)
+  assert.equal(stats.implementation.tokens, 8600)
+  const implementPhase = STEPS[IMPLEMENT].phase
+  const phase = stats.phases[implementPhase]
+  assert.equal(phase.cost_usd, null)
+  assert.equal(phase.tokens, 8600 + (STEPS[REVIEW].phase === implementPhase ? 800 : 0))
+  // A phase with only priced runs keeps its cost.
+  if (STEPS[PLAN_OPTIONS].phase !== implementPhase) assert.equal(stats.phases[STEPS[PLAN_OPTIONS].phase].cost_usd, 1.25)
+  const step = stats.steps.find((row) => row.step === 'change.implement')
+  assert.equal(step.cost_usd, null)
+  assert.equal(statsSummaryLine(stats).split(' · ')[0], 'Cost unknown')
+  assert.deepEqual(validate(ITEM_STATS_SCHEMA, { visible: true, stats }), [])
+
+  const report = productivityReport({ range: '14d', project: String(UNPRICED_PROJECT) }, { now: NOW })
+  const top = report.topItems.find((row) => row.id === 'IS-U')
+  assert.equal(top.cost, null)
+  assert.equal(top.tokens, stats.totals.tokens)
+})
+
+test('HZ-1047: without the unpriced run the cost is 2.00, and a non-agent row never makes it unknown', () => {
+  const stats = itemStats('IS-P', { now: NOW })
+  assert.equal(stats.totals.cost_usd, 2)
+  assert.equal(statsSummaryLine(stats).split(' · ')[0], 'Cost $2.00')
+  const report = productivityReport({ range: '14d', project: String(UNPRICED_PROJECT) }, { now: NOW })
+  assert.equal(report.topItems.find((row) => row.id === 'IS-P').cost, 2)
 })

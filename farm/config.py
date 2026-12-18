@@ -258,6 +258,18 @@ def default_provider():
 # scripted JSONL event stream (HZ-489).
 FARM_MUSE_BIN = os.environ.get("FARM_MUSE_BIN", "muse")
 
+
+# HZ-1047: where the Muse CLI writes its per-session logs, which hold each
+# model call's token usage (docs/providers/muse-code.md, "session usage log").
+# Read at call time like knowledge_dir(), so tests can point it at a temp dir.
+# The farm only ever reads these logs.
+def muse_sessions_dir() -> Path:
+    override = os.environ.get("FARM_MUSE_SESSIONS_DIR")
+    if override:
+        return Path(override)
+    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(data_home) / "muse" / "sessions"
+
 # ---- Project agent (HZ-1053) ----
 # farmd launches and supervises the project agent (the farm-concierge-_shared
 # session) on every farm with an active project. Test harnesses set

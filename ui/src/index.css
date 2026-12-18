@@ -1606,6 +1606,16 @@ button { font-family: var(--font-sans); }
 .effort-card__row dd { margin: 0; color: var(--deep); text-align: right; overflow-wrap: anywhere; }
 .effort-card__note { font: 500 13px var(--font-sans); color: var(--muted); margin: 0 0 6px; }
 .effort-card__none { font: 600 14px var(--font-sans); color: var(--success-ink); margin: 0 0 8px; }
+/* HZ-1047: an unknown cost reads as a state, not a figure. */
+.effort-card__row dd.effort-card__unknown,
+.effort-card__unknown-inline { color: var(--warning-ink); font-weight: 600; }
+.effort-card__row-note {
+  display: flex; gap: 6px; align-items: flex-start;
+  font: 500 12px var(--font-sans); line-height: 1.4; color: var(--text-secondary);
+  background: var(--warning-bg-soft); border: 1px solid var(--warning-border-soft);
+  border-radius: 10px; padding: 6px 8px; margin: 4px 0 6px;
+}
+.effort-card__row-note svg { flex: none; margin-top: 1px; color: var(--warning-ink); }
 @media (max-width: 760px) {
   .effort-card { padding: 18px 16px; }
   .effort-card__grid { grid-template-columns: minmax(0, 1fr); }
