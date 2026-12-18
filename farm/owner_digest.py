@@ -34,7 +34,9 @@ VERDICTS = ("PROCEED WITH CONDITIONS", "PROCEED", "SEND BACK")
 FLAG_FIELDS = ("Why it matters:", "Proposed:", "Raised by:")
 
 _FENCE = re.compile(r"^\s*(```|~~~)")
-_VERDICT = re.compile(r"\*\*(" + "|".join(VERDICTS) + r")\*\*")
+# A trailing `.`, `:` or `!` inside the bold still counts (18 Dec: the PM
+# writes `**PROCEED WITH CONDITIONS.**`), as it does for the caretaker.
+_VERDICT = re.compile(r"\*\*(" + "|".join(VERDICTS) + r")[.:!]?\*\*")
 _URL = re.compile(r"https?://[^\s<>()\[\]`\"']+")
 _ARTIFACT_PATH = re.compile(r"/api/items/[^/\s]+/artifacts/\d+")
 _ITEM_ID = re.compile(r"\b[A-Z][A-Z0-9]{0,9}-\d+\b")
