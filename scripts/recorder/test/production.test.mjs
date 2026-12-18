@@ -164,7 +164,8 @@ contractTest('metric 1: each MP4\'s duration is within 10% of its scene\'s measu
   }
   // P1's caption and pause alone are 2 s: the span is measured, not made up.
   const p1 = Number(/scene P1 ok (\d+) ms/.exec(run.log)[1])
-  assert.ok(p1 >= 2000, `P1 ran ${p1} ms, under its 2000 ms of fixed times`)
+  const fixedMs = 500 + 1500 // P1's caption + pause
+  assert.ok(p1 >= fixedMs, `P1 ran ${p1} ms, under its ${fixedMs} ms of fixed times`)
 })
 
 contractTest('metric 1: --profile persists: scene 2, a new launch, sees scene 1\'s session; a fresh profile does not', async () => {
