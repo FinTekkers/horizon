@@ -126,7 +126,9 @@ export function forwardTurn(projectId, text) {
 }
 
 // One turn's state as farmd keeps it: 200 { turnId, projectId, status,
-// reply, notes, changeSetId }, or 404 for a turn of another project.
+// reply, notes, changeSetId, error, errorCode }, or 404 for a turn of another
+// project. HZ-1057: errorCode is a failed turn's stable cause code (null
+// otherwise, and absent on a turn stored before it); relayed as-is.
 export function fetchTurn(projectId, turnId) {
   return farmd(`/agent/projects/${projectId}/messages/${encodeURIComponent(turnId)}`)
 }

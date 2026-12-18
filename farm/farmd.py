@@ -1986,6 +1986,8 @@ def farm_status():
         "zombies": _zombies,
         # HZ-1023: the default provider a new step starts on here, and why.
         "default_provider": _default_provider_status(),
+        # HZ-1057: stored failed Agent-screen turns by cause code.
+        "agent_turn_causes": project_agent_inbox.cause_counts(),
     }
 
 

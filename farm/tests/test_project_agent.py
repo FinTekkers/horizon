@@ -537,7 +537,8 @@ def test_metric_5_an_unclaimed_turn_past_its_limit_reads_failed(monkeypatch, far
     res = farmd_client.get(f"/agent/projects/{HZ}/messages/{turn_id}", headers=SECRET)
 
     assert res.json()["status"] == "failed"
-    assert res.json()["error"] == inbox.NO_REPLY_ERROR
+    assert res.json()["error"] == inbox.CAUSE_TEXT[inbox.NO_REPLY]
+    assert res.json()["errorCode"] == "no_reply"
     assert inbox.pending() == []
 
 

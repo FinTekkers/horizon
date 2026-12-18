@@ -833,6 +833,11 @@ def _fail(msg: Inbound, transport: Transport, state: ConciergeState, exc: Except
     _send_safely(transport, msg.chat_jid, "Sorry — I hit an error handling that message. Nothing was changed; please try again.")
 
 
+class InvalidReplyError(AgentError):
+    """HZ-1057: the model answered, but neither its reply nor the one
+    lossless retry could be read."""
+
+
 def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict):
     """One resumed model call in the project's session (the shared one for
     None), with one lossless retry. Returns ((reply, actions, notes,
@@ -856,22 +861,35 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
     # still takes the lossless retry, as it always has.
     def retry_once(prompt: str) -> str:
         log("invalid concierge reply; retrying once")
-        retry = run_agent(
-            prompt,
-            agent=CONCIERGE_MODEL_AGENT,
-            session_id=state.session_id(project_id),
-            append_system=ROLE_PROMPT,
-            cwd=fence.get("cwd"),
-            add_dirs=fence.get("add_dirs"),
-            allowed_tools=fence.get("allowed_tools"),
-            disallowed_tools=fence.get("disallowed_tools"),
-        )
+        try:
+            retry = run_agent(
+                prompt,
+                agent=CONCIERGE_MODEL_AGENT,
+                session_id=state.session_id(project_id),
+                append_system=ROLE_PROMPT,
+                cwd=fence.get("cwd"),
+                add_dirs=fence.get("add_dirs"),
+                allowed_tools=fence.get("allowed_tools"),
+                disallowed_tools=fence.get("disallowed_tools"),
+            )
+        except Exception as exc:
+            model_failures.append(exc)
+            raise
         state.save_session(retry.get("session_id"), project_id)
         return retry["result"]
 
-    (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
-        reply_raw["result"], retry_once, validate=validate_reply
-    )
+    # HZ-1057: only a reply that will not parse is an InvalidReplyError. A
+    # model failure inside the retry propagates unchanged (parse_agent_reply
+    # never catches what retry() raises), so it stays a model error.
+    model_failures: list[Exception] = []
+    try:
+        (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
+            reply_raw["result"], retry_once, validate=validate_reply
+        )
+    except (AgentError, json.JSONDecodeError) as exc:
+        if any(exc is failed for failed in model_failures):
+            raise
+        raise InvalidReplyError(str(exc)) from exc
     return (reply, actions, notes, gate_options), parse_notes
 
 
@@ -950,6 +968,25 @@ def process_message(
     _send_safely(transport, msg.chat_jid, text)
 
 
+def classify_failure(exc: BaseException) -> str:
+    """HZ-1057: the stable cause code (project_agent_inbox.CAUSES) of a
+    failed web or hand-off turn. Order matters: a connection that is refused
+    or times out while connecting is a down farmd, not a slow snapshot, so it
+    is checked before the general timeout; and only fetch_snapshot lets an
+    httpx error out of process_turn's try — the other reads swallow theirs."""
+    if isinstance(exc, InvalidReplyError):
+        return project_agent_inbox.INVALID_REPLY
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return project_agent_inbox.AGENT_NOT_RUNNING
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (502, 503):
+        # farmd answers 502 when the server is down or deploying; farmd itself
+        # restarting answers 502/503 through the proxy.
+        return project_agent_inbox.AGENT_NOT_RUNNING
+    if isinstance(exc, httpx.TimeoutException):
+        return project_agent_inbox.SNAPSHOT_TIMEOUT
+    return project_agent_inbox.MODEL_ERROR
+
+
 def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> None:
     """HZ-992: one inbox turn in its project's session. A web turn may only
     propose a change set — set_priority and feedback need a WhatsApp
@@ -960,7 +997,9 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         snapshot = fetch_snapshot(farmd_url)
         project = next((p for p in concierge_routing.enabled_projects(snapshot) if p.get("id") == project_id), None)
         if project is None:
-            project_agent_inbox.fail(project_id, turn_id, "the project is not enabled, so its agent does not run")
+            # A disabled project's agent does not run, so it is stored as
+            # agent_not_running; Farm health counts it with deploy outages.
+            project_agent_inbox.fail(project_id, turn_id, project_agent_inbox.AGENT_NOT_RUNNING)
             return
         scoped = concierge_routing.scope_snapshot(snapshot, {project_id})
         # A hand-off's text is the script's own, naming the sending Plan; only
@@ -972,8 +1011,11 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         prompt = build_turn_prompt(turn, project, scoped, extra)
         (reply, actions, notes, _gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot))
     except Exception as exc:
-        log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
-        project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
+        # The exception is logged for operators only; the turn stores a code
+        # and its fixed text, never exception text.
+        code = classify_failure(exc)
+        log(f"turn {turn_id} for project {project_id}: agent failed ({code}) — {exc}")
+        project_agent_inbox.fail(project_id, turn_id, code)
         return
     # Claim before executing: a crash from here on can not replay actions.
     project_agent_inbox.claim(project_id, turn_id)
@@ -993,6 +1035,8 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
 
 def poll_inbox_once(state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> int:
     """Runs every pending inbox turn; returns how many."""
+    # HZ-1057: a turn past its limit is stored as no_reply before the drain.
+    project_agent_inbox.expire_stale()
     turns = project_agent_inbox.pending()
     for turn in turns:
         log(f"processing {turn['source']} turn {turn['turnId']} for project {turn['projectId']}")

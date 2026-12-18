@@ -213,6 +213,66 @@ test('metric 3: Create Plan from the conversation stores the Plan at revision 1;
   await expect(page.getByRole('status').filter({ hasText: `Created as ${id} · revision 1` })).toBeVisible()
 })
 
+// HZ-1057 metric 4: the e2e server has no farmd (FARM_URL is empty), so the
+// conversation routes are stubbed: the first message's turn fails no_reply,
+// and Retry's turn stays pending. Every request is recorded.
+test('HZ-1057 metric 4: one Retry click on a No reply turn sends the same text as one new turn and calls no action route; both turns remain after a reload', async ({ page }) => {
+  const TEXT = `Why did the check fail? ${Date.now()}`
+  const FAILED = 't_e2efail01'
+  const RETRIED = 't_e2eretry1'
+  const sent = []
+  const nonGets = []
+  page.on('request', (req) => {
+    if (req.method() !== 'GET') nonGets.push(`${req.method()} ${new URL(req.url()).pathname}`)
+  })
+  await page.route(
+    (url) => /\/api\/project-agents\/\d+\/messages$/.test(url.pathname),
+    (route) => {
+      sent.push(route.request().postDataJSON())
+      const turnId = sent.length === 1 ? FAILED : RETRIED
+      return route.fulfill({ status: 202, json: { turnId, projectId: ids[ALPHA], status: 'pending' } })
+    },
+  )
+  await page.route(
+    (url) => /\/api\/project-agents\/\d+\/messages\/t_[a-z0-9]+$/.test(url.pathname),
+    (route) => {
+      const turnId = new URL(route.request().url()).pathname.split('/').pop()
+      const base = { turnId, projectId: ids[ALPHA], reply: null, notes: [], changeSetId: null }
+      return route.fulfill({
+        status: 200,
+        json: turnId === FAILED ? { ...base, status: 'failed', error: 'no reply within 600 s; nothing was changed', errorCode: 'no_reply' } : { ...base, status: 'pending', error: null, errorCode: null },
+      })
+    },
+  )
+
+  await page.setViewportSize(DESKTOP)
+  await page.goto(agentPath(ALPHA))
+  await page.getByRole('textbox', { name: 'Message the agent' }).fill(TEXT)
+  await page.getByRole('button', { name: 'Send' }).click()
+
+  const failure = page.getByRole('alert').filter({ hasText: 'No reply after 10 minutes' })
+  await expect(failure).toBeVisible({ timeout: 10_000 })
+  await expect(failure.getByText('no_reply', { exact: true })).toBeVisible()
+  await failure.getByRole('button', { name: 'Retry' }).click()
+
+  await expect(failure.getByText('Retried below')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
+  await expect(page.getByText(TEXT, { exact: true })).toHaveCount(2)
+  await expect.poll(() => sent).toEqual([{ text: TEXT }, { text: TEXT }])
+  await expect(page.getByLabel('The agent is replying')).toHaveCount(1)
+
+  await page.reload()
+  await expect(page.getByText(TEXT, { exact: true })).toHaveCount(2, { timeout: 10_000 })
+  await expect(failure).toBeVisible({ timeout: 10_000 })
+  await expect(failure.getByText('Retried below')).toBeVisible()
+  await expect(page.getByLabel('The agent is replying')).toHaveCount(1)
+
+  // Exactly the two sends; never a plan, apply, approve, change-set, priority or feedback call.
+  expect(sent).toHaveLength(2)
+  expect(nonGets.filter((r) => /\/messages$/.test(r))).toHaveLength(2)
+  expect(nonGets.filter((r) => /plan|apply|approve|change-set|priority|feedback|gates/.test(r))).toEqual([])
+})
+
 test('metric 5: at phone width the bottom nav’s Agent tab opens the filtered project, with Conversation and Plan tabs, and File items opens a bottom sheet with the PIN field', async ({ page }) => {
   await page.setViewportSize(PHONE)
   await page.goto('/')

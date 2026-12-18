@@ -34,7 +34,7 @@ const farmd = createServer((req, res) => {
     const get = /^\/agent\/projects\/(\d+)\/messages\/(t_[a-z0-9]+)$/.exec(req.url)
     const turn = get && turns.get(get[2])
     if (req.method === 'GET' && turn && turn.projectId === Number(get[1])) {
-      return send(200, { turnId: get[2], projectId: turn.projectId, status: 'done', reply: turn.reply, notes: [], changeSetId: null, error: null })
+      return send(200, turn.body ?? { turnId: get[2], projectId: turn.projectId, status: 'done', reply: turn.reply, notes: [], changeSetId: null, error: null })
     }
     return send(404, { error: 'turn_not_found' })
   })
@@ -237,4 +237,15 @@ test('HZ-1053: a turn is relayed 2xx, never 503 agent_unavailable', async () => 
     assert.equal(posted.json().status, 'pending')
     assert.deepEqual(farmCalls.map((c) => [c.method, c.url]), [['POST', `/agent/projects/${projectId}/messages`]])
   }
+})
+
+test('HZ-1057: a failed turn relays its errorCode unchanged, and a turn stored before HZ-1057 relays with none', async () => {
+  const failed = { turnId: 't_cause0001', projectId: A, status: 'failed', reply: null, notes: [], changeSetId: null, error: 'no reply within 600 s; nothing was changed', errorCode: 'no_reply' }
+  const old = { turnId: 't_cause0002', projectId: A, status: 'failed', reply: null, notes: [], changeSetId: null, error: 'the agent hit an error; nothing was changed' }
+  for (const body of [failed, old]) turns.set(body.turnId, { projectId: A, body })
+
+  const relayed = await read(owner, A, failed.turnId)
+  assert.deepEqual([relayed.statusCode, relayed.json()], [200, failed])
+  const legacy = await read(owner, A, old.turnId)
+  assert.deepEqual([legacy.statusCode, legacy.json()], [200, old])
 })
