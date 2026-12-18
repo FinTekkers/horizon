@@ -2789,13 +2789,14 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
 
   // HZ-358: a repo marked 'no deploy' with no target has nothing to ship. No
   // release, no farm run: step 14 completes here as "not deployed". A tag
-  // left by an earlier attempt is cleared so gate 15 shows none.
+  // left by an earlier attempt is cleared so gate 15 shows none. HZ-1047: no
+  // agent ran, so its usage is zero, labelled non-agent.
   const skip = stepIndex === DEPLOY_STEP_INDEX ? deploySkipReason(item) : null
   if (skip) {
     clearReleaseFields(id)
     return completeFarmRun(runId, {
       summary: skip,
-      artifacts: { artifact_md: deploySkipArtifact(item), verdict: { verdict: 'pass' } },
+      artifacts: { artifact_md: deploySkipArtifact(item), verdict: { verdict: 'pass' }, usage: { agent_run: false } },
     })
   }
 
