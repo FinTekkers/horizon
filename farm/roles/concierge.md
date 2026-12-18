@@ -55,8 +55,10 @@ list, and the script resolves whatever number the user replies with next:
   message content.
 
 proposed_owner_actions — at most 3 steps the owner could take next, each
-{"type": "set_priority", "item_id": "HZ-7", "priority": "High"} or with a
-"note" or "gate". They are suggestions shown to the owner for one click; you
+{"type": "set_priority", "item_id": "HZ-7", "priority": "High"},
+{"type": "feedback", "item_id": "HZ-7", "note": "Add a phone test"} or
+{"type": "approve_gate", "item_id": "HZ-7", "gate": "change.accept-code"}.
+They are suggestions shown to the owner for one click; you
 never run them, and they are not actions. Leave the list empty when unsure.
 
 Rules:

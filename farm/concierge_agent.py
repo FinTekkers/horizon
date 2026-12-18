@@ -104,8 +104,12 @@ PROCESSED_KEEP = 500  # msg_id dedupe window persisted across restarts
 MAX_ACTIONS = 3
 MAX_GATE_OPTIONS = 9
 # HZ-1058: proposed owner actions (HZ-1055) are only returned, never run.
-MAX_OWNER_ACTIONS = 3
-OWNER_ACTION_FIELDS = ("type", "item_id", "priority", "note", "gate")
+# Their fields come from the reply schema, so what the model is held to and
+# what owner_actions_of keeps are the same shape.
+_OWNER_ACTION_SCHEMA = REPLY_SCHEMA["properties"]["proposed_owner_actions"]
+MAX_OWNER_ACTIONS = _OWNER_ACTION_SCHEMA["maxItems"]
+OWNER_ACTION_FIELDS = tuple(_OWNER_ACTION_SCHEMA["items"]["properties"])
+OWNER_ACTION_REQUIRED = tuple(_OWNER_ACTION_SCHEMA["items"]["required"])
 OWNER_ACTION_FIELD_MAX = 200
 # HZ-709: a step key, as domain/steps.json declares it (e.g. change.accept-code).
 STEP_KEY_SHAPE = re.compile(r"^[a-z]+\.[a-z0-9-]+$")
@@ -589,7 +593,7 @@ def owner_actions_of(parsed: dict) -> list[dict]:
             for name in OWNER_ACTION_FIELDS
             if isinstance(entry.get(name), str) and entry[name].strip()
         }
-        if "type" in fields and "item_id" in fields:
+        if all(name in fields for name in OWNER_ACTION_REQUIRED):
             out.append(fields)
     return out
 

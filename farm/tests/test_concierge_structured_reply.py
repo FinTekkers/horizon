@@ -20,6 +20,7 @@ the unchanged validate_reply before this item changed any farm file.
 """
 
 import json
+import re
 import stat
 import subprocess
 import types
@@ -343,6 +344,24 @@ def test_malformed_owner_actions_are_capped_and_never_cost_a_retry(owner_actions
     assert all(len(v) <= ca.OWNER_ACTION_FIELD_MAX for entry in got for v in entry.values())
     assert all({"type", "item_id"} <= entry.keys() for entry in got)
     assert agent_reply_stats.read()["count"] == 0
+
+
+def test_the_prompts_owner_action_examples_fit_the_schema_and_are_kept(stats, monkeypatch):
+    # The fakes skip the CLI's schema check, so pin the one shape here: each
+    # example the role prompt teaches fits the schema's owner-action item and
+    # survives owner_actions_of unchanged.
+    prompt = (Path(ca.__file__).resolve().parent / "roles" / "concierge.md").read_text()
+    section = prompt[prompt.index("proposed_owner_actions —"):prompt.index("Rules:")]
+    examples = [json.loads(m) for m in re.findall(r"\{[^{}]*\}", section)]
+    item = ca.REPLY_SCHEMA["properties"]["proposed_owner_actions"]["items"]
+
+    assert len(examples) == 3
+    for example in examples:
+        assert set(item["required"]) <= example.keys() <= item["properties"].keys(), example
+    base = json.loads(PARITY_BY_NAME["dropped_action_notes"]["result"])
+    _replies(monkeypatch, json.dumps({**base, "proposed_owner_actions": examples}))
+    _, _, got = ca._ask_model("p", ca.ConciergeState("owner", None), None, {}, channel="web")
+    assert got == examples
 
 
 # ---- guardrail 1: WhatsApp sends today's text ----
