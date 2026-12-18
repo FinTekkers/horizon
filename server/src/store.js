@@ -3293,8 +3293,9 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
     pr: row.pr,
     pr_url: row.pr_url,
     pr_mergeable: row.pr_mergeable == null ? null : !!row.pr_mergeable,
-    // HZ-1048: the GitHub review decision on the PR, or null for none.
-    pr_review: row.pr_review_state ? { state: row.pr_review_state, by: row.pr_review_by ?? null, at: row.pr_review_at ?? null } : null,
+    // HZ-1048: the GitHub review decision on the PR, only while there is one
+    // (an item with none reads as it did before, like projectRunsOnDefault).
+    ...(row.pr_review_state ? { pr_review: { state: row.pr_review_state, by: row.pr_review_by ?? null, at: row.pr_review_at ?? null } } : {}),
     release_tag: row.release_tag,
     release_url: row.release_url,
     deploy_queue: deployQueueStateFor(row.id),

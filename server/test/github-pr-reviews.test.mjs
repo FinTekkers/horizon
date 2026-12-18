@@ -153,7 +153,7 @@ test('a 304 on the reviews read writes nothing to work_item or event', async () 
 
 // ---- the field the item header reads ----
 
-test('GET /api/items returns pr_review { state, by, at }, or null with no review', async () => {
+test('GET /api/items returns pr_review { state, by, at }, and no pr_review with no review', async () => {
   h.insertItem('RV-API', { pr: 141 })
   h.insertItem('RV-NONE', { pr: 142 })
   const bob = h.review('bob', 'CHANGES_REQUESTED', '2026-12-18T12:30:00Z')
@@ -161,7 +161,7 @@ test('GET /api/items returns pr_review { state, by, at }, or null with no review
   await settleWebhook(await h.reviewWebhook(141))
   await h.pollTick()
   assert.deepEqual((await h.apiItem('RV-API')).pr_review, { state: 'changes_requested', by: 'bob', at: '2026-12-18T12:30:00Z' })
-  assert.equal((await h.apiItem('RV-NONE')).pr_review, null)
+  assert.ok(!Object.hasOwn(await h.apiItem('RV-NONE'), 'pr_review'), 'an item with no review reads as before')
 })
 
 // ---- guardrails ----
@@ -238,5 +238,5 @@ test('a new PR number clears the stored review (orchestrator’s PR write)', asy
   db.prepare(sql).run(192, 'u', 192, 192, 192, 192, 192, 'RV-NEW')
   const row = h.row('RV-NEW')
   assert.deepEqual([row.pr, row.pr_review_state, row.pr_review_by, row.pr_review_id, row.pr_review_at], [192, null, null, null, null])
-  assert.equal((await h.apiItem('RV-NEW')).pr_review, null)
+  assert.ok(!Object.hasOwn(await h.apiItem('RV-NEW'), 'pr_review'))
 })
