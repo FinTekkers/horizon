@@ -327,7 +327,7 @@ def _item_line(item: dict) -> str:
 
 def build_prompt(msg: Inbound, snapshot: dict, extra: list[str] | None = None) -> str:
     sender = f"{wizard.sender_label(msg.sender_jid)} ({msg.sender_jid})"
-    return _prompt(f'WhatsApp message from {sender}: "{msg.text}"', msg.text, snapshot, extra)
+    return _prompt(f'WhatsApp message from {sender}: "{msg.text}"', msg.text, snapshot, extra, channel=CHANNEL_WHATSAPP)
 
 
 def build_turn_prompt(turn: dict, project: dict, snapshot: dict, extra: list[str] | None = None) -> str:
@@ -338,12 +338,21 @@ def build_turn_prompt(turn: dict, project: dict, snapshot: dict, extra: list[str
         header = f"Hand-off for project {name} from another project's agent (acknowledge it; no action runs this turn): {turn['text']}"
     else:
         header = f'Message from the owner on the Agent screen for project {name}: "{turn["text"]}"'
-    return _prompt(header, turn["text"], snapshot, extra)
+    return _prompt(header, turn["text"], snapshot, extra, channel=CHANNEL_WEB)
 
 
-def _prompt(header: str, text: str, snapshot: dict, extra: list[str] | None) -> str:
+# HZ-1054: line 1 of every turn prompt names its channel, so the role file
+# can branch on it. Only the builder that runs picks it — never message text.
+CHANNEL_WHATSAPP = "whatsapp"
+CHANNEL_WEB = "web"
+
+
+def _prompt(header: str, text: str, snapshot: dict, extra: list[str] | None, *, channel: str) -> str:
+    if channel not in (CHANNEL_WHATSAPP, CHANNEL_WEB):
+        raise ValueError(f"unknown channel {channel!r}")
     items = snapshot.get("items") or []
     lines = [
+        f"Channel: {channel}",
         header,
         "",
         "Current work items:",
