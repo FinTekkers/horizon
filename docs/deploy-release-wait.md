@@ -21,6 +21,27 @@ building. So the Deploy step (step 14) now waits before it verifies anything.
   restarts farmd, so posting the step's result retries for up to 2 min while
   farmd comes back.
 
+## A newer release that contains the merge (HZ-1072)
+
+On 18 Dec, a manual release went live one second after HZ-1054's own and
+moved `last-good-tag` on. The step waited out its bound although the code
+was live. Now:
+
+- For an item its deploy queue released, `deploy_wait` also carries
+  `merge_sha`, the item's merge commit.
+- Each poll, when `last-good-tag` names another tag, the farm runs
+  `git merge-base --is-ancestor <merge_sha> <live commit>` in the repo's hub.
+  It fetches `origin` once per live commit if either commit is missing.
+- Only exit 0 counts as live. The step logs and checks the **live** tag: the
+  DevOps prompt gets `live: <tag> (contains merge <short>)`, and a
+  `deploy-log` target looks for that tag's `DEPLOY OK`.
+- **Fails closed:** a missing hub, a commit still missing after the fetch, a
+  git error or a timeout all count as not contained, so the wait carries on
+  and fails as before. The expired message ends with `(<live tag>)`.
+- No `merge_sha` (a per-item release) means an exact tag match, as before.
+- **Tenant repos keep the exact match.** Their hub belongs to the run user,
+  and the server's `confirmed_live` is still exact.
+
 ## Bounds and failures
 
 - **Bound:** 20 min by default. To change it, set `HORIZON_DEPLOY_WAIT_MS` in
