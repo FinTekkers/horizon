@@ -1970,11 +1970,14 @@ def _force_stop_agent(pid: int | None) -> None:
     tree = set(panes)
     for pane in panes:
         tree.update(pause.descendants(pane))
-    for victim in tree:
-        try:
-            os.kill(victim, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+    # Frozen first, so the agent can not see its model die and record a
+    # failure of its own before its SIGKILL lands.
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        for victim in tree:
+            try:
+                os.kill(victim, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
     tmux_mgr.kill_session(CONCIERGE_SESSION)
     killed = tree | ({pid} if pid is not None else set())
     for turn in project_agent_inbox.claimed():
