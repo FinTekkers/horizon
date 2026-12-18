@@ -112,6 +112,10 @@ class Farm:
         # never see the suite's (or the host's) farm.
         self.env = {k: v for k, v in os.environ.items() if k != "FARM_HOME"}
         self.env.update(FARM_HOME=str(home), HORIZON_URL=stub.url, PYTHONPATH=str(REPO_ROOT))
+        # HZ-1073: test-only limits (farm/config.py), so no test sleeps through
+        # a production one: a budget minute is 5 s here, and the watchdog that
+        # forwards finished jobs ticks every 0.5 s instead of 15 s.
+        self.env.update(FARM_TEST_JOB_BUDGET_UNIT_S="5", FARM_TEST_WATCHDOG_INTERVAL_S="0.5")
 
     @property
     def task_file(self) -> Path:
@@ -281,7 +285,8 @@ def test_stop_still_ends_the_job_after_a_farmd_restart(farm):
 def test_a_job_past_its_budget_is_still_ended_after_a_farmd_restart(farm):
     """The runner enforces the budget itself, so a restarted farmd only has
     to relay it: one /fail with the budget reason, never a completion. The
-    shortest budget a plan allows is one minute, so this takes about that."""
+    shortest budget a plan allows is one minute; the test-only budget unit
+    (FARM_TEST_JOB_BUDGET_UNIT_S) makes that minute 5 s here."""
     run_id = 40804
     farm.dispatch(run_id, ["sleep 600"], budget_minutes=1)
 

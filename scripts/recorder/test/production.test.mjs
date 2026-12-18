@@ -123,16 +123,18 @@ let chapterRun
 function chapter() {
   chapterRun ??= (async () => {
     const s = await stub()
+    // HZ-1073: 2 s of fixed times in P1, not 6.5 s — still long enough that
+    // the 10% duration check below is wider than a frame or two.
     scene('P1', [
-      { action: 'caption', text: 'Chapter P', ms: 1500 },
+      { action: 'caption', text: 'Chapter P', ms: 500 },
       { action: 'goto', path: '/production/set-session' },
       { action: 'waitFor', selector: '#set' },
-      { action: 'pause', ms: 5000 },
+      { action: 'pause', ms: 1500 },
     ])
     // A new browser launch that only sees #signed-in if P1's cookie was saved.
     scene('P2', [
       { action: 'goto', path: '/production/session' },
-      { action: 'waitUntil', selector: '#signed-in', timeoutMs: 5000 },
+      { action: 'waitUntil', selector: '#signed-in', timeoutMs: 2000 },
       { action: 'pause', ms: 1000 },
     ])
     const profile = profileDir()
@@ -160,9 +162,9 @@ contractTest('metric 1: each MP4\'s duration is within 10% of its scene\'s measu
     assert.ok(Math.abs(seconds * 1000 - ms) <= ms * 0.1, `${id}: ffprobe ${seconds} s vs ${ms} ms`)
     assert.ok(ms <= run.wallMs, `${id}: ${ms} ms is longer than the whole run (${run.wallMs} ms)`)
   }
-  // P1's caption and pause alone are 6.5 s: the span is measured, not made up.
+  // P1's caption and pause alone are 2 s: the span is measured, not made up.
   const p1 = Number(/scene P1 ok (\d+) ms/.exec(run.log)[1])
-  assert.ok(p1 >= 6500, `P1 ran ${p1} ms, under its 6500 ms of fixed times`)
+  assert.ok(p1 >= 2000, `P1 ran ${p1} ms, under its 2000 ms of fixed times`)
 })
 
 contractTest('metric 1: --profile persists: scene 2, a new launch, sees scene 1\'s session; a fresh profile does not', async () => {
@@ -172,7 +174,7 @@ contractTest('metric 1: --profile persists: scene 2, a new launch, sees scene 1\
   // Control: P2 alone with an empty profile times out.
   const fresh = await production(['--scene', 'P2'], { base: s.url, profile: profileDir() })
   assert.equal(fresh.code, 1, fresh.stderr)
-  assert.match(fresh.log, /scene P2 FAILED: step 1 \(waitUntil\) failed: timeout after 5 s waiting for #signed-in/)
+  assert.match(fresh.log, /scene P2 FAILED: step 1 \(waitUntil\) failed: timeout after 2 s waiting for #signed-in/)
 })
 
 // ---- metric line 2: waitUntil ----
