@@ -129,6 +129,9 @@ export const EVALUATORS = {
     const kind = rule.kinds.find((k) => (facts.runningKinds || []).includes(k))
     return kind ? { reason: `a ${kind} run is in progress` } : null
   },
+  // HZ-1048: decideAcceptGate's wait on a GitHub request for changes.
+  'g13.pr_changes_requested': (rule, facts) =>
+    facts.prReview === rule.prReview ? { reason: 'a reviewer requested changes on GitHub' } : null,
   'g13.conflicts': (rule, facts) =>
     facts.mergeable === rule.mergeable ? { reason: 'the PR does not merge cleanly' } : null,
   'g13.approve': (rule, facts) =>

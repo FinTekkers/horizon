@@ -26,6 +26,8 @@ export { BACKENDS, DEFAULT_BACKEND, isBackend }
 export { githubTestHooks } from './github.js'
 // HZ-983: GitHub's compare, for app.js's attempts timeline (see backends/github.js).
 export { compareFiles } from './github.js'
+// HZ-1048: GitHub's PR review re-read, for app.js's pull_request_review webhook.
+export { refreshPrReviews } from './github.js'
 // HO-873: GitHub's request headers, for tokenCheck.js, which only ever checks
 // a GitHub token against GitHub's API, so need not import github.js for them.
 export { ghHeaders } from './github.js'

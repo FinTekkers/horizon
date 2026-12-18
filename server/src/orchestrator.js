@@ -4453,11 +4453,18 @@ async function completeClaimedFarmRun(runId, { summary, patch, artifacts, job_vi
   } else if (typeof artifacts?.branch === 'string' && hasGithubIssue(item)) {
     try {
       const pr = await forRepo(item.repo).review.createPrFromBranch(item, artifacts.branch, { manualChecks })
-      db.prepare("UPDATE work_item SET pr = ?, pr_url = ?, updated_at = datetime('now') WHERE id = ?").run(
-        pr.number,
-        pr.html_url,
-        id,
-      )
+      // HZ-1048: a new PR number starts with no GitHub review and no conflict
+      // noted (SET reads the row's old pr). merged_at is left as it is on
+      // purpose: an earlier PR merged on GitHub already released dependents.
+      db.prepare(
+        `UPDATE work_item SET pr = ?, pr_url = ?,
+           pr_review_state = CASE WHEN pr IS ? THEN pr_review_state END,
+           pr_review_by = CASE WHEN pr IS ? THEN pr_review_by END,
+           pr_review_id = CASE WHEN pr IS ? THEN pr_review_id END,
+           pr_review_at = CASE WHEN pr IS ? THEN pr_review_at END,
+           pr_conflict_noted_at = CASE WHEN pr IS ? THEN pr_conflict_noted_at END,
+           updated_at = datetime('now') WHERE id = ?`,
+      ).run(pr.number, pr.html_url, pr.number, pr.number, pr.number, pr.number, pr.number, id)
       text = `${text} — opened PR #${pr.number}${artifacts.files_changed ? ` (${artifacts.files_changed})` : ''}`.slice(0, 700)
     } catch (err) {
       return failFarmRun(runId, `code pushed to ${artifacts.branch} but the PR could not be opened: ${err.message}`)

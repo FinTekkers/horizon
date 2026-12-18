@@ -3293,6 +3293,8 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
     pr: row.pr,
     pr_url: row.pr_url,
     pr_mergeable: row.pr_mergeable == null ? null : !!row.pr_mergeable,
+    // HZ-1048: the GitHub review decision on the PR, or null for none.
+    pr_review: row.pr_review_state ? { state: row.pr_review_state, by: row.pr_review_by ?? null, at: row.pr_review_at ?? null } : null,
     release_tag: row.release_tag,
     release_url: row.release_url,
     deploy_queue: deployQueueStateFor(row.id),
@@ -4727,6 +4729,70 @@ export function markMerged(id) {
   if (result.changes === 0) return false
   notify()
   wakeDependents(id)
+  return true
+}
+
+// HZ-1048: the item whose PR on `repo` is `pr`, at any step — { id, cursor,
+// kind, abandoned_at } — or null. For the GitHub webhook and
+// github.handlePrStateChange, so both find an item the same way.
+export function itemByPr(repo, pr) {
+  return db.prepare('SELECT id, cursor, kind, abandoned_at FROM work_item WHERE repo = ? AND pr = ?').get(repo, pr) ?? null
+}
+
+// HZ-1048: whether GitHub may write PR facts onto the item: it exists, is
+// neither closed nor abandoned, is not a read-only import, and `pr` is still
+// its PR. Returns the item, or null.
+function openItemForPr(id, pr) {
+  const it = getItem(id)
+  if (!it || isImportedItem(id) || isClosed(it) || isAbandoned(it) || it.pr !== pr) return null
+  return it
+}
+
+const GITHUB_ACTOR = { who: 'GitHub', color: '#2A2A2E', initials: 'GH' }
+
+// HZ-1048: records the GitHub review decision on the item's PR
+// (github.prReviewDecision; github.refreshPrReviews is the only caller). The
+// same state and review id again writes nothing; a change writes the four
+// columns and one event. A review never moves the item and never merges: an
+// approval is not Accept the code. Returns whether it wrote.
+export function recordPrReview(id, pr, { state = null, by = null, reviewId = null, at = null } = {}) {
+  const it = openItemForPr(id, pr)
+  if (!it) return false
+  const row = db.prepare('SELECT pr_review_state, pr_review_id FROM work_item WHERE id = ?').get(id)
+  if ((row.pr_review_state ?? null) === state && (row.pr_review_id ?? null) === reviewId) return false
+  db.prepare(`UPDATE work_item SET pr_review_state = ?, pr_review_by = ?, pr_review_id = ?, pr_review_at = ?, ${touch} WHERE id = ?`).run(
+    state,
+    by,
+    reviewId,
+    at,
+    id,
+  )
+  const text =
+    state === 'approved'
+      ? `PR #${pr} was approved on GitHub by @${by}`
+      : state === 'changes_requested'
+        ? `@${by} requested changes on PR #${pr} on GitHub`
+        : `the GitHub review on PR #${pr} was dismissed`
+  addEvent(id, { ...GITHUB_ACTOR, text })
+  notify()
+  return true
+}
+
+// HZ-1048: the item's PR was merged on GitHub before the item reached Accept
+// the code (github.handlePrStateChange is the only caller). Records merged_at
+// — which wakes its dependents — and one event, the first time only. The
+// cursor and any running step are left alone: approveGateFromGithub approves
+// the gate when the item gets there. Known gap: a fix pass pushed after this
+// merge never reaches the default branch, yet the gate is still approved.
+export function recordMergedOnGithub(id, pr) {
+  const it = openItemForPr(id, pr)
+  if (!it) return false
+  if (!markMerged(id)) return false
+  addEvent(id, {
+    ...GITHUB_ACTOR,
+    text: `PR #${pr} was merged on GitHub while the item was at ${STEPS[it.cursor]?.label ?? `step ${it.cursor}`}; Accept the code will be approved when it gets there`,
+  })
+  notify()
   return true
 }
 

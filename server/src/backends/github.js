@@ -73,6 +73,7 @@ import {
   readArtifactBlob,
   readArtifacts,
   refreshPrMergeable,
+  refreshPrReviews,
   refreshPrScreenshots,
   removeArtifacts,
   screenshotsSection,
@@ -199,3 +200,8 @@ export const githubTestHooks = Object.freeze({ setPrStateForTest, setScreenshotS
 // compare API. Read-only and GitHub-only, so not an adapter group either: an
 // item on another backend shows its attempts without diffs.
 export { compareFiles }
+
+// HZ-1048: the re-read a pull_request_review webhook triggers. GitHub-only and
+// not on the Review port (test/contracts/review.contract.mjs): an sl review
+// has no GitHub reviews, and the webhook route only calls it for a GitHub repo.
+export { refreshPrReviews }

@@ -1054,6 +1054,9 @@ button { font-family: var(--font-sans); }
   font: 700 11px var(--font-sans); border-radius: 20px; padding: 4px 10px;
 }
 .status-pill__dot { width: 6px; height: 6px; border-radius: 50%; }
+/* HZ-1048: the GitHub review badge beside PR #n in the item header. */
+.status-pill--gh-approved { background: var(--success-bg); color: var(--success-ink); }
+.status-pill--gh-changes { background: var(--danger-bg); color: var(--danger-ink); }
 
 /* Dependency badges (HZ-95) — independent of StatusPill so Blocked/Paused/
    Queued never collapse into one indicator. --danger reads as "blocked" the
@@ -2107,6 +2110,10 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   background: var(--danger-bg-soft); border: 1px solid var(--danger-border-soft); border-radius: 10px;
   font: 600 12.5px var(--font-sans); color: var(--danger-ink);
 }
+/* HZ-1048: the GitHub changes-requested line reuses the conflict banner's
+   shape; it blocks nothing. */
+.step-card__conflict--review { gap: 8px; }
+.step-card__conflict--review svg { flex-shrink: 0; }
 /* HZ-710: the findings "Accept despite review findings" accepts despite. */
 .step-card__findings { flex-basis: 100%; margin: 0; padding-left: 18px; font-weight: 500; overflow-wrap: anywhere; }
 

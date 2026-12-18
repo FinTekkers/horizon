@@ -77,7 +77,7 @@ import { PERSONAS } from './personas.js'
 import { BACKENDS, DEFAULT_BACKEND } from './backends/names.js'
 import { repoLinks } from './links.js'
 import { hasGithubIssue, hasTrackerRef, trackerRefText } from './trackerRefs.js'
-import { backendOf, compareFiles, forItem, forKind, forRepo, githubTestHooks, screenshotPublisherFor } from './backends/index.js'
+import { backendOf, compareFiles, forItem, forKind, forRepo, githubTestHooks, refreshPrReviews, screenshotPublisherFor } from './backends/index.js'
 import * as definitions from './definitions.js'
 import * as visualPages from './visualPages.js'
 import * as projectDefinitions from './projectDefinitions.js'
@@ -7261,6 +7261,19 @@ export function buildApp({
       const intoDefault = pr.base?.ref === forRepo(repoFullName).vcs.defaultBranchOf(repoFullName)
       if (pr.merged && intoDefault && store.listRepos().some((r) => r.repo === repoFullName)) {
         autoResolve.noteMainMoved(repoFullName, { prs: [pr.number], sha: pr.merge_commit_sha ?? null })
+      }
+    }
+    // HZ-1048: a review submitted or dismissed on GitHub. The delivery only
+    // triggers a re-read of the PR's review list, never awaited: the reply is
+    // 204 whatever GitHub answers, and a failed read is only logged.
+    const reviewAction = request.body?.action
+    if (event === 'pull_request_review' && (reviewAction === 'submitted' || reviewAction === 'dismissed') && request.body?.pull_request && repoFullName && onGithub) {
+      const prNumber = request.body.pull_request.number
+      const item = Number.isInteger(prNumber) ? store.itemByPr(repoFullName, prNumber) : null
+      if (item) {
+        refreshPrReviews(item.id, repoFullName, prNumber).catch((err) =>
+          request.log.warn(`could not read reviews on ${repoFullName} PR #${prNumber}: ${err.message}`),
+        )
       }
     }
     // HZ-425: the repo's default branch changed on GitHub. Only an edit that
