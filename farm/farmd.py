@@ -37,7 +37,7 @@ from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
 from .task_files import read_launchable_task
 from .vcs import sl as sl_vcs
-from .agent_runner import AgentError, assert_provider_auth
+from .agent_runner import AgentError, assert_provider_auth, provider_overview
 from .config import (
     FARM_PORT,
     HORIZON_URL,
@@ -2005,9 +2005,21 @@ def farm_design():
     # the one design rounds are spawned from. Read-only, and never a 500: a
     # failure here must only blank that section.
     try:
-        return design_backend.status()
+        # HZ-1046: only this read refreshes the cached Studio liveness answer.
+        return design_backend.status(liveness=True)
     except Exception:
         return {"error": "design status unavailable"}
+
+
+@app.get("/farm/providers")
+def farm_providers():
+    # HZ-1046: Farm health's Agent models section — which providers farmd can
+    # run, by fixed reasons only, and its model-unavailable fallback order.
+    # Path lookups and env reads only; read-only, and never a 500.
+    try:
+        return provider_overview()
+    except Exception:
+        return {"error": "providers unavailable"}
 
 
 @app.get("/farm/features")

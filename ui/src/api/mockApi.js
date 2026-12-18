@@ -804,7 +804,7 @@ export async function getFarmHealth() {
   const now = Date.now()
   const ago = (s) => new Date(now - s * 1000).toISOString()
   const slot = (busy, limit, waiting = 0) => ({ busy, limit, waiting })
-  const service = (name, detail = null) => ({ name, unit: name, detail, state: 'active', up: true })
+  const service = (name, detail = null) => ({ name, unit: name, detail, state: 'active', up: true, installed: true })
   return {
     state: 'amber',
     reason: '1 step is waiting for a slot',
@@ -868,6 +868,13 @@ export async function getFarmHealth() {
       htmlReason: null,
       probe: { state: 'failed', checkedAt: ago(7200).slice(0, 19) + 'Z', label: "needs an org-visibility confirmation a headless run can't give", fresh: true },
       maxAgeS: 7 * 86400,
+      // HZ-1046: every tool's availability, and the cached Studio check.
+      tools: [
+        { tool: 'claude', available: false, code: 'claude_probe_failed' },
+        { tool: 'studio', available: false, code: 'studio_not_installed' },
+        { tool: 'html', available: true, code: null },
+      ],
+      studio: { state: 'not_installed', checkedAt: null },
       projectsStatus: 'ok',
       projects: [
         {
@@ -904,6 +911,40 @@ export async function getFarmHealth() {
     ],
     // HZ-1023: no default-provider notes with HORIZON_DEFAULT_PROVIDER unset.
     provider: { notes: [] },
+    // HZ-1046: Muse off on farmd only; chain skip unset on both.
+    models: {
+      status: 'ok',
+      chainSkip: { server: false, farm: false },
+      providers: [
+        {
+          name: 'claude',
+          label: 'Claude',
+          farm: { state: 'on', reason: null },
+          server: { state: 'on', reason: null },
+          models: [
+            { id: 'claude-opus-5-5', label: 'Opus 5.5', selectable: true, default: true, limitedUntil: null, lastRanAt: ago(600) },
+            { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', selectable: true, default: false, limitedUntil: ago(-3 * 3600), lastRanAt: ago(9000) },
+          ],
+        },
+        {
+          name: 'muse',
+          label: 'Muse',
+          farm: { state: 'off', reason: 'Muse is off: FARM_MUSE_BIN does not resolve to a runnable binary' },
+          server: { state: 'on', reason: null },
+          models: [{ id: 'muse-spark-1.3', label: 'Spark 1.3', selectable: true, default: false, limitedUntil: null, lastRanAt: null }],
+        },
+      ],
+      dispatchChain: [
+        { provider: 'claude', model: 'claude-opus-5-5', label: 'Claude · Opus 5.5', state: 'ready', reason: null, until: null, usedNow: true },
+        { provider: 'muse', model: 'muse-spark-1.3', label: 'Muse · Spark 1.3', state: 'farm-off', reason: 'Muse is off: FARM_MUSE_BIN does not resolve to a runnable binary', until: null, usedNow: false },
+        { provider: 'claude', model: 'claude-sonnet-5-5', label: 'Claude · Sonnet 5.5', state: 'limited', reason: null, until: ago(-3 * 3600), usedNow: false },
+      ],
+      modelFallback: [
+        { provider: 'claude', model: 'claude-opus-5-5', label: 'Claude · Opus 5.5', state: 'ready' },
+        { provider: 'claude', model: 'claude-sonnet-5-5', label: 'Claude · Sonnet 5.5', state: 'ready' },
+        { provider: 'muse', model: 'muse-spark-1.3', label: 'Muse · Spark 1.3', state: 'farm-off' },
+      ],
+    },
   }
 }
 

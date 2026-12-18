@@ -4,10 +4,14 @@
 //     still gets in;
 //   - an admin's body holds only allowlisted keys, at every depth, and a fake
 //     secret planted in every host, service, farmd and deploy input is absent;
-//   - the collector only runs `systemctl is-active …` (no sudo) and GETs
-//     farmd's /farm/status, (HZ-969) /farm/design and (HZ-1021)
-//     /farm/features with no body, and the route has no other method;
-//   - requests read the cache: they never collect.
+//   - the collector only runs `systemctl is-active …` and (HZ-1046)
+//     `systemctl show --property=LoadState --value …` (no sudo) and GETs
+//     farmd's /farm/status, (HZ-969) /farm/design, (HZ-1021) /farm/features
+//     and (HZ-1046) /farm/providers with no body, and the route has no other
+//     method;
+//   - requests read the cache: they never collect;
+//   - HZ-1046: a unit systemd has never heard of reads not installed and
+//     never turns the page red; a broken or stopped installed unit still does.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -65,6 +69,26 @@ const DESIGN_READING = {
     { tool: 'claude', code: 'claude_probe_failed', reason: SECRET },
     { tool: 'claude', code: SECRET, reason: SECRET },
   ],
+  // HZ-1046: every tool's availability; an unknown code or tool is dropped.
+  tools: [
+    { tool: 'claude', available: false, code: 'claude_probe_failed', reason: SECRET },
+    { tool: 'studio', available: false, code: SECRET },
+    { tool: 'html', available: true, code: null },
+    { tool: SECRET, available: true, code: null },
+  ],
+  studio: { state: 'refused', checkedAt: SECRET, message: SECRET },
+}
+
+// HZ-1046: farmd's /farm/providers, with values that must never reach the body.
+const PROVIDERS_READING = {
+  chainSkip: false,
+  env: { HORIZON_PROVIDERS_OFF: SECRET },
+  providers: [
+    { name: 'claude', state: 'on', reason: null, enforcesDenyRules: true, readsAddDirs: true, readsPluginDirs: true, path: SECRET },
+    { name: 'muse', state: 'off', reason: `Muse is off: /opt/${SECRET}/muse not found`, enforcesDenyRules: false },
+    { name: SECRET, state: 'off', reason: SECRET },
+  ],
+  modelFallback: ['claude:claude-opus-5-5', `claude:${SECRET}`, `${SECRET}:x`, 'muse:muse-spark-1.3'],
 }
 
 const calls = { exec: [], farm: [] }
@@ -79,12 +103,15 @@ const deps = {
   statfs: async () => ({ bsize: 4096, blocks: 1000, bfree: 400, bavail: 380 }),
   execProbe: async (cmd, args, timeoutMs) => {
     calls.exec.push({ cmd, args, timeoutMs })
+    // HZ-1046: systemctl show's real shape, a blank line between values.
+    if (args[0] === 'show') return { code: 0, stdout: `${UNITS.map(() => 'loaded').join('\n\n')}\n`, timedOut: false }
     const lines = UNITS.map(() => 'active')
     return { code: 0, stdout: `${lines.join('\n')}\n${SECRET}\n`, timedOut: false }
   },
   farmFetch: async (path, body, opts) => {
     calls.farm.push({ path, body, opts })
     if (path === '/farm/design') return DESIGN_READING
+    if (path === '/farm/providers') return PROVIDERS_READING
     return {
       status: 'running',
       since: new Date(NOW - 60 * 60 * 1000).toISOString(),
@@ -139,6 +166,13 @@ const deps = {
   designRounds: () => [
     { itemId: 'HZ-9', round: 1, kind: 'run', tool: 'html', fallbackFrom: 'studio', skipped: ['claude_probe_missing', SECRET], why: 'Design needed', at: '2026-10-23T09:30:00Z', brief: SECRET, createdBy: SECRET },
   ],
+  // HZ-1046: a usage limit on Opus, and when each model last finished a step.
+  modelLimits: () => new Map([['claude-opus-5-5', NOW + 60 * 60 * 1000]]),
+  lastRunByModel: () =>
+    new Map([
+      ['claude:claude-sonnet-5-5', '2026-10-23T09:10:00.000Z'],
+      ['muse:muse-spark-1.3', SECRET],
+    ]),
 }
 
 const get = (cookie) => app.inject({ method: 'GET', url: '/api/admin/farm-health', headers: { cookie } })
@@ -198,7 +232,7 @@ const SHAPE = {
     'uptimeS',
     'vcpus',
   ],
-  services: [['detail', 'name', 'state', 'unit', 'up']],
+  services: [['detail', 'installed', 'name', 'state', 'unit', 'up']],
   recent: [['at', 'kind', 'tag', 'target']],
   notDispatched: [['itemId', 'kind', 'message', 'step', 'title']],
   design: {
@@ -216,6 +250,25 @@ const SHAPE = {
     projects: [['definitions', 'design', 'file', 'label', 'labels', 'name', 'paths', 'repos']],
     roundsStatus: null,
     rounds: [['at', 'fallbackFrom', 'itemId', 'kind', 'round', 'skipped', 'tool', 'why']],
+    // HZ-1046
+    tools: [['available', 'code', 'tool']],
+    studio: ['checkedAt', 'state'],
+  },
+  // HZ-1046: Agent models.
+  models: {
+    status: null,
+    chainSkip: ['farm', 'server'],
+    providers: [
+      {
+        name: null,
+        label: null,
+        farm: ['reason', 'state'],
+        server: ['reason', 'state'],
+        models: [['default', 'id', 'label', 'lastRanAt', 'limitedUntil', 'selectable']],
+      },
+    ],
+    dispatchChain: [['label', 'model', 'provider', 'reason', 'state', 'until', 'usedNow']],
+    modelFallback: [['label', 'model', 'provider', 'state']],
   },
   features: [['home', 'id', 'name', 'offState', 'process', 'reason', 'state', 'switch', 'whenOff']],
   // HZ-1023: a list of strings.
@@ -311,6 +364,27 @@ test("an admin's response holds only allowlisted keys, at every depth, and no pl
   assert.deepEqual(body.design.projects[0].repos, ['FinTekkers/horizon'])
   assert.deepEqual(body.design.rounds[0], { itemId: 'HZ-9', round: 1, kind: 'run', tool: 'html', fallbackFrom: 'studio', skipped: ['claude_probe_missing'], why: 'Design needed', at: '2026-10-23T09:30:00Z' })
   assert.deepEqual(body.design.skipped, [{ tool: 'claude', code: 'claude_probe_failed' }])
+  // HZ-1046: known tools and codes only, a known studio state, no planted time.
+  assert.deepEqual(body.design.tools, [
+    { tool: 'claude', available: false, code: 'claude_probe_failed' },
+    { tool: 'studio', available: false, code: null },
+    { tool: 'html', available: true, code: null },
+  ])
+  assert.deepEqual(body.design.studio, { state: 'refused', checkedAt: null })
+  // Declared names only; farmd's own reason text is replaced by a fixed one.
+  assert.equal(body.models.status, 'ok')
+  assert.deepEqual(body.models.providers.map((p) => [p.name, p.farm.state, p.farm.reason]), [
+    ['claude', 'on', null],
+    ['muse', 'off', 'off on farmd'],
+  ])
+  assert.deepEqual(body.models.modelFallback.map((e) => [e.provider, e.model, e.state]), [
+    ['claude', 'claude-opus-5-5', 'ready'],
+    ['muse', 'muse-spark-1.3', 'farm-off'],
+  ])
+  const opus = body.models.providers[0].models.find((m) => m.id === 'claude-opus-5-5')
+  assert.equal(opus.limitedUntil, new Date(NOW + 60 * 60 * 1000).toISOString())
+  assert.equal(body.models.providers[0].models.find((m) => m.id === 'claude-sonnet-5-5').lastRanAt, '2026-10-23T09:10:00.000Z')
+  assert.equal(body.models.providers[1].models.find((m) => m.id === 'muse-spark-1.3').lastRanAt, null)
 })
 
 test('Running now plus agent-lane check-slot waiters equals the agents-busy count (HZ-574)', async () => {
@@ -402,18 +476,23 @@ test('a pre-merge run waiting for a capacity slot is listed once, as Pre-merge c
   assert.equal(body.waitingCount, 2)
 })
 
-test('the collector only runs systemctl is-active and only GETs /farm/status, /farm/design and /farm/features', async () => {
+test('the collector runs exactly two systemctl commands and four farmd GETs per collection (HZ-1046 criterion 4)', async () => {
+  calls.exec.length = 0
+  calls.farm.length = 0
   await farmHealth.refreshFarmHealth(deps)
-  assert.ok(calls.exec.length > 0)
+  assert.deepEqual(
+    calls.exec.map((c) => [c.cmd, ...c.args.slice(0, c.args[0] === 'show' ? 3 : 1)]),
+    [
+      ['systemctl', 'is-active'],
+      ['systemctl', 'show', '--property=LoadState', '--value'],
+    ],
+  )
   for (const c of calls.exec) {
-    assert.equal(c.cmd, 'systemctl')
-    assert.equal(c.args[0], 'is-active')
-    assert.deepEqual(c.args.slice(1), UNITS.map((u) => u.unit))
-    assert.ok(!c.args.includes('sudo'))
+    assert.deepEqual(c.args.slice(c.args[0] === 'show' ? 3 : 1), UNITS.map((u) => u.unit))
+    assert.ok(!c.args.includes('sudo') && c.cmd !== 'sudo')
     assert.ok(c.timeoutMs > 0, 'systemctl runs under a timeout')
   }
-  assert.ok(calls.farm.length > 0)
-  assert.deepEqual([...new Set(calls.farm.map((c) => c.path))].sort(), ['/farm/design', '/farm/features', '/farm/status'])
+  assert.deepEqual(calls.farm.map((c) => c.path).sort(), ['/farm/design', '/farm/features', '/farm/providers', '/farm/status'])
   for (const c of calls.farm) {
     // farmFetch sends a GET exactly when body is undefined.
     assert.equal(c.body, undefined)
@@ -584,4 +663,76 @@ test('HZ-1023 guardrail 1: unset on both sides, no notes and the same overall st
   const { body } = await bodyFor(withDefaults(UNSET, UNSET))
   assert.deepEqual(body.provider.notes, [])
   assert.deepEqual([body.state, body.reason], [before.state, before.reason])
+})
+
+// ---- HZ-1046: units this host does not have ----
+
+// is-active says `inactive` for a stopped unit and for one systemd has never
+// heard of; LoadState tells them apart.
+const withUnits = (activeOf, loadOf, { loadCode = 0, loadStdout } = {}) => ({
+  ...deps,
+  execProbe: async (cmd, args) => {
+    if (args[0] === 'show') {
+      if (loadCode == null) throw new Error('systemctl: not found')
+      return { code: loadCode, stdout: loadStdout ?? `${UNITS.map((u) => loadOf(u.unit)).join('\n\n')}\n`, timedOut: false }
+    }
+    return { code: 3, stdout: `${UNITS.map((u) => activeOf(u.unit)).join('\n')}\n`, timedOut: false }
+  },
+})
+const BOX = new Set(farmHealth.BOX_UNITS.map((u) => u.unit))
+const greenFarm = (d) => ({ ...d, activeRuns: () => [], farmFetch: async (path, body, opts) => {
+  const raw = await deps.farmFetch(path, body, opts)
+  return path === '/farm/status' ? { ...raw, checks: { busy: 0, limit: 2, waiting: [], holders: [] } } : raw
+} })
+
+test('HZ-1046 criterion 1: the four box units not found give green, listed not installed', async () => {
+  await farmHealth.refreshFarmHealth(greenFarm(withUnits((u) => (BOX.has(u) ? 'inactive' : 'active'), (u) => (BOX.has(u) ? 'not-found' : 'loaded'))))
+  const res = await get(admin.cookie)
+  const body = res.json()
+  assert.equal(body.state, 'green', body.reason)
+  const box = body.services.filter((s) => farmHealth.BOX_UNITS.some((u) => u.unit === s.unit))
+  assert.equal(box.length, 4)
+  for (const s of box) assert.deepEqual([s.state, s.up, s.installed], ['not-installed', false, false], s.unit)
+  for (const s of body.services.filter((r) => !BOX.has(r.unit))) assert.equal(s.installed, true, s.unit)
+})
+
+test('HZ-1046 criterion 2: an installed inactive unit still turns the page red', async () => {
+  const snapshot = await farmHealth.collectOnce(
+    greenFarm(withUnits((u) => (BOX.has(u) || u === 'fintekkers-ui' ? 'inactive' : 'active'), (u) => (BOX.has(u) ? 'not-found' : 'loaded'))),
+  )
+  assert.equal(snapshot.state, 'red')
+  assert.equal(snapshot.reason, 'fintekkers-ui is down')
+  assert.equal(snapshot.services.find((s) => s.unit === 'fintekkers-ui').installed, true)
+})
+
+test('HZ-1046 guardrail 4: masked, error and bad-setting units stay installed and read down', async () => {
+  for (const load of ['masked', 'error', 'bad-setting']) {
+    const snapshot = await farmHealth.collectOnce(greenFarm(withUnits((u) => (u === 'nginx' ? 'inactive' : 'active'), (u) => (u === 'nginx' ? load : 'loaded'))))
+    const row = snapshot.services.find((s) => s.unit === 'nginx')
+    assert.deepEqual([row.installed, row.state, row.up], [true, 'inactive', false], load)
+    assert.equal(snapshot.state, 'red', load)
+    assert.equal(snapshot.reason, 'nginx is down', load)
+  }
+})
+
+test('HZ-1046 criterion 3: a short, long or failed LoadState answer marks no unit', async () => {
+  const notFound = UNITS.map(() => 'not-found')
+  const cases = {
+    short: { loadStdout: `${notFound.slice(1).join('\n\n')}\n` },
+    long: { loadStdout: `${[...notFound, 'not-found'].join('\n\n')}\n` },
+    failed: { loadCode: null },
+  }
+  for (const [name, opts] of Object.entries(cases)) {
+    const snapshot = await farmHealth.collectOnce(greenFarm(withUnits((u) => (u === 'nginx' ? 'inactive' : 'active'), () => 'not-found', opts)))
+    assert.ok(snapshot.services.every((s) => s.installed === true), name)
+    assert.equal(snapshot.reason, 'nginx is down', name)
+  }
+})
+
+test('HZ-1046: parseLoadState reads real systemctl show output, blank lines and all', () => {
+  const rows = [{ unit: 'a' }, { unit: 'b' }, { unit: 'c' }]
+  assert.deepEqual([...farmHealth.parseLoadState('loaded\n\nnot-found\n\nmasked\n', rows)], ['b'])
+  assert.deepEqual([...farmHealth.parseLoadState('loaded\n\nnot-found\n', rows)], [])
+  assert.deepEqual([...farmHealth.parseLoadState('not-found\n\nnot-found\n\nnot-found\n\nnot-found\n', rows)], [])
+  assert.deepEqual([...farmHealth.parseLoadState(undefined, rows)], [])
 })

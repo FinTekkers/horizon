@@ -86,6 +86,10 @@ const LITERALS_ALLOWED = {
   // skipped. That status is written to <outputDir>/manifest.json and the
   // check-metrics record, never relayed to the server as a failure reason.
   'farm/screenshot_runner.py': 'declares the screenshot manifest status "timeout" — a per-shot status, not a failure reason',
+  // HZ-1046: Farm health's cached Studio liveness answer is one of
+  // STUDIO_STATES (domain/js/designCanvas.js STUDIO_LIVENESS_TEXT's keys),
+  // shown on the Design steps card, never relayed as a step failure reason.
+  'farm/design_backend.py': 'declares the Studio liveness state "timeout" — a Farm health display state, not a failure reason',
 }
 
 function patternFor(id) {

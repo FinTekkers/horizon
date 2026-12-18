@@ -116,7 +116,14 @@ def enforces_deny_rules(override: str | None) -> bool:
 MODEL_OVERRIDE_ENV = "FARM_MODEL_OVERRIDE"
 
 
+# HZ-1046: set while provider_overview() walks the fallback order, so a Farm
+# health read never logs a "model unavailable" line no refusal caused.
+_LOG_QUIET: contextvars.ContextVar[bool] = contextvars.ContextVar("agent_runner_log_quiet", default=False)
+
+
 def _log(msg: str) -> None:
+    if _LOG_QUIET.get():
+        return
     print(f"[agent_runner] {msg}", flush=True)
 
 
@@ -319,6 +326,70 @@ def _skip_off_providers(candidates: list[tuple[str, str]], skipped: set | None) 
             logged.add(candidate[0])
             _log(f"model unavailable: skipped {candidate[0]} ({state['reason']})")
     return kept
+
+
+# ---- HZ-1046: what Farm health shows about providers (read-only) ----
+
+MODEL_FALLBACK_CAP = 30
+PROVIDERS_UNAVAILABLE = "providers unavailable"
+
+
+def _model_fallback() -> list[str]:
+    """The order a default, unlocked call with no tool limits walks after a
+    model-unavailable refusal, as "<provider>:<model>". Entry 0 is the head:
+    the resolved default provider and the model a plain call runs there.
+    Each hop is _next_unavailable_candidate() from the model just tried, with
+    `tried` (and each hop's skipped candidates) growing, as run_agent()
+    recurses. Capped at MODEL_FALLBACK_CAP entries. The walk logs nothing."""
+    provider = config.default_provider().provider
+    model = resolve_model("eng") if provider == DEFAULT_PROVIDER else domain_providers.default_model(provider)
+    if model is None:
+        return []
+    order = [(provider, model)]
+    tried = {(provider, model)}
+    token = _LOG_QUIET.set(True)
+    try:
+        while len(order) < MODEL_FALLBACK_CAP:
+            skipped: set = set()
+            nxt = _next_unavailable_candidate(provider, model, False, frozenset(tried), skipped=skipped)
+            if nxt is None:
+                break
+            tried |= skipped
+            tried.add(nxt)
+            order.append(nxt)
+            provider, model = nxt
+    finally:
+        _LOG_QUIET.reset(token)
+    return [f"{p}:{m}" for p, m in order]
+
+
+def provider_overview() -> dict:
+    """GET /farm/providers: each catalogue provider, in domain/providers.json
+    order, with whether this box can run it (HORIZON_PROVIDERS_OFF or the
+    provider's own unavailable_reason() hook; the reason is a fixed sentence,
+    never a path or an env value), the three flags the fallback filters on,
+    whether HORIZON_CHAIN_SKIP_UNAVAILABLE is set, and _model_fallback().
+    Path lookups and env reads only: no provider CLI starts. Never raises: any
+    failure answers {"error": PROVIDERS_UNAVAILABLE}."""
+    try:
+        providers = []
+        for name in domain_providers.PROVIDERS:
+            module = _PROVIDERS.get(name)
+            listed = provider_registry.provider_state(name)
+            reason = listed["reason"] if listed["state"] == provider_registry.PROVIDER_OFF else _unavailable_reason(module)
+            providers.append(
+                {
+                    "name": name,
+                    "state": provider_registry.PROVIDER_OFF if reason else provider_registry.PROVIDER_ON,
+                    "reason": reason,
+                    "enforcesDenyRules": bool(getattr(module, "ENFORCES_DENY_RULES", False)),
+                    "readsAddDirs": bool(getattr(module, "READS_ADD_DIRS", False)),
+                    "readsPluginDirs": bool(getattr(module, "READS_PLUGIN_DIRS", False)),
+                }
+            )
+        return {"chainSkip": provider_registry.chain_skip_enabled(), "providers": providers, "modelFallback": _model_fallback()}
+    except Exception:
+        return {"error": PROVIDERS_UNAVAILABLE}
 
 
 # ---- usage meter (HZ-550) ----

@@ -2047,6 +2047,22 @@ export function markModelLimited(provider, model, resetAtIso, note = null) {
 }
 
 // model id -> reset in epoch ms, for every limit still active at nowMs.
+// HZ-1046: when each model last finished a step, as a Map from
+// "<provider>:<model>" to an ISO time. Farm health's Agent models table.
+const selectLastRunByModel = db.prepare(
+  "SELECT provider, model, MAX(ended_at) AS at FROM step_run WHERE status = 'done' AND model IS NOT NULL GROUP BY provider, model",
+)
+
+export function lastRunByModel() {
+  const out = new Map()
+  for (const row of selectLastRunByModel.all()) {
+    if (typeof row.provider !== 'string' || typeof row.at !== 'string') continue
+    const ms = msOf(row.at)
+    if (Number.isFinite(ms)) out.set(`${row.provider}:${row.model}`, new Date(ms).toISOString())
+  }
+  return out
+}
+
 export function activeModelLimits(nowMs) {
   const limits = new Map()
   for (const row of selectModelLimits.all()) {

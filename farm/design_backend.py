@@ -32,6 +32,8 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
+import time
 from datetime import datetime, timezone
 from typing import NamedTuple
 
@@ -341,14 +343,115 @@ def claude_skip(now: datetime | None = None) -> tuple[str, str] | None:
     return _PROBE_SKIP_CODES.get(probe["state"], SKIP_PROBE_STALE), _claude_reason(probe)
 
 
-def status(now: datetime | None = None) -> dict:
+# ---- HZ-1046: every tool's availability, and whether Studio answers ----
+
+# The cached Studio liveness answer's states (domain/js/designCanvas.js
+# STUDIO_LIVENESS_TEXT has one key per state, pinned by
+# farm/tests/test_design_backend.py).
+STUDIO_ANSWERS = "answers"
+STUDIO_REFUSED = "refused"
+STUDIO_TIMED_OUT = "timeout"
+STUDIO_NOT_INSTALLED = "not_installed"
+STUDIO_UNCHECKED = "unchecked"
+STUDIO_STATES = (STUDIO_ANSWERS, STUDIO_REFUSED, STUDIO_TIMED_OUT, STUDIO_NOT_INSTALLED, STUDIO_UNCHECKED)
+STUDIO_LIVENESS_TTL_S = 300
+STUDIO_LIVENESS_TIMEOUT_S = 10
+LIVENESS_LOG_MAX_CHARS = 300
+
+# {"state", "checkedAt", "at"}: the last refresh's answer, or None before one.
+_liveness: dict | None = None
+_liveness_lock = threading.Lock()
+_liveness_thread: threading.Thread | None = None
+
+
+def tool_states(now: datetime | None = None, html_ready: bool | None = None) -> list[dict]:
+    """Every WATERFALL tool, in order, with whether it can run on this box
+    whatever the waterfall reached, and its SKIP_CODES code when it can't.
+    `html` has no code: htmlReason already says why."""
+    out = []
+    for tool in WATERFALL:
+        if tool == HTML:
+            ready = html_availability()[0] if html_ready is None else html_ready
+            out.append({"tool": HTML, "available": ready, "code": None})
+            continue
+        skip = _waterfall_skip(tool, now)
+        out.append({"tool": tool, "available": skip is None, "code": skip[0] if skip else None})
+    return out
+
+
+def _refresh_liveness() -> str:
+    """One `meta studio.system rules` read under STUDIO_LIVENESS_TIMEOUT_S: a
+    read of build rules, never a canvas write. Studio's own words go to the
+    farm log only, scrubbed; the answer is one of STUDIO_STATES."""
+    try:
+        design_canvas.system_rules(timeout_s=STUDIO_LIVENESS_TIMEOUT_S)
+        return STUDIO_ANSWERS
+    except design_canvas.StudioMissing as exc:
+        state, error = STUDIO_NOT_INSTALLED, exc
+    except design_canvas.StudioError as exc:
+        state, error = (STUDIO_TIMED_OUT if "timed out" in str(exc) else STUDIO_REFUSED), exc
+    except Exception as exc:  # whatever went wrong, Studio did not answer
+        state, error = STUDIO_REFUSED, exc
+    print(f"[design_backend] Studio liveness: {state}: {scrub(str(error))[:LIVENESS_LOG_MAX_CHARS]}", flush=True)
+    return state
+
+
+def _run_liveness(refresh, clock) -> None:
+    global _liveness
+    try:
+        state = refresh()
+    except Exception:
+        state = STUDIO_REFUSED
+    if state not in STUDIO_STATES:
+        state = STUDIO_REFUSED
+    with _liveness_lock:
+        _liveness = {"state": state, "checkedAt": _now(), "at": clock()}
+
+
+def studio_liveness(*, start: bool = True, clock=time.time, refresh=None) -> dict:
+    """{"state", "checkedAt"}: the cached answer to whether Studio answers a
+    read, for Farm health only (resolve() still picks Studio on
+    design_canvas.tool_available() alone). Never waits: when the cache is
+    missing or older than STUDIO_LIVENESS_TTL_S, and `start` is set, it starts
+    one daemon thread to refresh it — never a second while one runs — and
+    answers the old value, or `unchecked`. With no `meta` on the PATH it
+    answers `not_installed` and starts nothing."""
+    global _liveness_thread
+    if not design_canvas.tool_available():
+        return {"state": STUDIO_NOT_INSTALLED, "checkedAt": None}
+    with _liveness_lock:
+        cached = _liveness
+        stale = cached is None or clock() - cached["at"] >= STUDIO_LIVENESS_TTL_S
+        running = _liveness_thread is not None and _liveness_thread.is_alive()
+        if start and stale and not running:
+            _liveness_thread = threading.Thread(
+                target=_run_liveness, args=(refresh or _refresh_liveness, clock), name="studio-liveness", daemon=True
+            )
+            _liveness_thread.start()
+    if cached is None:
+        return {"state": STUDIO_UNCHECKED, "checkedAt": None}
+    return {"state": cached["state"], "checkedAt": cached["checkedAt"]}
+
+
+def status(now: datetime | None = None, *, liveness: bool = False) -> dict:
     """GET /farm/design: the pinned tool (or "waterfall"), the tool rounds use
     and each tool skipped before it (resolve() itself, so the page can't
     disagree with a round), the probe record and whether a Horizon page could
-    be drawn. Reads only: never runs the probe, starts `meta` or writes a file."""
+    be drawn. HZ-1046: plus every tool's availability (`tools`) and the
+    cached Studio liveness answer (`studio`). Reads only: never runs the
+    probe or writes a file. Only with `liveness` (the /farm/design route) may
+    it start the one background `meta studio.system rules` read that
+    refreshes `studio`; it never waits for it."""
     probe = _probe_status(now or datetime.now(timezone.utc))
     html_ready, html_reason = html_availability()
-    body = {"probe": probe, "maxAgeS": PROBE_MAX_AGE_S, "htmlReady": html_ready, "htmlReason": html_reason}
+    body = {
+        "probe": probe,
+        "maxAgeS": PROBE_MAX_AGE_S,
+        "htmlReady": html_ready,
+        "htmlReason": html_reason,
+        "tools": tool_states(now, html_ready),
+        "studio": studio_liveness(start=liveness),
+    }
     try:
         picked = chosen()
         resolved = resolve() if now is None else resolve(now)

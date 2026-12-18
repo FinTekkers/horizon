@@ -172,3 +172,57 @@ test('guardrail 4: the waterfall’s skips keep only known codes and never farmd
   })
   assert.deepEqual(recentDesignRounds()[0].skipped, ['claude_probe_stale', 'studio_not_installed'])
 })
+
+// ---- HZ-1046: every tool's availability and the Studio liveness answer ----
+
+const READING = { chosen: 'waterfall', tool: 'claude', fallbackFrom: null, skipped: [], reason: null, htmlReady: true, htmlReason: null, probe: { state: 'passed' }, maxAgeS: 604800 }
+
+test('HZ-1046: designOf passes known tools, codes and Studio states in waterfall order', () => {
+  const d = farmHealth.designOf(
+    {
+      ...READING,
+      tools: [
+        { tool: 'html', available: true, code: null },
+        { tool: 'studio', available: false, code: 'studio_not_installed' },
+        { tool: 'claude', available: true, code: null },
+      ],
+      studio: { state: 'timeout', checkedAt: '2026-12-16T10:00:00Z' },
+    },
+    [],
+    [],
+  )
+  assert.deepEqual(d.tools, [
+    { tool: 'claude', available: true, code: null },
+    { tool: 'studio', available: false, code: 'studio_not_installed' },
+    { tool: 'html', available: true, code: null },
+  ])
+  assert.deepEqual(d.studio, { state: 'timeout', checkedAt: '2026-12-16T10:00:00Z' })
+  assert.deepEqual(farmHealth.toPublic({ design: d }).design.tools, d.tools, 'toPublic copies the same rows')
+})
+
+test('HZ-1046: unknown tools, codes, availability and Studio states read null or are dropped', () => {
+  const d = farmHealth.designOf(
+    {
+      ...READING,
+      tools: [
+        { tool: 'figma', available: true, code: null },
+        { tool: 'claude', available: 'yes', code: 'studio_not_installed' },
+        { tool: 'studio', available: false, code: 'made_up' },
+        { tool: 'studio', available: true, code: null },
+      ],
+      studio: { state: 'sleeping', checkedAt: 'yesterday at /home/ubuntu' },
+    },
+    [],
+    [],
+  )
+  assert.deepEqual(d.tools, [
+    { tool: 'claude', available: null, code: null },
+    { tool: 'studio', available: false, code: null },
+  ])
+  assert.deepEqual(d.studio, { state: null, checkedAt: null })
+  // An older farmd sends neither; farmd down reads null for both.
+  const old = farmHealth.designOf(READING, [], [])
+  assert.deepEqual([old.tools, old.studio], [null, null])
+  const down = farmHealth.designOf(null, [], [])
+  assert.deepEqual([down.tools, down.studio], [null, null])
+})

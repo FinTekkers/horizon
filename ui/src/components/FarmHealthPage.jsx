@@ -1,6 +1,8 @@
 import { useClockTick } from '../useClockTick'
 import { DETECT_TIMEOUT_MS, REASON_RAISED, reasonSlow } from '../../../domain/js/features.js'
-import { DESIGN_WATERFALL, SKIP_TEXT } from '../../../domain/js/designCanvas.js'
+import { DESIGN_WATERFALL, SKIP_TEXT, STUDIO_LIVENESS_TEXT, STUDIO_NOT_ANSWERING } from '../../../domain/js/designCanvas.js'
+import { dayTime } from './farmHealthFormat'
+import { AgentModels } from './FarmHealthAgentModels'
 
 // HZ-563: Farm health, for admins — the farm's slots, what is running and
 // waiting, the box and its services, and recent deploys and restarts. Laid
@@ -212,15 +214,6 @@ const CHOSEN_NAMES = { studio: 'Studio', claude: 'Claude', html: 'Horizon pages'
 const TOOL_NAMES = { studio: 'Studio', claude: 'Claude Design', html: 'Horizon pages' }
 const ROUND_TOOL_NAMES = { studio: 'Studio', claude: 'Claude Design', html: 'Horizon page' }
 const ROUND_RESULTS = { run: 'Ran', forced: 'Ran (forced)', skip: 'Skipped' }
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-// "22 Nov, 10:42 UTC", or null for a missing or bad time.
-function dayTime(iso, comma = ',') {
-  const ms = Date.parse(iso)
-  if (!Number.isFinite(ms)) return null
-  const d = new Date(ms)
-  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}${comma} ${d.toISOString().slice(11, 16)} UTC`
-}
 
 const maxAgeDays = (design) => Math.round((design.maxAgeS || 7 * 86400) / 86400)
 
@@ -240,6 +233,8 @@ function designBadge(design) {
   if (design.status !== 'ok') return ['muted', 'Unknown']
   if (design.chosen === 'invalid') return ['red', 'Design rounds fail']
   if (design.tool === 'html' && design.htmlReady === false) return ['red', "Horizon pages can't be drawn"]
+  // HZ-1046: advisory, from the cached Studio check; rounds still pick Studio.
+  if (design.tool === 'studio' && STUDIO_NOT_ANSWERING.includes(design.studio?.state)) return ['amber', 'Studio is not answering; design rounds may fail']
   if (design.chosen === 'waterfall') return design.tool === 'html' ? ['amber', 'On, drawing Horizon pages'] : ['green', `On, drawing with ${TOOL_NAMES[design.tool] || design.tool}`]
   if (design.fallbackFrom) return ['amber', `On, drawing Horizon pages instead of ${TOOL_NAMES[design.fallbackFrom]}`]
   return ['green', `On, drawing with ${TOOL_NAMES[design.tool] || design.tool}`]
@@ -253,6 +248,28 @@ function Ticked({ text }) {
 }
 
 const skipNames = (skipped) => skipped.map((s) => ROUND_TOOL_NAMES[s.tool] || s.tool).join(' and ')
+
+// HZ-1046: farmd's row for one tool from `design.tools`, or null (an older farmd).
+const toolRow = (design, tool) => (Array.isArray(design.tools) ? design.tools.find((t) => t.tool === tool) || null : null)
+const LIVE_STATES = new Set(['answers', ...STUDIO_NOT_ANSWERING])
+
+// The cached Studio check, as " · <state> (checked <time>)", when Studio answered or refused.
+function studioCheck(design) {
+  const { state, checkedAt } = design.studio || {}
+  if (!LIVE_STATES.has(state)) return ''
+  const at = dayTime(checkedAt)
+  return ` · ${STUDIO_LIVENESS_TEXT[state]}${at ? ` (checked ${at})` : ''}`
+}
+
+// Whether a tool can run on this box, as [canRun, detail]: the detail follows
+// "can run here" or "can't run here". Null when farmd sent no tools.
+function toolAvailability(design, tool) {
+  const row = toolRow(design, tool)
+  if (!row || typeof row.available !== 'boolean') return null
+  if (row.available) return [true, tool === 'studio' ? studioCheck(design) : '']
+  const why = Object.hasOwn(SKIP_TEXT, row.code ?? '') ? SKIP_TEXT[row.code].text : tool === 'html' ? 'the capture worker is missing' : null
+  return [false, why ? <>: <Ticked text={why} /></> : '']
+}
 
 // The tool card under the waterfall: the tool rounds use now, each earlier
 // tool with why it is skipped, and later tools as not reached.
@@ -275,12 +292,17 @@ function WaterfallCard({ design }) {
         {DESIGN_WATERFALL.map((tool, i) => {
           const skip = skipped.find((s) => s.tool === tool)
           const used = tool === design.tool
+          const can = toolAvailability(design, tool)
+          const amber = used && tool === 'studio' && STUDIO_NOT_ANSWERING.includes(design.studio?.state)
           let state
-          if (used) state = `Rounds use this now${tool === 'claude' && checked ? ` · probe passed ${checked}` : ''}`
+          if (used) state = `Rounds use this now${tool === 'claude' && checked ? ` · probe passed ${checked}` : ''}${tool === 'studio' ? studioCheck(design) : ''}`
           else if (skip) state = <>Skipped: <Ticked text={SKIP_TEXT[skip.code].text} /></>
+          // HZ-1046: a rung not reached says whether its tool could run here.
+          else if (can) state = <>Not reached · {can[0] ? 'can run here' : "can't run here"}{can[1]}</>
           else state = `Not reached${tool === 'html' && typeof design.htmlReady === 'boolean' ? (design.htmlReady ? ' · ready' : ' · capture worker missing') : ''}`
+          const tone = amber ? 'used farm-health__rung--amber' : used ? 'used' : skip ? 'skipped' : `idle${can ? ` farm-health__rung--${can[0] ? 'can' : 'cant'}` : ''}`
           return (
-            <li key={tool} className={`farm-health__rung farm-health__rung--${used ? 'used' : skip ? 'skipped' : 'idle'}`} data-testid={`farm-health-design-rung-${tool}`}>
+            <li key={tool} className={`farm-health__rung farm-health__rung--${tone}`} data-testid={`farm-health-design-rung-${tool}`}>
               <span className="farm-health__rung-n">{i + 1}</span>
               <span className="farm-health__rung-name">{ROUND_TOOL_NAMES[tool]}</span>
               <span className="farm-health__rung-state">{state}</span>
@@ -368,6 +390,27 @@ function ToolCard({ design }) {
           </>
         )}
       </dl>
+      {/* HZ-1046: every tool on this box, whatever is pinned. */}
+      {Array.isArray(design.tools) && design.tools.length > 0 && (
+        <>
+          <h4 className="farm-health__fallback-title">Tools on this box</h4>
+          <ul className="farm-health__tools" aria-label="Tools on this box">
+            {DESIGN_WATERFALL.map((tool) => {
+              const can = toolAvailability(design, tool)
+              if (!can) return null
+              return (
+                <li key={tool} className="farm-health__tool-row" data-testid={`farm-health-design-tool-${tool}`} data-available={can[0]}>
+                  <b>{ROUND_TOOL_NAMES[tool]}</b>
+                  <span>
+                    {can[0] ? 'Can run here' : "Can't run here"}
+                    {can[1]}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
       <p className="farm-health__foot">
         To change the tool, set <code>FARM_DESIGN_BACKEND</code> in the farm&apos;s env. This page only reads it.
       </p>
@@ -671,8 +714,11 @@ function Sections({ data, now, onOpenItem }) {
   const memAmber = box.memAvailablePct != null && box.memAvailablePct < 15
   const disk = box.diskUsedPct
   const diskTone = disk > 90 ? 'red' : disk > 75 ? 'amber' : 'green'
-  const up = data.services.filter((s) => s.up).length
-  const allUp = up === data.services.length
+  // HZ-1046: a unit this host does not have is left out of the count.
+  const installed = data.services.filter((s) => s.installed !== false)
+  const notInstalled = data.services.length - installed.length
+  const up = installed.filter((s) => s.up).length
+  const allUp = up === installed.length
   const boxUp = upFor(box.uptimeS)
   const farmLine =
     data.farm.status === 'running' && data.farm.since
@@ -858,18 +904,24 @@ function Sections({ data, now, onOpenItem }) {
               Services
             </h2>
             <span className={`farm-health__svc-count${allUp ? '' : ' farm-health__svc-count--down'}`}>
-              {up} of {data.services.length} up
+              {up} of {installed.length} up
+              {notInstalled > 0 && <span className="farm-health__muted"> · {notInstalled} not installed</span>}
             </span>
           </div>
           <ul className="farm-health__services">
-            {data.services.map((v) => (
-              <li key={v.unit || v.name} className="farm-health__service" title={v.unit || undefined} data-up={v.up}>
-                <span className={`farm-health__dot farm-health__dot--${v.up ? 'green' : 'red'}`} aria-hidden="true" />
-                <span className="farm-health__service-name">{v.name}</span>
-                <span className="farm-health__spacer" />
-                <span className="farm-health__service-detail">{v.up ? v.detail || v.state : v.state === 'unknown' ? 'down' : v.state}</span>
-              </li>
-            ))}
+            {data.services.map((v) => {
+              const missing = v.installed === false
+              return (
+                <li key={v.unit || v.name} className="farm-health__service" title={v.unit || undefined} data-up={v.up} data-installed={!missing}>
+                  <span className={`farm-health__dot farm-health__dot--${missing ? 'muted' : v.up ? 'green' : 'red'}`} aria-hidden="true" />
+                  <span className="farm-health__service-name">{v.name}</span>
+                  <span className="farm-health__spacer" />
+                  <span className="farm-health__service-detail">
+                    {missing ? 'not installed' : v.up ? v.detail || v.state : v.state === 'unknown' ? 'down' : v.state}
+                  </span>
+                </li>
+              )
+            })}
           </ul>
         </section>
 
@@ -889,6 +941,8 @@ function Sections({ data, now, onOpenItem }) {
           )}
         </section>
       </div>
+
+      <AgentModels models={data.models} />
 
       <DesignSteps design={data.design} onOpenItem={onOpenItem} />
 

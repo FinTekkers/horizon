@@ -7,6 +7,7 @@ import { expect, test, afterEach } from 'vitest'
 import { render, cleanup, within, screen } from '@testing-library/react'
 import { getFarmHealth } from '../api/mockApi'
 import FarmHealthPage from './FarmHealthPage'
+import { STUDIO_NOT_ANSWERING } from '../../../domain/js/designCanvas.js'
 
 afterEach(cleanup)
 
@@ -185,4 +186,66 @@ test('a waterfall round in the history names the tools it skipped', async () => 
   const [row] = within(within(section).getByRole('region', { name: 'Last design rounds' })).getAllByRole('row').slice(1)
   expect(row.textContent).toContain('skipped Claude Design')
   expect(row.textContent).not.toContain('fell back')
+})
+
+// ---- HZ-1046: whether each tool can run here, and the Studio check ----
+
+const WATERFALL = { chosen: 'waterfall', tool: 'claude', fallbackFrom: null, reason: null, skipped: [], probe: { state: 'passed', checkedAt: AT, label: null, fresh: true } }
+const tools = (studio) => [
+  { tool: 'claude', available: true, code: null },
+  studio,
+  { tool: 'html', available: true, code: null },
+]
+const rungText = (section, tool) => within(section).getByTestId(`farm-health-design-rung-${tool}`).querySelector('.farm-health__rung-state').textContent
+
+test('HZ-1046: with Claude Design in use, a rung not reached says whether its tool can run here', async () => {
+  let section = await renderDesign({ ...WATERFALL, tools: tools({ tool: 'studio', available: false, code: 'studio_not_installed' }), studio: { state: 'not_installed', checkedAt: null } })
+  expect(rungText(section, 'studio')).toBe("Not reached · can't run here: Meta Studio (meta) is not installed on this box")
+  expect(rungText(section, 'html')).toBe('Not reached · can run here')
+  expect(within(section).getByTestId('farm-health-design-rung-studio').className).toContain('farm-health__rung--cant')
+  cleanup()
+  section = await renderDesign({ ...WATERFALL, tools: tools({ tool: 'studio', available: true, code: null }), studio: { state: 'answers', checkedAt: '2026-11-22T10:39:00Z' } })
+  expect(rungText(section, 'studio')).toBe('Not reached · can run here · Studio answers (checked 22 Nov, 10:39 UTC)')
+  expect(within(section).getByTestId('farm-health-design-rung-studio').className).toContain('farm-health__rung--can')
+})
+
+test('HZ-1046: Studio in use but not answering turns the badge amber; the rung shows the state and time', async () => {
+  for (const state of STUDIO_NOT_ANSWERING) {
+    const section = await renderDesign({
+      ...WATERFALL,
+      tool: 'studio',
+      skipped: [{ tool: 'claude', code: 'claude_probe_missing' }],
+      tools: tools({ tool: 'studio', available: true, code: null }),
+      studio: { state, checkedAt: '2026-11-22T10:37:00Z' },
+    })
+    const badge = within(section).getByText('Studio is not answering; design rounds may fail')
+    expect(badge.className).toContain('farm-health__design-badge--amber')
+    expect(rungText(section, 'studio')).toContain('(checked 22 Nov, 10:37 UTC)')
+    expect(within(section).getByTestId('farm-health-design-rung-studio').className).toContain('farm-health__rung--amber')
+    cleanup()
+  }
+  // The same answer while Claude Design is in use leaves the badge green.
+  const section = await renderDesign({ ...WATERFALL, tools: tools({ tool: 'studio', available: true, code: null }), studio: { state: 'refused', checkedAt: AT } })
+  expect(within(section).queryByText('Studio is not answering; design rounds may fail')).toBeNull()
+})
+
+test('HZ-1046: a pinned box lists every tool on this box', async () => {
+  const section = await renderDesign({
+    chosen: 'html',
+    tool: 'html',
+    fallbackFrom: null,
+    reason: null,
+    tools: [
+      { tool: 'claude', available: false, code: 'claude_probe_stale' },
+      { tool: 'studio', available: true, code: null },
+      { tool: 'html', available: true, code: null },
+    ],
+    studio: { state: 'answers', checkedAt: '2026-11-22T10:39:00Z' },
+  })
+  const list = within(section).getByRole('list', { name: 'Tools on this box' })
+  expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+    "Claude DesignCan't run here: the Claude Design probe on this box is out of date",
+    'StudioCan run here · Studio answers (checked 22 Nov, 10:39 UTC)',
+    'Horizon pageCan run here',
+  ])
 })

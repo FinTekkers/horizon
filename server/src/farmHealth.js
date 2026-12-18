@@ -6,12 +6,15 @@
 // only reads that cache (getFarmHealth), so a page left open in any number of
 // tabs never adds a systemctl call or a farmd request. The only things a
 // collection does are file reads under /proc and /sys, a statfs of '/', one
-// `systemctl is-active <units>` (deployDryRun's execProbe: no shell, no sudo,
-// a timeout, and a minimal env) over the units buildServiceRows takes from
-// the deploy_target table and BOX_UNITS, one GET of farmd's /farm/status, and
-// (HZ-969) one GET of farmd's /farm/design plus reads of each project's
-// steps.json and the last substep_round rows, and (HZ-1021) one GET of farmd's
-// /farm/features.
+// `systemctl is-active <units>` and (HZ-1046) one `systemctl show
+// --property=LoadState --value <units>` (deployDryRun's execProbe: no shell,
+// no sudo, a timeout, and a minimal env) over the units buildServiceRows
+// takes from the deploy_target table and BOX_UNITS, one GET of farmd's
+// /farm/status, and (HZ-969) one GET of farmd's /farm/design plus reads of
+// each project's steps.json and the last substep_round rows, (HZ-1021) one
+// GET of farmd's /farm/features, and (HZ-1046) one GET of farmd's
+// /farm/providers plus reads of the model_limit ledger and each model's last
+// finished run.
 //
 // What reaches the browser is decided by toPublic, an allowlist: it copies
 // named keys only and never spreads an input object, so farmd's `sessions`,
@@ -37,7 +40,10 @@ import { loadSubsteps } from './substeps.js'
 import * as store from './store.js'
 import { msOf, sqlTime } from './sqlTime.js'
 import { STEPS } from '../../domain/js/lifecycle.js'
-import { skipsOf } from '../../domain/js/designCanvas.js'
+import { DESIGN_WATERFALL, SKIP_TEXT, STUDIO_LIVENESS_TEXT, skipsOf } from '../../domain/js/designCanvas.js'
+import { modelsOf, pubModels } from './farmHealthModels.js'
+
+export { modelsOf }
 import { FEATURES, STATE_ON, STATE_OFF, toRows } from '../../domain/js/features.js'
 import { serverStates } from './features.js'
 import {
@@ -155,7 +161,8 @@ export function deriveHealth(inputs) {
     const detail = farmStatus && farmStatus !== 'not_running' ? ` (${farmStatus})` : ''
     return { state: 'red', reason: `Farm is not running${detail}` }
   }
-  const down = services.filter((s) => !s.up)
+  // HZ-1046: a unit this host does not have is neither up nor down.
+  const down = services.filter((s) => !s.up && s.installed !== false)
   if (down.length === 1) return { state: 'red', reason: `${down[0].name} is down` }
   if (down.length > 1) return { state: 'red', reason: `${down.length} services are down: ${down.map((s) => s.name).join(', ')}` }
   if (disk != null && disk > THRESHOLDS.diskRedPct) {
@@ -207,6 +214,22 @@ export function parseIsActive(stdout, units) {
     const state = UNIT_STATES.has(lines[i]) ? lines[i] : 'unknown'
     return { unit: u.unit, name: u.name, detail: u.detail, state, up: state === 'active' }
   })
+}
+
+// HZ-1046: the units `systemctl show --property=LoadState --value <units>`
+// says this host has never heard of. One value per unit, in order, with blank
+// lines between them. Only `not-found` counts: masked, error and bad-setting
+// units are installed, so a broken one still reads down. A failed probe or an
+// answer with a different count marks none, so is-active alone decides.
+export function parseLoadState(stdout, units) {
+  const rows = Array.isArray(units) ? units : []
+  const lines = typeof stdout === 'string' ? stdout.split('\n').map((l) => l.trim()).filter(Boolean) : []
+  const missing = new Set()
+  if (lines.length !== rows.length) return missing
+  rows.forEach((u, i) => {
+    if (lines[i] === 'not-found') missing.add(u.unit)
+  })
+  return missing
 }
 
 // farmd's /farm/status, reduced to the farm status this page decides on.
@@ -296,6 +319,9 @@ export const defaultDeps = {
   serverFeatures: () => serverStates(),
   // HZ-1023: the default provider the server's env asked for at boot.
   serverDefaultProvider: () => DEFAULT_PROVIDER_RESOLUTION,
+  // HZ-1046: the usage limits active now, by model id, and each model's last finished step.
+  modelLimits: () => store.activeModelLimits(Date.now()),
+  lastRunByModel: () => store.lastRunByModel(),
 }
 
 // ---- HZ-969: design steps ----
@@ -306,6 +332,8 @@ const DESIGN_CHOSEN = new Set(['studio', 'claude', 'html', 'invalid', 'waterfall
 const DESIGN_TOOLS = new Set(['studio', 'claude', 'html'])
 const PROBE_STATES = new Set(['none', 'passed', 'failed', 'unreadable'])
 const PROJECT_DESIGN = new Set(['on', 'off', 'unknown'])
+// HZ-1046: the Studio liveness states, from the one list of their words.
+const STUDIO_STATES = new Set(Object.keys(STUDIO_LIVENESS_TEXT))
 
 // A test hook's farmd /farm/design reading, used only with no FARM_URL (the
 // screenshot server has no farm). Null otherwise.
@@ -445,6 +473,23 @@ const pick = (set, v) => (typeof v === 'string' && set.has(v) ? v : null)
 // tool its code's own; farmd's reason text is dropped (the page shows
 // designCanvas.js SKIP_TEXT for a code).
 const skipsFrom = (list) => skipsOf(Array.isArray(list) ? list.map((s) => s?.code) : []).map(({ tool, code }) => ({ tool, code }))
+// HZ-1046: farmd's every-tool availability, in waterfall order, one row per
+// known tool; a code is kept only when it is a SKIP_TEXT code for that tool.
+// Null when farmd sent no list (an older farmd).
+function toolsOf(list) {
+  if (!Array.isArray(list)) return null
+  return DESIGN_WATERFALL.map((tool) => list.find((t) => t?.tool === tool))
+    .filter(Boolean)
+    .map((t) => ({
+      tool: t.tool,
+      available: typeof t.available === 'boolean' ? t.available : null,
+      code: typeof t.code === 'string' && Object.hasOwn(SKIP_TEXT, t.code) && SKIP_TEXT[t.code].tool === t.tool ? t.code : null,
+    }))
+}
+// Only an ISO time passes for checkedAt, cut to 40 characters.
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
+const studioOf = (raw) =>
+  raw && typeof raw === 'object' ? { state: pick(STUDIO_STATES, raw.state), checkedAt: typeof raw.checkedAt === 'string' && ISO_RE.test(raw.checkedAt) ? str(raw.checkedAt, 40) : null } : null
 const strList = (list) => (Array.isArray(list) ? list.filter((v) => typeof v === 'string').slice(0, MAX_APPLIES).map((v) => v.slice(0, 200)) : [])
 
 // The snapshot's `design`: farmd's /farm/design reading (null when farmd is
@@ -469,6 +514,8 @@ export function designOf(raw, projects, rounds) {
       fresh: typeof probe.fresh === 'boolean' ? probe.fresh : null,
     },
     maxAgeS: ok ? finite(raw.maxAgeS) : null,
+    tools: ok ? toolsOf(raw.tools) : null,
+    studio: ok ? studioOf(raw.studio) : null,
     projectsStatus: Array.isArray(projects) ? 'ok' : 'unknown',
     projects: (Array.isArray(projects) ? projects : []).map((p) => ({
       name: str(p?.name, 100),
@@ -514,15 +561,17 @@ export async function collectOnce(deps = defaultDeps) {
     // A deploy_target read that fails still leaves the box units to check.
   }
   const units = buildServiceRows(targets)
-  const [loadText, memText, machineText, disk, probe, farmRaw, designRaw, featuresRaw] = await Promise.all([
+  const [loadText, memText, machineText, disk, probe, loadStateProbe, farmRaw, designRaw, featuresRaw, providersRaw] = await Promise.all([
     settle(deps.readFile('/proc/loadavg')),
     settle(deps.readFile('/proc/meminfo')),
     settle(deps.readFile('/sys/class/dmi/id/product_name')),
     settle(deps.statfs('/')),
     settle(deps.execProbe('systemctl', ['is-active', ...units.map((u) => u.unit)], SYSTEMCTL_TIMEOUT_MS)),
+    settle(deps.execProbe('systemctl', ['show', '--property=LoadState', '--value', ...units.map((u) => u.unit)], SYSTEMCTL_TIMEOUT_MS)),
     deps.farmConfigured() ? settle(deps.farmFetch('/farm/status', undefined, { timeoutMs: FARM_STATUS_TIMEOUT_MS })) : null,
     deps.farmConfigured() ? settle(deps.farmFetch('/farm/design', undefined, { timeoutMs: FARM_STATUS_TIMEOUT_MS })) : designReadingForTest,
     deps.farmConfigured() ? settle(deps.farmFetch('/farm/features', undefined, { timeoutMs: FARM_STATUS_TIMEOUT_MS })) : null,
+    deps.farmConfigured() ? settle(deps.farmFetch('/farm/providers', undefined, { timeoutMs: FARM_STATUS_TIMEOUT_MS })) : null,
   ])
 
   const load = parseLoadavg(loadText)
@@ -551,9 +600,13 @@ export async function collectOnce(deps = defaultDeps) {
   const farm = farmStatusOf(farmRaw)
   // horizon-farm is a Type=oneshot launcher that starts farmd in tmux, so its
   // systemd state says nothing about farmd: that row follows /farm/status.
-  const services = parseIsActive(probe?.stdout, units).map((s) =>
-    s.unit === 'horizon-farm' ? { ...s, state: farm.status, up: farm.status === 'running' } : s,
-  )
+  // HZ-1046: a unit systemd has never heard of reads not installed, not down.
+  const missing = loadStateProbe?.timedOut ? new Set() : parseLoadState(loadStateProbe?.stdout, units)
+  const services = parseIsActive(probe?.stdout, units).map((s) => {
+    if (s.unit === 'horizon-farm') return { ...s, state: farm.status, up: farm.status === 'running', installed: true }
+    if (missing.has(s.unit)) return { ...s, state: 'not-installed', up: false, installed: false }
+    return { ...s, installed: true }
+  })
   const checksRaw = farmRaw?.checks || {}
   const capacity = {
     agents: slot(farmRaw?.agents),
@@ -675,6 +728,8 @@ export async function collectOnce(deps = defaultDeps) {
     design: designOf(designRaw, readDep(deps.designProjects), readDep(deps.designRounds)),
     features: featuresOf(featuresRaw, readDep(deps.serverFeatures)),
     provider,
+    // HZ-1046: advisory only, so it never reaches deriveHealth above.
+    models: modelsOf(providersRaw, { limits: readDep(deps.modelLimits), lastRun: readDep(deps.lastRunByModel), nowMs: now }),
   }
 }
 
@@ -766,6 +821,7 @@ export function toPublic(snapshot) {
       detail: str(v?.detail, 40),
       state: str(v?.state, 20),
       up: v?.up === true,
+      installed: v?.installed !== false,
     })),
     recent: (s.recent || []).map((e) => ({ kind: str(e?.kind, 20), target: str(e?.target, 60), tag: str(e?.tag, 80), at: str(e?.at, 40) })),
     notDispatched: (s.notDispatched || []).map((n) => ({
@@ -783,6 +839,7 @@ export function toPublic(snapshot) {
         .map((n) => str(n, 300))
         .filter(Boolean),
     },
+    models: pubModels(s.models),
   }
 }
 

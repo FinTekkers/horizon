@@ -178,20 +178,21 @@ def _message(payload: dict, fallback: str) -> str:
     return scrub(text.strip())[:MESSAGE_MAX_CHARS]
 
 
-def run_studio(args: list[str], *, stdin: str | None = None) -> tuple[int, dict]:
+def run_studio(args: list[str], *, stdin: str | None = None, timeout_s: float = STUDIO_TIMEOUT_S) -> tuple[int, dict]:
     """(exit code, the JSON Studio answered). Studio answers JSON on a refusal
-    too, with `message` and `error_details.code`; anything else raises."""
+    too, with `message` and `error_details.code`; anything else raises.
+    HZ-1046: `timeout_s` lets Farm health's liveness read wait less."""
     try:
         done = subprocess.run(
             ["meta", *args, "-o", "json"],
             input=stdin,
             capture_output=True,
             text=True,
-            timeout=STUDIO_TIMEOUT_S,
+            timeout=timeout_s,
             env=_env(),
         )
     except subprocess.TimeoutExpired:
-        raise StudioError(f"meta {args[0]} {args[1]} timed out after {STUDIO_TIMEOUT_S}s") from None
+        raise StudioError(f"meta {args[0]} {args[1]} timed out after {timeout_s}s") from None
     except FileNotFoundError as exc:
         raise StudioMissing(f"meta {args[0]} {args[1]} could not run ({type(exc).__name__})") from None
     except OSError as exc:
@@ -233,9 +234,11 @@ def apply_calls(slug: str, calls: list) -> tuple[dict | None, str | None]:
     return partial, _message(payload, f"apply exited {code}")
 
 
-def system_rules(system: str = DESIGN_SYSTEM) -> str:
+def system_rules(system: str = DESIGN_SYSTEM, *, timeout_s: float = STUDIO_TIMEOUT_S) -> str:
     """Studio's build rules for `system`, as its own agent reads them."""
-    code, payload = run_studio(["studio.system", "rules", f"--system={system}"])
+    # The keyword only when it differs, so a round's call is exactly as before.
+    extra = {"timeout_s": timeout_s} if timeout_s != STUDIO_TIMEOUT_S else {}
+    code, payload = run_studio(["studio.system", "rules", f"--system={system}"], **extra)
     if code != 0:
         raise StudioError(f"could not read the {system} build rules: {_message(payload, 'no message')}")
     parts = [payload.get("outside")] if isinstance(payload.get("outside"), str) else []
