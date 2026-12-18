@@ -36,6 +36,8 @@ async function expectRedPage(page) {
   await expect(design.getByRole('heading', { name: 'Projects with the design sub-step' })).toBeVisible()
   await expectAgentModels(page)
   await expectFeatures(page)
+  // HZ-1056: with no farmd there is no agent reading, so no Agent card.
+  await expect(page.getByRole('region', { name: 'Agent', exact: true })).toHaveCount(0)
 }
 
 // HZ-1046: with no farmd to ask, Agent models says it can't read the farm's
@@ -102,4 +104,42 @@ test('on a phone the page keeps every section, one card a row', async ({ page })
   const checkSlots = page.getByRole('region', { name: 'Capacity slots' })
   await expect(checkSlots.getByText('Farm not reachable — no capacity slot readings')).toBeVisible()
   await expect(checkSlots.getByText('Nothing waiting')).toBeVisible()
+})
+
+// HZ-1056 metric 4, on the screen: this server has no farmd, so farmd's agent
+// block is stubbed onto the server's real reading.
+const DEPLOYED = '7f3d1b0c2e4a6b8d0f1e3c5a7b9d2f4e6a8c0b1d'
+const OLDER = 'a41c9e2d4f6b8a0c2e4d6f8b0a2c4e6d8f0b2a4c'
+
+test('the Agent card shows the agent commit and whether it matches the deploy, and a reload keeps it', async ({ page }) => {
+  let agent = {
+    state: 'current',
+    commit: DEPLOYED,
+    startedCommit: OLDER,
+    deployedCommit: DEPLOYED,
+    match: true,
+    whatsapp: false,
+    drainStartedAt: null,
+    drainLimitS: 600,
+  }
+  await page.route('**/api/admin/farm-health', async (route) => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    return route.fulfill({ response, json: { ...(await response.json()), agent } })
+  })
+  await page.goto('/farm-health')
+  const card = page.getByRole('region', { name: 'Agent', exact: true })
+  await expect(card.getByText('On the deployed commit')).toBeVisible({ timeout: 20_000 })
+  await expect(card.getByText('Match', { exact: true })).toBeVisible()
+  await expect(card.getByText('7f3d1b0').first()).toBeVisible()
+  await expect(card.getByText('a41c9e2')).toBeVisible()
+
+  await page.reload()
+  await expect(card.getByText('On the deployed commit')).toBeVisible({ timeout: 20_000 })
+
+  agent = { ...agent, commit: OLDER, match: false }
+  await page.reload()
+  await expect(card.getByText('Stale')).toBeVisible({ timeout: 20_000 })
+  await expect(card.getByText('No match', { exact: true })).toBeVisible()
+  await expect(card.getByText('Match', { exact: true })).toHaveCount(0)
 })

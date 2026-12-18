@@ -706,6 +706,114 @@ export function FeaturesCard({ features }) {
   )
 }
 
+// HZ-1056: which code the project agent runs, from the approved design
+// canvas. The web agent and the WhatsApp adapter are one process, so they
+// share a commit and relaunch together; WhatsApp off reads Off, not a fault.
+const AGENT_BADGES = {
+  match: ['green', 'On the deployed commit'],
+  behind: ['red', 'Stale'],
+  draining: ['amber', 'Relaunch pending'],
+  not_running: ['red', 'Not running'],
+}
+const shortSha = (sha) => (typeof sha === 'string' && sha ? sha.slice(0, 7) : '—')
+
+function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+function AgentProcess({ name, agent, kind, off, adapter }) {
+  if (off) {
+    return (
+      <div className="farm-health__agent-proc">
+        <span className="farm-health__agent-proc-name">
+          <span className="farm-health__dot farm-health__dot--muted" aria-hidden="true" />
+          {name}
+        </span>
+        <span>
+          <span className="farm-health__tag farm-health__tag--muted">Off</span>
+        </span>
+        <span className="farm-health__agent-proc-meta">Not configured. Nothing to relaunch.</span>
+      </div>
+    )
+  }
+  const running = kind !== 'not_running'
+  const tone = !running || kind === 'behind' ? 'red' : kind === 'draining' ? 'amber' : 'green'
+  const sameCode = !adapter && kind === 'match' && agent.startedCommit && agent.startedCommit !== agent.commit
+  return (
+    <div className="farm-health__agent-proc">
+      <span className="farm-health__agent-proc-name">
+        <span className={`farm-health__dot farm-health__dot--${tone}`} aria-hidden="true" />
+        {name}
+      </span>
+      {running ? (
+        <span>
+          Running <code>{shortSha(agent.commit)}</code>{' '}
+          <span className={`farm-health__tag farm-health__tag--${agent.match ? 'green' : 'red'}`}>{agent.match ? 'Match' : 'No match'}</span>
+        </span>
+      ) : (
+        <span>
+          <span className="farm-health__tag farm-health__tag--red">Not running</span>
+        </span>
+      )}
+      {sameCode && (
+        <span className="farm-health__agent-proc-meta">
+          Same agent code as <code>{shortSha(agent.commit)}</code> · started on <code>{shortSha(agent.startedCommit)}</code>
+        </span>
+      )}
+      {adapter && running && <span className="farm-health__agent-proc-meta">Same process; relaunches with the web agent</span>}
+      {!adapter && kind === 'draining' && <span className="farm-health__agent-proc-meta">Taking no new turns</span>}
+    </div>
+  )
+}
+
+export function AgentCard({ agent, now }) {
+  if (!agent) return null
+  const kind = agent.state === 'draining' ? 'draining' : agent.state === 'not_running' ? 'not_running' : agent.match ? 'match' : 'behind'
+  const [tone, label] = AGENT_BADGES[kind]
+  const limit = agent.drainLimitS
+  const drained = agent.drainStartedAt ? (now - Date.parse(agent.drainStartedAt)) / 1000 : null
+  return (
+    <section aria-labelledby="farm-health-agent" className="farm-health__card farm-health__agent" data-state={kind}>
+      <div className="farm-health__card-head">
+        <h2 id="farm-health-agent" className="farm-health__h2">
+          Agent
+        </h2>
+        <span className={`farm-health__tag farm-health__tag--${tone}`}>{label}</span>
+      </div>
+      {kind === 'draining' && (
+        <p className="farm-health__agent-note">
+          Deploy <code>{shortSha(agent.deployedCommit)}</code> changed agent code. The agent relaunches once its in-flight
+          turn finishes.
+        </p>
+      )}
+      <dl className="farm-health__design-facts">
+        <dt>Deployed</dt>
+        <dd>
+          <code>{shortSha(agent.deployedCommit)}</code>
+        </dd>
+      </dl>
+      {kind === 'draining' && limit > 0 && Number.isFinite(drained) && (
+        <Meter
+          name="Drain"
+          value={`${clock(Math.min(drained, limit))} of ${clock(limit)}`}
+          pct={(drained / limit) * 100}
+          tone="amber"
+          note={`New turns wait in the inbox and run on the new code. At ${clock(limit)}, a turn still running is marked failed and the agent relaunches anyway.`}
+        />
+      )}
+      <div className="farm-health__agent-procs">
+        <AgentProcess name="Web agent" agent={agent} kind={kind} />
+        <AgentProcess name="WhatsApp adapter" agent={agent} kind={kind} off={!agent.whatsapp} adapter />
+      </div>
+      <p className="farm-health__foot">
+        {limit != null && `Drain limit ${limit >= 60 ? `${Math.round(limit / 60)} min` : `${limit} s`}. `}A deploy that changes no agent code leaves the
+        agent running. Match compares agent code, not the whole commit.
+      </p>
+    </section>
+  )
+}
+
 function Sections({ data, now, onOpenItem }) {
   const { capacity, box } = data
   const load = box.load || []
@@ -895,6 +1003,7 @@ function Sections({ data, now, onOpenItem }) {
 
       <div className="farm-health__row">
         <CheckSlots data={data} now={now} onOpenItem={onOpenItem} />
+        <AgentCard agent={data.agent} now={now} />
       </div>
 
       <div className="farm-health__row">

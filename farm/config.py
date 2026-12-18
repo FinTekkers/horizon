@@ -264,6 +264,10 @@ FARM_MUSE_BIN = os.environ.get("FARM_MUSE_BIN", "muse")
 # FARM_AGENT_DISABLED=1: the session name is not scoped by FARM_HOME, so a
 # test farmd on the host tmux would otherwise replace the live agent.
 FARM_AGENT_DISABLED = os.environ.get("FARM_AGENT_DISABLED", "0").strip().lower() in ("1", "true", "yes")
+# HZ-1056: how long farmd waits, after a deploy changed the agent's code,
+# for its in-flight turn to finish. Past it, farmd stops the agent, fails
+# that turn and relaunches. 0 relaunches at once.
+FARM_AGENT_DRAIN_LIMIT_S = max(0, int(os.environ.get("FARM_AGENT_DRAIN_LIMIT_S", "600")))
 
 # ---- WhatsApp concierge (HZ-7) ----
 # Off by default. FARM_WA_ENABLED gates only the WhatsApp adapter, not the

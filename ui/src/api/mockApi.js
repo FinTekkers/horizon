@@ -916,6 +916,17 @@ export async function getFarmHealth() {
     ],
     // HZ-1023: no default-provider notes with HORIZON_DEFAULT_PROVIDER unset.
     provider: { notes: [] },
+    // HZ-1056: the agent kept on unchanged code through the last deploy.
+    agent: {
+      state: 'current',
+      commit: '7f3d1b0c2e4a6b8d0f1e3c5a7b9d2f4e6a8c0b1d',
+      startedCommit: 'a41c9e2d4f6b8a0c2e4d6f8b0a2c4e6d8f0b2a4c',
+      deployedCommit: '7f3d1b0c2e4a6b8d0f1e3c5a7b9d2f4e6a8c0b1d',
+      match: true,
+      whatsapp: false,
+      drainStartedAt: null,
+      drainLimitS: 600,
+    },
     // HZ-1046: Muse off on farmd only; chain skip unset on both. Model ids
     // come from the catalogue (they live in domain/ only).
     models: {

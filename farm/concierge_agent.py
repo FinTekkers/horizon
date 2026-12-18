@@ -49,6 +49,7 @@ poll tick.
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -61,6 +62,7 @@ import httpx
 from domain.py import priorities
 from domain.py.personas import CONCIERGE_MODEL_AGENT
 
+from . import agent_version
 from . import autopilot_command
 from . import concierge_routing
 from . import config
@@ -76,7 +78,8 @@ from .whatsapp.transport import Inbound, Transport, TransportError
 # no FARM_SHARED_SECRET, so its one authenticated read goes through farmd.
 FARMD = f"http://127.0.0.1:{FARM_PORT}"
 
-ROLE_PROMPT = (Path(__file__).parent / "roles" / "concierge.md").read_text()
+ROLE_PATH = Path(__file__).parent / "roles" / "concierge.md"
+ROLE_PROMPT = ROLE_PATH.read_text()
 # HZ-135: one declaration, in domain/priorities.json. This tuple used to be a
 # hand-typed copy that had to agree with the API enum it POSTs into — and with
 # wizard.py's, one file over.
@@ -113,6 +116,15 @@ LEGACY_STATE_FILES = (
     "concierge-wizard-{}.json",
     "concierge-choice-{}.json",
 )
+# HZ-1056: the commit this process started on, set by main(). Each inbox
+# turn's claim records it with the pid, so a turn says which code ran it.
+RUNNING = {"commit": None}
+
+
+def draining() -> bool:
+    """HZ-1056: farmd asked this process to stop for a code update. Checked
+    before each message or turn is claimed, never in the middle of one."""
+    return agent_version.drain_requested(os.getpid())
 
 
 def log(msg: str) -> None:
@@ -956,6 +968,10 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
     approver. A hand-off turn runs no action at all: it only puts the held
     piece in the receiving session's history."""
     project_id, turn_id = turn["projectId"], turn["turnId"]
+    # HZ-1056: claimed before the model call, with this process's pid and
+    # commit. A relaunch that has to stop this process mid-turn fails the
+    # turn; it is never run a second time.
+    project_agent_inbox.claim(project_id, turn_id, {"pid": os.getpid(), "commit": RUNNING["commit"]})
     try:
         snapshot = fetch_snapshot(farmd_url)
         project = next((p for p in concierge_routing.enabled_projects(snapshot) if p.get("id") == project_id), None)
@@ -975,8 +991,6 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
         project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
         return
-    # Claim before executing: a crash from here on can not replay actions.
-    project_agent_inbox.claim(project_id, turn_id)
     dropped: list[str] = []
     if turn["source"] == "handoff":
         dropped += [f"(dropped {a['type']} — a hand-off turn runs no action)" for a in actions]
@@ -993,11 +1007,14 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
 
 def poll_inbox_once(state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> int:
     """Runs every pending inbox turn; returns how many."""
-    turns = project_agent_inbox.pending()
-    for turn in turns:
+    handled = 0
+    for turn in project_agent_inbox.pending():
+        if draining():
+            break  # left pending: the relaunched agent runs it
         log(f"processing {turn['source']} turn {turn['turnId']} for project {turn['projectId']}")
         process_turn(turn, state, base_url, farmd_url)
-    return len(turns)
+        handled += 1
+    return handled
 
 
 def _send_safely(transport: Transport, chat_jid: str, text: str) -> None:
@@ -1015,6 +1032,8 @@ def poll_messages_once(
     """One poll pass; returns how many messages went through the agent."""
     handled = 0
     for msg in transport.fetch_new(state.cursor):
+        if draining():
+            break  # unclaimed, so the cursor stays put for the relaunched agent
         if state.is_processed(msg.msg_id):
             state.claim(msg)  # advance the cursor past an already-done message
             continue
@@ -1101,6 +1120,12 @@ def main() -> None:
         log(f"dropped from this process's environment before running any model: {', '.join(dropped)}")
 
     ensure_dirs()
+    # HZ-1056: what this process loaded, for farmd to compare with the
+    # checkout when a deploy restarts it.
+    started_at = time.time()
+    RUNNING["commit"] = agent_version.repo_head()
+    loaded = agent_version.fingerprint(files=(ROLE_PATH,))
+    agent_version.write_version(RUNNING["commit"], loaded, started_at)
     # HZ-1053: this process is the project agent; WhatsApp is an optional
     # adapter on it. Off, it serves the Agent screen's turns only.
     transport: Transport | None = None
@@ -1122,7 +1147,16 @@ def main() -> None:
     )
 
     while True:
+        if draining():
+            log("drained for a code update — exiting; farmd relaunches the agent on the new code")
+            return 0
         poll_turns_once(transport, state)
+        # A module imported since the last pass is added; one already
+        # recorded is never re-read (agent_version.fingerprint).
+        seen = agent_version.fingerprint(loaded, started_at)
+        if seen != loaded:
+            loaded = seen
+            agent_version.write_version(RUNNING["commit"], loaded, started_at)
         if args.once:
             return
         time.sleep(config.FARM_WA_POLL_S)

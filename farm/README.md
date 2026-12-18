@@ -71,6 +71,7 @@ sessions; queued work survives on disk.
 | `FARM_DEP_CACHE_MAX_ENTRIES` | 3 | cache entries kept per repo (one per lockfile/toolchain key), least recently used pruned first |
 | `FARM_DEP_CACHE_MAX_GB` | 5 | cache size cap per repo; also the largest tree that is ever saved |
 | `FARM_DEP_CACHE_MIN_FREE_GB` | 3 | a new entry is not written if it would leave less free disk than this |
+| `FARM_AGENT_DRAIN_LIMIT_S` | 600 | how long farmd waits for the project agent's in-flight turn after a deploy changed its code (HZ-1056, below). Past it farmd stops the agent, fails that turn and relaunches; `0` relaunches at once (the rollback lever) |
 
 No env var selects a model. Every agent's default model, and any per-step or
 per-persona override, is declared in `domain/personas.json`'s `models` block
@@ -248,6 +249,35 @@ farm/.venv/bin/python -m pytest farm/tests/test_e2e_whatsapp.py -s
 the contract suite in `tests/test_whatsapp_transport.py`, and set
 `FARM_WA_TRANSPORT=cloud_api`. The concierge loop, role prompt, action
 executor and every test above the transport carry over unchanged.
+
+### Deploys relaunch the agent (HZ-1056)
+
+Every deploy restarts farmd, but `KillMode=process` leaves the agent's
+`farm-concierge-_shared` session running on the code it loaded. So the agent
+writes `$FARM_HOME/state/concierge/version.json` at start-up — its pid, the
+commit it started on, and the sha256 of every repo module it imported — and
+farmd compares those hashes with the checkout when it boots:
+
+- **Unchanged:** the agent keeps its pid. Farm health shows it on the
+  deployed commit (`commit` is the deployed one; `started_commit` stays).
+- **Changed:** farmd writes `state/concierge/drain` naming the agent's pid.
+  The agent finishes its current turn, claims no new WhatsApp message or
+  Agent-screen turn, and exits; farmd relaunches it at once. Turns queued
+  meanwhile stay pending and run on the new code.
+- **Past `FARM_AGENT_DRAIN_LIMIT_S`:** farmd kills the agent's process tree
+  (its model call too) and only that session, fails the turns that agent
+  had claimed, and relaunches. A failed turn never runs again. A WhatsApp
+  message being handled at that moment gets no reply (it is already
+  claimed); farmd logs the stop.
+
+The two 600 s limits overlap: an Agent-screen turn already reads failed to
+the owner once `PENDING_LIMIT_S` (600 s from when it was queued) passes, so
+a turn that runs into the drain limit has usually shown as failed already.
+
+**First deploy of HZ-1056:** the agent running then predates it — no
+`version.json`, and it never reads `drain` — so farmd waits out the whole
+limit once and then stops it. Ship it in a quiet period with
+`FARM_AGENT_DRAIN_LIMIT_S=60` in `/etc/horizon/farm.env` for that deploy.
 
 ## Guardrail checks (implement step)
 

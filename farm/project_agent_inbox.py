@@ -113,9 +113,22 @@ def pending() -> list[dict]:
     return sorted(turns, key=lambda t: float(t.get("queuedAt") or 0))
 
 
-def claim(project_id: int, turn_id: str) -> None:
-    """Persist BEFORE any action runs: a claimed turn is never run again."""
-    _update(project_id, turn_id, status="claimed", claimedAt=time.time())
+def claim(project_id: int, turn_id: str, agent: dict | None = None) -> None:
+    """Persist BEFORE any action runs: a claimed turn is never run again.
+    HZ-1056: `agent` ({pid, commit}) records which agent process ran it."""
+    fields = {"claimedBy": agent} if agent is not None else {}
+    _update(project_id, turn_id, status="claimed", claimedAt=time.time(), **fields)
+
+
+def claimed() -> list[dict]:
+    """HZ-1056: every turn an agent claimed and has not finished, so farmd
+    can fail the ones a forced relaunch cut off."""
+    turns = []
+    for path in INBOX_DIR.glob("*/t_*.json"):
+        turn = _read(path)
+        if turn and turn.get("status") == "claimed":
+            turns.append(turn)
+    return turns
 
 
 def finish(project_id: int, turn_id: str, reply: str, notes: list[str], change_set_id: int | None) -> None:

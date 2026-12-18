@@ -31,7 +31,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 # tags this daemon relays are the ones the server classifies, by construction.
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
-from . import design_backend, project_agent_inbox, task_driver
+from . import agent_version, design_backend, project_agent_inbox, task_driver
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -1835,17 +1835,27 @@ def _retire_legacy_concierge_sessions() -> list[str]:
     return killed
 
 
-def _maybe_launch_concierge() -> bool:
+def _maybe_launch_concierge(after_drain: bool = False) -> bool:
     """The project agent, with WhatsApp as an optional adapter (HZ-1053) —
     launches whenever the farm has a project, whatever FARM_WA_ENABLED says.
     FARM_AGENT_DISABLED (test harnesses only) keeps it from launching.
 
     HZ-209: one session, CONCIERGE_SESSION, for every enabled project. Every
     launch (boot and the watchdog's revive) retires per-project sessions
-    first, so a second concierge can never run alongside it."""
+    first, so a second concierge can never run alongside it.
+
+    HZ-1056: no launch while the agent drains for a code update — new_session
+    would kill it mid-turn. Only the drain thread, once it ends, passes
+    after_drain."""
     if farm_config.FARM_AGENT_DISABLED or not state["project"]:
         return False
+    with _lock:
+        if _agent["state"] == agent_version.STATE_DRAINING and not after_drain:
+            print("farmd: project agent launch held — the agent is draining for a code update", flush=True)
+            return False
+        _agent.update(state=agent_version.STATE_CURRENT, confirmed_pid=None, drain_started_at=None)
     _retire_legacy_concierge_sessions()
+    agent_version.clear_drain()
     slug = slugify(state["project"]["name"])
     repo_root = Path(__file__).resolve().parent.parent
     tmux_mgr.new_session(
@@ -1855,6 +1865,157 @@ def _maybe_launch_concierge() -> bool:
         log_file=str(LOGS_DIR / "concierge-_shared.log"),
     )
     return True
+
+
+# ---- HZ-1056: relaunch the agent after a deploy changed its code ----
+# Every deploy restarts farmd, but KillMode=process keeps the agent's session
+# alive on the code it loaded. At boot farmd compares what the agent loaded
+# (agent_version's version.json) with the checkout: unchanged, the agent
+# keeps running; changed, farmd asks it to drain and relaunches it. Only
+# CONCIERGE_SESSION is ever stopped — never farmd or any other session.
+_agent = {
+    "deployed_commit": None,  # the checkout's HEAD, read at boot
+    "confirmed_pid": None,  # the agent farmd found running unchanged code
+    "state": agent_version.STATE_CURRENT,  # or STATE_DRAINING
+    "drain_started_at": None,
+}
+DRAIN_KILLED_ERROR = "No reply: the agent restarted for a deploy before this turn finished"
+
+
+def _agent_draining() -> bool:
+    with _lock:
+        return _agent["state"] == agent_version.STATE_DRAINING
+
+
+def _running_agent_pid(version: dict | None) -> int | None:
+    """The pid version.json names, if that process is alive in
+    CONCIERGE_SESSION: a pane pid or one of its descendants."""
+    pid = (version or {}).get("pid")
+    if not isinstance(pid, int) or not Path(f"/proc/{pid}").exists():
+        return None
+    for pane in tmux_mgr.pane_pids(CONCIERGE_SESSION):
+        if pid == pane or pid in pause.descendants(pane):
+            return pid
+    return None
+
+
+def _reconcile_agent_code() -> None:
+    """Once at boot, after _adopt_existing. The agent's session survived the
+    restart: keep it if its code is unchanged, drain it if not. With no
+    session, launch now rather than on the watchdog's first tick."""
+    deployed = agent_version.repo_head()
+    with _lock:
+        _agent["deployed_commit"] = deployed
+        running = state["status"] == "running" and bool(state["project"])
+    if farm_config.FARM_AGENT_DISABLED or not running:
+        return
+    if not tmux_mgr.session_exists(CONCIERGE_SESSION):
+        if _maybe_launch_concierge():
+            print("farmd: project agent launched at boot", flush=True)
+        return
+    if not _session_in_this_farm(CONCIERGE_SESSION):
+        print(f"farmd: leaving {CONCIERGE_SESSION} alone — not running under {farm_config.FARM_HOME}", flush=True)
+        return
+    version = agent_version.read_version()
+    pid = _running_agent_pid(version)
+    if pid is None:
+        print("farmd: the project agent left no version record (it predates HZ-1056) — relaunching it", flush=True)
+    else:
+        stale = agent_version.changed(version["fingerprint"])
+        if not stale:
+            with _lock:
+                _agent["confirmed_pid"] = pid
+            print(f"farmd: project agent pid {pid} runs unchanged code — kept on {deployed}", flush=True)
+            return
+        print(f"farmd: a deploy changed the project agent's code ({len(stale)} file(s), e.g. {stale[0]}) — draining pid {pid}", flush=True)
+    _start_drain(pid, farm_config.FARM_AGENT_DRAIN_LIMIT_S)
+
+
+def _start_drain(pid: int | None, limit_s: int) -> None:
+    with _lock:
+        _agent.update(state=agent_version.STATE_DRAINING, confirmed_pid=None, drain_started_at=_now())
+    agent_version.request_drain(pid)
+    threading.Thread(target=_drain_agent, args=(pid, limit_s), name="farmd-agent-drain", daemon=True).start()
+
+
+def _drain_agent(pid: int | None, limit_s: int) -> None:
+    """Waits up to limit_s for the agent to finish its turn and exit, then
+    relaunches it. Past the limit it stops the agent (_force_stop_agent)."""
+    deadline = time.monotonic() + limit_s
+    while time.monotonic() < deadline and tmux_mgr.session_exists(CONCIERGE_SESSION):
+        time.sleep(1)
+    if tmux_mgr.session_exists(CONCIERGE_SESSION):
+        print(f"farmd: project agent still busy after the {limit_s}s drain limit — stopping it", flush=True)
+        _force_stop_agent(pid)
+    else:
+        print("farmd: project agent drained", flush=True)
+    try:
+        if _maybe_launch_concierge(after_drain=True):
+            print("farmd: project agent relaunched on the deployed code", flush=True)
+    except Exception as exc:
+        print(f"farmd: project agent relaunch failed: {exc}", flush=True)
+    finally:
+        with _lock:
+            if _agent["state"] == agent_version.STATE_DRAINING:
+                _agent.update(state=agent_version.STATE_CURRENT, drain_started_at=None)
+
+
+def _force_stop_agent(pid: int | None) -> None:
+    """Kills CONCIERGE_SESSION's whole process tree — the model it spawned
+    too, which tmux's SIGHUP may not reach — then the session. Fails only
+    the turns this agent claimed (or one with no claimedBy, from an agent
+    older than HZ-1056); pending() never returns a failed turn, so none
+    runs again."""
+    panes = tmux_mgr.pane_pids(CONCIERGE_SESSION)
+    tree = set(panes)
+    for pane in panes:
+        tree.update(pause.descendants(pane))
+    for victim in tree:
+        try:
+            os.kill(victim, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    tmux_mgr.kill_session(CONCIERGE_SESSION)
+    killed = tree | ({pid} if pid is not None else set())
+    for turn in project_agent_inbox.claimed():
+        by = turn.get("claimedBy")
+        if isinstance(by, dict) and by.get("pid") not in killed:
+            continue
+        project_agent_inbox.fail(turn["projectId"], turn["turnId"], DRAIN_KILLED_ERROR)
+        print(f"farmd: turn {turn['turnId']} failed — the agent was stopped mid-turn for a deploy", flush=True)
+
+
+def _agent_status() -> dict:
+    """/farm/status's agent block. `commit` is the effective commit: the
+    deployed one once farmd confirmed the agent's code is unchanged, else
+    the one it started on. `match` is false while it drains. Never raises."""
+    with _lock:
+        snap = dict(_agent)
+    deployed = snap["deployed_commit"]
+    out = {
+        "state": agent_version.STATE_NOT_RUNNING,
+        "pid": None,
+        "commit": None,
+        "started_commit": None,
+        "deployed_commit": deployed,
+        "match": False,
+        "whatsapp": farm_config.FARM_WA_ENABLED,
+        "drain_started_at": snap["drain_started_at"],
+        "drain_limit_s": farm_config.FARM_AGENT_DRAIN_LIMIT_S,
+    }
+    try:
+        version = agent_version.read_version()
+        pid = _running_agent_pid(version)
+    except Exception:
+        pid = None
+    if pid is not None:
+        started = version.get("commit") if isinstance(version.get("commit"), str) else None
+        commit = deployed if pid == snap["confirmed_pid"] else started
+        out.update(pid=pid, commit=commit, started_commit=started, state=agent_version.STATE_CURRENT)
+    if snap["state"] == agent_version.STATE_DRAINING:
+        out["state"] = agent_version.STATE_DRAINING
+    out["match"] = out["state"] == agent_version.STATE_CURRENT and out["commit"] is not None and out["commit"] == deployed
+    return out
 
 
 def _watchdog() -> None:
@@ -1868,7 +2029,7 @@ def _watchdog() -> None:
             if state["status"] != "running" or not state["project"]:
                 continue
             concierge = "" if farm_config.FARM_AGENT_DISABLED else _concierge_session_name()
-        if concierge and not tmux_mgr.session_exists(concierge):
+        if concierge and not _agent_draining() and not tmux_mgr.session_exists(concierge):
             print(f"farmd: watchdog reviving dead session {concierge}", flush=True)
             try:
                 _maybe_launch_concierge()
@@ -1986,6 +2147,8 @@ def farm_status():
         "zombies": _zombies,
         # HZ-1023: the default provider a new step starts on here, and why.
         "default_provider": _default_provider_status(),
+        # HZ-1056: the agent's effective commit and whether it is the deployed one.
+        "agent": _agent_status(),
     }
 
 
@@ -3841,6 +4004,8 @@ assert_provider_auth()
 # HZ-714: before any agent session, so the tmux server's argv holds no value.
 tmux_mgr.ensure_server()
 _adopt_existing()
+# HZ-1056: before the watchdog starts, so it never races a drain.
+_reconcile_agent_code()
 _adopt_jobs()
 _reconcile_claimed_runs()
 # HZ-569: a check this farmd ran before a restart left its processes with no

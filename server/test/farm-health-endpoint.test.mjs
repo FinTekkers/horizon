@@ -142,6 +142,19 @@ const deps = {
         ],
         at: '2026-10-23T09:00:00+00:00',
       },
+      // HZ-1056: the agent's pid and any extra key must never reach the body.
+      agent: {
+        state: 'current',
+        pid: 4545,
+        commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6',
+        started_commit: SECRET,
+        deployed_commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6',
+        match: true,
+        whatsapp: true,
+        drain_started_at: null,
+        drain_limit_s: 600,
+        command: SECRET,
+      },
     }
   },
   farmConfigured: () => true,
@@ -273,6 +286,8 @@ const SHAPE = {
   features: [['home', 'id', 'name', 'offState', 'process', 'reason', 'state', 'switch', 'whenOff']],
   // HZ-1023: a list of strings.
   provider: { notes: null },
+  // HZ-1056
+  agent: ['commit', 'deployedCommit', 'drainLimitS', 'drainStartedAt', 'match', 'startedCommit', 'state', 'whatsapp'],
 }
 
 // Walks the body against SHAPE: an object's keys must equal the allowlist

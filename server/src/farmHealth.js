@@ -433,6 +433,34 @@ export function defaultProviderOf(raw) {
   return { provider: raw.provider, reason: raw.reason, requested: known(raw.requested) ? raw.requested : null }
 }
 
+// ---- HZ-1056: the project agent's code ----
+
+// farmd's agent states (farm/agent_version.py's STATE_*).
+export const AGENT_STATES = Object.freeze(['current', 'draining', 'not_running'])
+const COMMIT_SHAPE = /^[0-9a-f]{7,40}$/
+const commitOf = (v) => (typeof v === 'string' && COMMIT_SHAPE.test(v) ? v : null)
+
+// The agent block of farmd's /farm/status, field by field, or null: farmd
+// down, or older than HZ-1056. `commit` is the effective commit — the
+// deployed one once farmd confirmed the agent's code is unchanged. `match`
+// is re-checked here, so it is never true for a draining agent or unequal
+// commits. The agent's pid never reaches the snapshot.
+export function agentOf(raw) {
+  if (!raw || typeof raw !== 'object' || !AGENT_STATES.includes(raw.state)) return null
+  const commit = commitOf(raw.commit)
+  const deployedCommit = commitOf(raw.deployed_commit)
+  return {
+    state: raw.state,
+    commit,
+    startedCommit: commitOf(raw.started_commit),
+    deployedCommit,
+    match: raw.match === true && raw.state === 'current' && commit !== null && commit === deployedCommit,
+    whatsapp: raw.whatsapp === true,
+    drainStartedAt: typeof raw.drain_started_at === 'string' ? raw.drain_started_at.slice(0, 40) : null,
+    drainLimitS: Number.isInteger(raw.drain_limit_s) && raw.drain_limit_s >= 0 ? raw.drain_limit_s : null,
+  }
+}
+
 // The server's resolution with Muse's on/off taken from farmd, the box that
 // detects it: farmd's /farm/features rows, then farmd's own fresh answer on
 // top. With nothing from farmd, the boot resolution stands.
@@ -730,6 +758,8 @@ export async function collectOnce(deps = defaultDeps) {
     provider,
     // HZ-1046: advisory only, so it never reaches deriveHealth above.
     models: modelsOf(providersRaw, { limits: readDep(deps.modelLimits), lastRun: readDep(deps.lastRunByModel), nowMs: now }),
+    // HZ-1056: advisory, like models; deriveHealth never reads it.
+    agent: agentOf(farmRaw?.agent),
   }
 }
 
@@ -774,6 +804,21 @@ const pubFeatures = (rows) =>
     offState: pick(FEATURE_OFF_STATES, f?.offState),
     whenOff: str(f?.whenOff),
   }))
+
+// The snapshot's agent block, through agentOf's checks again.
+const pubAgent = (a) =>
+  a && typeof a === 'object' && AGENT_STATES.includes(a.state)
+    ? {
+        state: a.state,
+        commit: commitOf(a.commit),
+        startedCommit: commitOf(a.startedCommit),
+        deployedCommit: commitOf(a.deployedCommit),
+        match: a.match === true && a.state === 'current' && commitOf(a.commit) !== null && a.commit === a.deployedCommit,
+        whatsapp: a.whatsapp === true,
+        drainStartedAt: str(a.drainStartedAt, 40),
+        drainLimitS: num(a.drainLimitS),
+      }
+    : null
 
 export function toPublic(snapshot) {
   const s = snapshot || {}
@@ -840,6 +885,7 @@ export function toPublic(snapshot) {
         .filter(Boolean),
     },
     models: pubModels(s.models),
+    agent: pubAgent(s.agent),
   }
 }
 
