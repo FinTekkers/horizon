@@ -560,11 +560,13 @@ function itemChangedSince(id, ifUpdatedAt) {
   const item = store.getItem(id)
   return !!item && item.updated_at !== ifUpdatedAt
 }
-// A successful write answers with the item's updated_at after it, so the
-// Agent screen can rebase the same reply's other proposals for that item on
-// its own click — and only on that.
-function withUpdatedAt(id, result) {
-  return result.error ? result : { ...result, updatedAt: store.getItem(id)?.updated_at ?? null }
+// A successful write that sent ifUpdatedAt answers with the item's updated_at
+// after it, so the Agent screen can rebase the same reply's other proposals
+// for that item on its own click — and only on that. Callers that send no
+// basis keep the route's response exactly as before.
+function withUpdatedAt(id, ifUpdatedAt, result) {
+  if (ifUpdatedAt === undefined || result.error) return result
+  return { ...result, updatedAt: store.getItem(id)?.updated_at ?? null }
 }
 
 // HZ-786: the WhatsApp caller ladder — 503 with no WA_APPROVAL_SECRET on this
@@ -3350,7 +3352,7 @@ export function buildApp({
       if (running) return sendRetired(reply)
       const result = store.addFeedback(id, { message, target, source: 'ui', actor: actorOf(request) })
       if (!result.error) mirrorFeedback(id, item, message, 'Human')
-      return send(reply, withUpdatedAt(id, result))
+      return send(reply, withUpdatedAt(id, ifUpdatedAt, result))
     },
   )
 
@@ -3826,7 +3828,7 @@ export function buildApp({
     (request, reply) => {
       const { id } = request.params
       if (itemChangedSince(id, request.body.ifUpdatedAt)) return reply.code(409).send({ error: 'item_changed' })
-      return send(reply, withUpdatedAt(id, applyPriority(id, request.body.priority, actorOf(request))))
+      return send(reply, withUpdatedAt(id, request.body.ifUpdatedAt, applyPriority(id, request.body.priority, actorOf(request))))
     },
   )
 
