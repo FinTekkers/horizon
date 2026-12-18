@@ -3474,6 +3474,11 @@ function forwardedReview(row) {
   }
 }
 
+// HZ-1063: an item's latest 20 events, newest first (the item view's list).
+export function itemEvents(itemId) {
+  return selectEvents.all(itemId)
+}
+
 export function getItem(id) {
   const row = db.prepare('SELECT * FROM work_item WHERE id = ?').get(id)
   if (!row) return null
