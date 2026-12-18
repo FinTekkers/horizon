@@ -186,15 +186,32 @@ def test_no_provider_spawns_a_model_without_an_explicit_env(monkeypatch):
 def test_the_concierge_drops_the_credential_before_it_runs_any_model(monkeypatch):
     """concierge_agent.main() must scrub its own environment before the first
     model call. Asserted by stopping main() at the very next thing it does (the
-    empty-allowlist refusal) and checking the name is already gone."""
+    empty-allowlist refusal) and checking the name is already gone. HZ-1053:
+    that refusal is WhatsApp-on only, so the flag is pinned on here."""
     from farm import concierge_agent
 
     monkeypatch.setenv("WA_APPROVAL_SECRET", APPROVAL_VALUE)
+    monkeypatch.setattr(concierge_agent.config, "FARM_WA_ENABLED", True)
     monkeypatch.setattr(concierge_agent.config, "FARM_WA_ALLOWED_JIDS", [])
     monkeypatch.setattr("sys.argv", ["concierge_agent", "--project", "horizon"])
 
     with pytest.raises(SystemExit):
         concierge_agent.main()
+
+    assert "WA_APPROVAL_SECRET" not in os.environ
+
+
+def test_with_whatsapp_off_the_agent_still_drops_the_credential(monkeypatch):
+    """HZ-1053: with WhatsApp off the same process serves the Agent screen, and
+    the scrub still happens first. One --once pass with an empty inbox."""
+    from farm import concierge_agent
+
+    monkeypatch.setenv("WA_APPROVAL_SECRET", APPROVAL_VALUE)
+    monkeypatch.setattr(concierge_agent.config, "FARM_WA_ENABLED", False)
+    monkeypatch.setattr(concierge_agent.config, "FARM_WA_ALLOWED_JIDS", [])
+    monkeypatch.setattr("sys.argv", ["concierge_agent", "--project", "horizon", "--once"])
+
+    concierge_agent.main()
 
     assert "WA_APPROVAL_SECRET" not in os.environ
 
