@@ -1,6 +1,7 @@
 """Ephemeral step agent: executes exactly one lifecycle step, reports, exits.
 
-Spawned by farmd in tmux session farm-run-<item>-s<step>-a<attempt>. Planning
+Spawned by farmd in tmux session farm-run-<item>-s<step>-a<attempt>[-round]
+(the suffix marks a sub-step run, HZ-1064). Planning
 steps (Ensemble / Eng plan / Architect review / QA) read the workspace when
 one exists and produce a markdown artifact. The implement step works on the
 item's branch in the workspace; the *script* owns git (branch, commit, push)

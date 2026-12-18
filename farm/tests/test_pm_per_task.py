@@ -539,6 +539,38 @@ def test_a_pm_session_does_not_use_a_runs_slot(farm, fake_tmux, monkeypatch):
     assert new_sessions(fake_tmux)["farm-run-hz-7-s4-a1"].endswith("-m farm.step_agent --task " + str(QUEUE_DIR / "runs" / "active" / "710.json"))
 
 
+def test_a_design_round_takes_a_runs_slot_and_leaves_the_pm_slot_to_a_new_item(farm, fake_tmux, monkeypatch):
+    """HZ-1064 metric 2: enqueued through /steps/run while a plain PM step
+    holds the PM slot, a design round starts in a free runs slot and counts
+    as a long runs-lane run; a new item's first step then takes the PM slot
+    beside it."""
+    monkeypatch.setattr(farmd, "_provision_hub", lambda repo: False)
+    fake_tmux.sessions.add("farm-run-hz-9-s0-a1")
+    round_task = {
+        **make_task(720, item_id="hz-7", step_index=1, label="x"),
+        "item": {"id": "hz-7", "repo": "acme/demo", "title": "t", "desc": "d", "metric": "m", "guardrails": "g"},
+        "substep": {"id": "design-1", "label": "Design the screens", "output": "design", "persona": "designer"},
+    }
+    assert client.post("/steps/run", json=round_task).status_code == 200
+    assert (QUEUE_DIR / "runs" / "720.json").exists()
+
+    farm.tick()
+
+    assert "farm-run-hz-7-s1-a1-round" in new_sessions(fake_tmux)
+    live = sorted(fake_tmux.sessions)
+    assert farmd._lane_busy(live) == {"pm": 1, "runs": 1}
+    assert farmd._runs_lane_slots(live) == (farmd.MAX_EPHEMERAL + farmd.FARM_EXPRESS_SLOTS - 1, farmd.MAX_EPHEMERAL - 1)
+
+    # The plain PM step ends; a new item's first step takes the PM slot.
+    fake_tmux.sessions.discard("farm-run-hz-9-s0-a1")
+    write_json(QUEUE_DIR / "pm" / "721.json", make_task(721, item_id="hz-8", step_index=0, label=CHANGE_FIRST_LABEL))
+
+    farm.tick()
+
+    assert "farm-run-hz-8-s0-a1" in new_sessions(fake_tmux)
+    assert farmd._lane_busy(sorted(fake_tmux.sessions)) == {"pm": 1, "runs": 1}
+
+
 # ---- guardrail: an error in one lane never starves the other (QA R5) ----
 
 

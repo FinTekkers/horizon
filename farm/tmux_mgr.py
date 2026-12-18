@@ -12,6 +12,7 @@ Session naming:
                            HZ-209 — farmd retires any older per-project
                            farm-concierge-<slug>
   farm-run-<...>           per-step agents, PM steps included (HZ-212)
+                           (-round suffix: a sub-step run, HZ-1064)
   farm-job-<item>          detached shell-command jobs (HZ-378, no pipe-pane)
 """
 

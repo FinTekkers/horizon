@@ -53,6 +53,18 @@ def test_run_session_name_matches_dispatcher_format():
     assert name == "farm-run-hz-3-s10-a2"
 
 
+def test_a_substep_runs_session_name_ends_with_round_and_keeps_its_item():
+    """HZ-1064: a sub-step run's name gains a suffix, not an infix, so the
+    step-index parse and backfill_check_metrics' ITEM_RE still read it."""
+    from farm.tools.backfill_check_metrics import ITEM_RE
+
+    task = {**make_task(9, item_id="HZ-3", step_index=10, attempt=2), "substep": {"id": "design-1", "output": "design"}}
+    name = farmd._run_session_name(task)
+    assert name == "farm-run-hz-3-s10-a2-round"
+    assert farmd._session_step_index(name) == 10
+    assert ITEM_RE.search(f"{name}.log").group(1) == "hz-3"
+
+
 def test_cancel_removes_a_queued_task():
     runs = QUEUE_DIR / "runs"
     runs.mkdir(parents=True, exist_ok=True)
@@ -1438,6 +1450,104 @@ def test_runs_lane_starts_furthest_stage_first(runs_lane):
         runs_lane.tick()
 
     assert [farmd._session_step_index(s) for s in runs_lane.sessions[-4:]] == [14, 12, 11, 4]
+
+
+# ---- HZ-1064: a sub-step run (design round, golden cases) uses the runs lane ----
+
+DESIGN_SUBSTEP = {"id": "design-1", "label": "Design the screens", "output": "design", "persona": "designer"}
+
+
+def _round(run_id, item_id="hz-7", step_index=1, attempt=1):
+    return {**make_task(run_id, item_id=item_id, step_index=step_index, attempt=attempt), "substep": dict(DESIGN_SUBSTEP)}
+
+
+def test_lane_for_task_sends_a_pm_steps_substep_run_to_the_runs_lane():
+    """Metric 1: the same step index goes to "pm" without a sub-step and to
+    "runs" with one."""
+    view = farmd.steps.FARM_VIEWS["change"]
+    assert farmd.lane_for_task(view, make_task(1, step_index=1)) == "pm"
+    assert farmd.lane_for_task(view, _round(1, step_index=1)) == "runs"
+
+
+def test_lane_for_task_keeps_a_job_steps_lane_with_a_substep():
+    """Guardrail 1: only a PM-lane step's sub-step run moves; a job step
+    stays a job whatever it carries."""
+    view = farmd.steps.FARM_VIEWS["task"]
+    job_index = next(row["index"] for row in view if row["runsIn"] == "job")
+    assert farmd.lane_for_task(view, make_task(1, step_index=job_index)) == "job"
+    assert farmd.lane_for_task(view, _round(1, step_index=job_index)) == "job"
+
+
+def test_steps_run_queues_a_substep_run_in_the_runs_lane(running_farm):
+    """Metric 1, through the route: a round lands in queue/runs, never
+    queue/pm; the same body without a sub-step still lands in queue/pm."""
+    try:
+        assert client.post("/steps/run", json=_round(10641)).status_code == 200
+        assert (QUEUE_DIR / "runs" / "10641.json").exists()
+        assert not (QUEUE_DIR / "pm" / "10641.json").exists()
+
+        assert client.post("/steps/run", json=make_task(10642, item_id="hz-7", step_index=1)).status_code == 200
+        assert (QUEUE_DIR / "pm" / "10642.json").exists()
+        assert not (QUEUE_DIR / "runs" / "10642.json").exists()
+    finally:
+        (QUEUE_DIR / "runs" / "10641.json").unlink(missing_ok=True)
+
+
+def test_a_queued_round_never_falls_back_to_a_free_pm_slot(runs_lane, monkeypatch):
+    """Metric 3: every runs slot is busy and the PM slot is free; the round
+    stays queued in the runs lane, and no PM dispatch starts it."""
+    runs_lane.sessions = [*_implements(4), "farm-run-hz-80-s6-a1"]
+    pm_dir = runs_lane.runs_dir.parent / "pm"
+    pm_dir.mkdir()
+    monkeypatch.setattr(farmd, "QUEUE_DIR", runs_lane.runs_dir.parent)
+    queued = runs_lane.runs_dir / "700.json"
+    queued.write_text(json.dumps(_round(700)))
+    assert farmd._lane_busy(runs_lane.sessions)["pm"] == 0
+
+    farmd._dispatch_pm_lane(runs_lane.runs_dir, REPO_ROOT)
+    runs_lane.tick()
+
+    assert runs_lane.launched == []
+    assert queued.exists()
+    assert list(pm_dir.glob("*.json")) == []
+    assert not [s for s in runs_lane.sessions if s.endswith(farmd.SUBSTEP_SESSION_SUFFIX)]
+
+
+def test_two_rounds_of_one_item_start_one_at_a_time(runs_lane):
+    """Guardrail 1: two rounds for hz-7, attempt 1, share a session name, so
+    one tick launches only one; the other waits for it to end."""
+    first, second = runs_lane.runs_dir / "701.json", runs_lane.runs_dir / "702.json"
+    first.write_text(json.dumps(_round(701)))
+    os.utime(first, (1_000_000, 1_000_000))
+    second.write_text(json.dumps(_round(702)))
+    os.utime(second, (1_000_001, 1_000_001))
+
+    runs_lane.tick()
+
+    assert runs_lane.launched == [first]
+    assert runs_lane.sessions == ["farm-run-hz-7-s1-a1-round"]
+    assert second.exists()
+
+    runs_lane.sessions.clear()
+    runs_lane.tick()
+    assert runs_lane.launched == [first, second]
+
+
+def test_adopt_existing_readopts_a_live_round(queue_dirs, fake_tmux, tmp_path, monkeypatch):
+    """Guardrail 1: a farmd restart re-adopts a live round under its -round
+    name, so /steps/cancel can still stop it."""
+    active = QUEUE_DIR / "runs" / "active"
+    (active / "703.json").write_text(json.dumps(_round(703)))
+    fake_tmux.sessions.add("farm-run-hz-7-s1-a1-round")
+    state_file = tmp_path / "farmd-state.json"
+    state_file.write_text(json.dumps({"project": {"id": 1, "name": "FinTekkers"}, "repos": []}))
+    monkeypatch.setattr(farmd, "STATE_FILE", state_file)
+    monkeypatch.setattr(farmd, "state", dict(farmd.state))
+    monkeypatch.setattr(farmd, "RUN_SESSIONS", {})
+
+    farmd._adopt_existing()
+
+    assert farmd.RUN_SESSIONS == {"703": "farm-run-hz-7-s1-a1-round"}
 
 
 def test_equal_stages_start_oldest_first(runs_lane):
