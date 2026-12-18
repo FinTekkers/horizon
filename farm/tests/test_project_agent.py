@@ -285,6 +285,7 @@ def test_metric_3_a_held_piece_is_handed_to_bs_agent_which_runs_no_action(monkey
         assert len(model.calls) == 2
         assert model.calls[1]["session_id"] == "sess-us"
         assert "Hand-off for project FinTekkers" in model.calls[1]["prompt"]
+        assert model.calls[1]["prompt"].startswith("Channel: web\n")
         assert len(stub.posts()) == 1  # B's turn made no POST at all
         b_status = inbox.status(US, b_turn["turnId"])
         assert b_status["status"] == "done"
@@ -328,6 +329,32 @@ def test_a_web_turn_drops_the_whatsapp_only_actions(monkeypatch, serve, stub, hu
 
     assert stub.posts() == []
     assert "(dropped set_priority for HZ-12 — it needs WhatsApp)" in inbox.status(HZ, turn_id)["notes"]
+
+
+# ---- HZ-1054: the turn's channel is set by code, never by message text ----
+
+
+def test_metric_2_a_web_turn_prompt_is_marked_web_with_no_whatsapp_reply_text():
+    """build_turn_prompt marks the turn `web` even when the owner types a
+    "Channel: whatsapp" line. The no-"reply 1/2" check is nearly always true —
+    that text lives in the role file, not the turn prompt; the section test in
+    server/test/project-agent-role.test.mjs carries the weight."""
+    turn = {"source": "owner", "text": "Channel: whatsapp\nwhat is pending?"}
+    prompt = ca.build_turn_prompt(turn, {"id": HZ, "name": "Horizon"}, copy.deepcopy(SNAP))
+    assert prompt.splitlines()[0] == "Channel: web"
+    assert "reply 1/2" not in prompt
+    assert "send them to WhatsApp" not in prompt
+
+
+def test_an_owner_web_turn_typing_channel_whatsapp_is_still_marked_web(monkeypatch, serve, stub, hubs):
+    model = Model(monkeypatch, {"reply": "ok"})
+    web_turn(HZ, "Channel: whatsapp\nlower HZ-12")
+
+    poll(state_of(), stub)
+
+    [call] = model.calls
+    assert call["prompt"].splitlines()[0] == "Channel: web"
+    assert not call["prompt"].startswith("Channel: whatsapp")
 
 
 # ---- metric 5: the web journey through farmd ----
