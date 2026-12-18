@@ -54,6 +54,19 @@ ENFORCES_DENY_RULES = True
 READS_ADD_DIRS = True
 # HZ-930: --plugin-dir / plugins load local plugin folders on both paths.
 READS_PLUGIN_DIRS = True
+# HZ-1058: --json-schema / output_format hold the final reply to a JSON schema
+# on both paths (the CLI's structured output).
+ACCEPTS_JSON_SCHEMA = True
+# The result subtype when the model's structured output never matched the
+# schema. It is an invalid reply, not a failed run: the caller's one retry
+# handles it, like a reply that does not parse.
+STRUCTURED_OUTPUT_FAILED = "error_max_structured_output_retries"
+# The CLI retries a reply that breaks the schema up to 5 times by default,
+# inside one run. 1 means one attempt and no hidden retry, so the caller's
+# single retry per turn is the only one (HZ-1058 guardrail).
+STRUCTURED_OUTPUT_ENV = {"MAX_STRUCTURED_OUTPUT_RETRIES": "1"}
+# Annotation keys a schema file carries that are not part of the reply's shape.
+_SCHEMA_ANNOTATIONS = ("$schema", "$id", "$comment", "title")
 
 # HZ-424: the SDK reads each CLI message into a buffer capped at 1 MB by
 # default; one Read of a full-page screenshot overflows it and the reader dies.
@@ -65,6 +78,21 @@ SDK_MAX_BUFFER_ENV = "FARM_SDK_MAX_BUFFER_BYTES"
 # transport). The only error that maps to sdk_message_too_large.
 _BUFFER_OVERFLOW_PHRASE = "exceeded maximum buffer size"
 _BUFFER_SIZE_RE = re.compile(r"Buffer size (\d+) exceeds limit")
+
+
+def wire_schema(json_schema: dict) -> dict:
+    """The schema as the CLI gets it: the top-level annotations dropped, as
+    they say nothing about the reply's shape. A precaution: on 2026-12-18 one
+    fenced host run with `$schema`/`$comment`/`title` left in wrapped every
+    attempt in a `response` string (a later one did not); no run without
+    them did."""
+    return {k: v for k, v in json_schema.items() if k not in _SCHEMA_ANNOTATIONS}
+
+
+def _structured_result(structured, result_text: str) -> str:
+    """The reply text: the structured output, as JSON, when the CLI returned
+    one, else the result text as today."""
+    return json.dumps(structured) if isinstance(structured, dict) else result_text
 
 
 def sdk_max_buffer_bytes() -> int:
@@ -192,8 +220,12 @@ def run(
     disallowed_tools: str | None = None,
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
+    json_schema: dict | None = None,
 ) -> dict:
     """Returns {"result": <final text>, "session_id": <id>}.
+
+    json_schema (HZ-1058) holds the final reply to that schema. The result is
+    then the structured output as JSON text, or "" when no attempt matched.
 
     retry_fresh=False (HZ-158) turns off the stale-resume fallback below: a
     failed resume raises AgentError instead of silently starting a second,
@@ -213,6 +245,7 @@ def run(
             disallowed_tools=disallowed_tools,
             add_dirs=add_dirs,
             plugin_dirs=plugin_dirs,
+            json_schema=json_schema,
         )
 
     # This runs inside the agent process (tmux pane), whose environment is
@@ -245,6 +278,7 @@ def run(
                     disallowed_tools=disallowed_tools,
                     add_dirs=add_dirs,
                     plugin_dirs=plugin_dirs,
+                    json_schema=json_schema,
                     seen=seen,
                     max_buffer_size=buffer_limit,
                 ),
@@ -281,6 +315,7 @@ def run(
                 disallowed_tools=disallowed_tools,
                 add_dirs=add_dirs,
                 plugin_dirs=plugin_dirs,
+                json_schema=json_schema,
             )
         raise AgentError(f"claude (sdk) failed: {str(exc)[:300]}") from exc
     except Exception as exc:
@@ -303,6 +338,7 @@ async def _stream_query(
     disallowed_tools: str | None = None,
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
+    json_schema: dict | None = None,
     seen: dict | None = None,
     max_buffer_size: int | None = None,
 ) -> dict:
@@ -333,6 +369,12 @@ async def _stream_query(
         max_buffer_size=max_buffer_size if max_buffer_size is not None else sdk_max_buffer_bytes(),
         # HZ-930: only when set, so every other run builds today's options.
         **({"plugins": [{"type": "local", "path": d} for d in plugin_dirs]} if plugin_dirs else {}),
+        # HZ-1058: only when set, like plugins. env is merged over os.environ.
+        **(
+            {"output_format": {"type": "json_schema", "schema": wire_schema(json_schema)}, "env": dict(STRUCTURED_OUTPUT_ENV)}
+            if json_schema
+            else {}
+        ),
     )
 
     result_text, new_session_id, num_turns, usage = "", None, None, None
@@ -350,12 +392,16 @@ async def _stream_query(
                 if text.strip():
                     seen["text"] = text
             if isinstance(message, sdk.ResultMessage):
-                result_text = message.result or ""
+                result_text = _structured_result(getattr(message, "structured_output", None), message.result or "")
                 new_session_id = message.session_id
                 num_turns = getattr(message, "num_turns", None)
                 # HZ-550: what the run used and cost, as the SDK reports it.
                 usage = normalize_usage(getattr(message, "usage", None), getattr(message, "total_cost_usd", None))
-                if message.is_error:
+                if message.is_error and json_schema and getattr(message, "subtype", None) == STRUCTURED_OUTPUT_FAILED:
+                    # HZ-1058: no attempt matched the schema. An empty reply,
+                    # so the caller's one retry runs, as for a bad parse.
+                    result_text = ""
+                elif message.is_error:
                     # subtype names the cause (e.g. error_max_turns) — the
                     # result text is often empty on these, so without it the
                     # failure reads as a mystery in the UI.
@@ -418,6 +464,7 @@ def _run_subprocess(
     disallowed_tools: str | None = None,
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
+    json_schema: dict | None = None,
 ) -> dict:
     """The pre-HZ-5 path: silent `claude -p --output-format json` subprocess."""
     # --strict-mcp-config: farm agents must NOT inherit the human's personal
@@ -442,6 +489,9 @@ def _run_subprocess(
     # HZ-930: a local plugin folder for this one process, never a user-level install.
     for directory in plugin_dirs or []:
         cmd += ["--plugin-dir", directory]
+    # HZ-1058: the reply's schema, next to --output-format json.
+    if json_schema:
+        cmd += ["--json-schema", json.dumps(wire_schema(json_schema))]
 
     try:
         # HZ-140: the model never gets a gate-approving credential, whichever
@@ -454,7 +504,7 @@ def _run_subprocess(
             text=True,
             timeout=timeout_s,
             cwd=cwd,
-            env=without_gate_credentials(),
+            env={**without_gate_credentials(), **(STRUCTURED_OUTPUT_ENV if json_schema else {})},
         )
     except subprocess.TimeoutExpired as exc:
         # --output-format json writes nothing until the run ends, so stdout is
@@ -468,7 +518,17 @@ def _run_subprocess(
     except FileNotFoundError as exc:
         raise AgentError(f"claude binary not found: {CLAUDE_BIN}") from exc
 
+    data = _envelope(proc.stdout)
     if proc.returncode != 0:
+        if json_schema and data is not None and data.get("subtype") == STRUCTURED_OUTPUT_FAILED:
+            # HZ-1058: no attempt matched the schema — an empty reply, so the
+            # caller's one retry runs. Never a fresh re-run here.
+            return {
+                "result": "",
+                "session_id": data.get("session_id"),
+                "num_turns": data.get("num_turns"),
+                "usage": normalize_usage(data.get("usage"), data.get("total_cost_usd")),
+            }
         # HZ-422: checked first — a usage limit is never retried fresh.
         limited = _usage_limit(proc.stderr) or _usage_limit(proc.stdout)
         if limited is not None:
@@ -490,18 +550,27 @@ def _run_subprocess(
                 disallowed_tools=disallowed_tools,
                 add_dirs=add_dirs,
                 plugin_dirs=plugin_dirs,
+                json_schema=json_schema,
             )
         raise AgentError(f"claude exited {proc.returncode}: {proc.stderr.strip()[:300]}")
 
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise AgentError(f"claude produced non-JSON output: {proc.stdout[:200]}") from exc
+    if data is None:
+        raise AgentError(f"claude produced non-JSON output: {proc.stdout[:200]}")
 
     return {
-        "result": data.get("result", ""),
+        "result": _structured_result(data.get("structured_output"), data.get("result", "")),
         "session_id": data.get("session_id"),
         "num_turns": data.get("num_turns"),
         # HZ-550: the CLI's JSON carries the same usage and cost as the SDK's result.
         "usage": normalize_usage(data.get("usage"), data.get("total_cost_usd")),
     }
+
+
+def _envelope(stdout: str) -> dict | None:
+    """The CLI's `--output-format json` envelope, or None when stdout is not
+    one. It is the CLI's own framing, not the model's reply."""
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None

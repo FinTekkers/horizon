@@ -6,6 +6,7 @@ JSON envelope. The prompt arrives on stdin (or, when given, as the `-p`
 argument). The "agent" fills empty fields it can see in the prompt.
 """
 import json
+import os
 import sys
 
 args = sys.argv[1:]
@@ -23,6 +24,14 @@ if not prompt and not sys.stdin.isatty():
 sys_prompt = ""
 if "--append-system-prompt" in args:
     sys_prompt = args[args.index("--append-system-prompt") + 1]
+
+# HZ-1058: replay one recorded CLI envelope verbatim (farm/tests/fixtures/
+# agent_turns/replies.jsonl), with the exit code the real CLI gave it.
+if os.environ.get("FAKE_CLAUDE_ENVELOPE"):
+    with open(os.environ["FAKE_CLAUDE_ENVELOPE"]) as f:
+        envelope = json.load(f)
+    print(json.dumps(envelope))
+    sys.exit(1 if envelope.get("is_error") else 0)
 
 # WhatsApp concierge role: map trigger phrases in the message to the
 # concierge JSON contract (including a disallowed action, for the
@@ -44,7 +53,12 @@ if "WhatsApp concierge" in sys_prompt:
     elif item and "approve" in low:
         actions.append({"type": "approve_gate", "item_id": item})
     inner = {"reply": f"[fake-concierge] handled: {text[:60]}", "actions": actions}
-    print(json.dumps({"type": "result", "result": json.dumps(inner), "session_id": "fake-session-001"}))
+    envelope = {"type": "result", "result": json.dumps(inner), "session_id": "fake-session-001"}
+    # HZ-1058: with --json-schema the real CLI also returns the reply as
+    # structured_output, which the provider reads first.
+    if "--json-schema" in args:
+        envelope["structured_output"] = inner
+    print(json.dumps(envelope))
     sys.exit(0)
 
 # HZ-44 real-subprocess regression: opt-in via a marker in the outcome text

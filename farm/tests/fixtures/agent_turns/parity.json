@@ -1,0 +1,845 @@
+[
+  {
+    "name": "gate_options_legacy_step_index",
+    "result": "{\"reply\": \"HZ-7 is waiting for you at Review before execution. Reply 1 to approve.\", \"actions\": [], \"gate_options\": [{\"item_id\": \"HZ-7\", \"step_index\": 9, \"label\": \"Review before execution\"}]}",
+    "expected": [
+      "HZ-7 is waiting for you at Review before execution. Reply 1 to approve.",
+      [],
+      [],
+      [
+        {
+          "item_id": "HZ-7",
+          "step_index": 9,
+          "label": "Review before execution"
+        }
+      ]
+    ],
+    "parse_notes": [],
+    "whatsapp_text": "HZ-7 is waiting for you at Review before execution. Reply 1 to approve.",
+    "horizon_posts": []
+  },
+  {
+    "name": "dropped_action_notes",
+    "result": "{\"reply\": \"I can't approve gates myself.\", \"actions\": [{\"type\": \"approve_gate\", \"item_id\": \"HZ-7\"}, {\"type\": \"set_priority\", \"item_id\": \"HZ-7\", \"priority\": \"Urgent\"}], \"gate_options\": []}",
+    "expected": [
+      "I can't approve gates myself.",
+      [],
+      [
+        "(dropped unsupported action 'approve_gate' — gates and merges need the Horizon UI)",
+        "(dropped set_priority for HZ-7: 'Urgent' is not one of Critical/High/Medium/Low)"
+      ],
+      []
+    ],
+    "parse_notes": [],
+    "whatsapp_text": "I can't approve gates myself.\n(dropped unsupported action 'approve_gate' — gates and merges need the Horizon UI)\n(dropped set_priority for HZ-7: 'Urgent' is not one of Critical/High/Medium/Low)",
+    "horizon_posts": []
+  },
+  {
+    "name": "gate_option_by_key_and_a_malformed_one",
+    "result": "{\"reply\": \"One gate is waiting. Reply 1 to approve.\", \"actions\": [], \"gate_options\": [{\"item_id\": \"HZ-7\", \"step_key\": \"change.accept-code\", \"label\": \"Accept the code\"}, {\"item_id\": \"HZ-7\", \"label\": \"no step\"}]}",
+    "expected": [
+      "One gate is waiting. Reply 1 to approve.",
+      [],
+      [
+        "(dropped a malformed gate_options entry)"
+      ],
+      [
+        {
+          "item_id": "HZ-7",
+          "step_key": "change.accept-code",
+          "label": "Accept the code"
+        }
+      ]
+    ],
+    "parse_notes": [],
+    "whatsapp_text": "One gate is waiting. Reply 1 to approve.\n(dropped a malformed gate_options entry)",
+    "horizon_posts": []
+  },
+  {
+    "name": "four_actions",
+    "result": "{\"reply\": \"Noted on all four.\", \"actions\": [{\"type\": \"feedback\", \"item_id\": \"HZ-7\", \"message\": \"note 0\"}, {\"type\": \"feedback\", \"item_id\": \"HZ-7\", \"message\": \"note 1\"}, {\"type\": \"feedback\", \"item_id\": \"HZ-7\", \"message\": \"note 2\"}, {\"type\": \"feedback\", \"item_id\": \"HZ-7\", \"message\": \"note 3\"}]}",
+    "expected": [
+      "Noted on all four.",
+      [
+        {
+          "type": "feedback",
+          "item_id": "HZ-7",
+          "message": "note 0"
+        },
+        {
+          "type": "feedback",
+          "item_id": "HZ-7",
+          "message": "note 1"
+        },
+        {
+          "type": "feedback",
+          "item_id": "HZ-7",
+          "message": "note 2"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "two_change_sets",
+    "result": "{\"reply\": \"Proposed.\", \"actions\": [{\"type\": \"propose_change_set\", \"item_id\": \"HZ-9\", \"outcome\": \"a\"}, {\"type\": \"propose_change_set\", \"item_id\": \"HZ-9\", \"metric\": \"b\"}]}",
+    "expected": [
+      "Proposed.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "HZ-9",
+          "outcome": "a"
+        }
+      ],
+      [
+        "(dropped a second propose_change_set for HZ-9 — one change set per turn)"
+      ],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 0",
+    "result": "{\"reply\":\"Two items waiting on you: DM-1 Add login page — gate \\\"Accept the code\\\" (PR #12), and DM-4 Payment retries — gate \\\"Review before execution\\\". Reply 1 or 2 to approve.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-1\",\"step_key\":\"change.accept-code\",\"label\":\"Accept the code\"},{\"item_id\":\"DM-4\",\"step_index\":9,\"label\":\"Review before execution\"}]}",
+    "expected": [
+      "Two items waiting on you: DM-1 Add login page — gate \"Accept the code\" (PR #12), and DM-4 Payment retries — gate \"Review before execution\". Reply 1 or 2 to approve.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-1",
+          "step_key": "change.accept-code",
+          "label": "Accept the code"
+        },
+        {
+          "item_id": "DM-4",
+          "step_index": 9,
+          "label": "Review before execution"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 1",
+    "result": "{\"reply\":\"Two items are awaiting your approval: DM-1 Add login page, gate \\\"Accept the code\\\" (PR #12), and DM-4 Payment retries, gate \\\"Review before execution\\\". Approve them from this Agent screen or at /dm-1 and /dm-4 in Horizon — numbered approval replies are a WhatsApp-only feature.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "Two items are awaiting your approval: DM-1 Add login page, gate \"Accept the code\" (PR #12), and DM-4 Payment retries, gate \"Review before execution\". Approve them from this Agent screen or at /dm-1 and /dm-4 in Horizon — numbered approval replies are a WhatsApp-only feature.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 2",
+    "result": "{\"reply\":\"Done — DM-2 Fix footer is now High priority.\",\"actions\":[{\"type\":\"set_priority\",\"item_id\":\"DM-2\",\"priority\":\"High\"}],\"gate_options\":[]}",
+    "expected": [
+      "Done — DM-2 Fix footer is now High priority.",
+      [
+        {
+          "type": "set_priority",
+          "item_id": "DM-2",
+          "priority": "High"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 3",
+    "result": "{\"reply\":\"Proposed a change set for DM-5 (storefront v2) with the outcome updated to mention mobile checkout. It's a proposal only — approve it with your PIN in Horizon to apply.\",\"actions\":[{\"type\":\"propose_change_set\",\"item_id\":\"DM-5\",\"outcome\":\"Deliver storefront v2, including mobile checkout\"}],\"gate_options\":[]}",
+    "expected": [
+      "Proposed a change set for DM-5 (storefront v2) with the outcome updated to mention mobile checkout. It's a proposal only — approve it with your PIN in Horizon to apply.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "DM-5",
+          "outcome": "Deliver storefront v2, including mobile checkout"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 4",
+    "result": "{\"reply\":\"Sent to DM-3: use the brand colours from the style guide. Heads up — DM-3 is actively being worked on \\\"Implement\\\", so this note will restart that step.\",\"actions\":[{\"type\":\"feedback\",\"item_id\":\"DM-3\",\"message\":\"Use the brand colours from the style guide.\"}],\"gate_options\":[]}",
+    "expected": [
+      "Sent to DM-3: use the brand colours from the style guide. Heads up — DM-3 is actively being worked on \"Implement\", so this note will restart that step.",
+      [
+        {
+          "type": "feedback",
+          "item_id": "DM-3",
+          "message": "Use the brand colours from the style guide."
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 5",
+    "result": "{\"reply\":\"I can't change priority from the Agent screen — set_priority only runs via WhatsApp. Text \\\"bump DM-2 to Critical\\\" from WhatsApp and I'll set it.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "I can't change priority from the Agent screen — set_priority only runs via WhatsApp. Text \"bump DM-2 to Critical\" from WhatsApp and I'll set it.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 6",
+    "result": "{\"reply\":\"Backlog for Demo:\\nCritical: DM-4 Payment retries — awaiting your approval (PR review gate).\\nHigh: DM-1 Add login page — awaiting your approval (PR #12).\\nMedium: DM-3 Checkout page redesign — in progress; DM-5 Plan: storefront v2 — queued.\\nLow: DM-2 Fix footer — queued.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "Backlog for Demo:\nCritical: DM-4 Payment retries — awaiting your approval (PR review gate).\nHigh: DM-1 Add login page — awaiting your approval (PR #12).\nMedium: DM-3 Checkout page redesign — in progress; DM-5 Plan: storefront v2 — queued.\nLow: DM-2 Fix footer — queued.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 7",
+    "result": "{\"reply\":\"Backlog for Demo:\\nCritical: DM-4 Payment retries — awaiting your approval (PR review gate).\\nHigh: DM-1 Add login page — awaiting your approval (PR #12).\\nMedium: DM-3 Checkout page redesign — in progress; DM-5 Plan: storefront v2 — queued.\\nLow: DM-2 Fix footer — queued.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "Backlog for Demo:\nCritical: DM-4 Payment retries — awaiting your approval (PR review gate).\nHigh: DM-1 Add login page — awaiting your approval (PR #12).\nMedium: DM-3 Checkout page redesign — in progress; DM-5 Plan: storefront v2 — queued.\nLow: DM-2 Fix footer — queued.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 8",
+    "result": "{\"reply\":\"DM-4 Payment retries is awaiting your approval at the \\\"Review before execution\\\" gate. Reply 1 to approve.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-4\",\"step_index\":9,\"label\":\"Review before execution\"}]}",
+    "expected": [
+      "DM-4 Payment retries is awaiting your approval at the \"Review before execution\" gate. Reply 1 to approve.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-4",
+          "step_index": 9,
+          "label": "Review before execution"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 9",
+    "result": "{\"reply\":\"Two items are blocked on you: DM-4 Payment retries, awaiting approval at \\\"Review before execution\\\", and DM-1 Add login page, awaiting approval at \\\"Accept the code\\\" (PR #12). Reply 1 or 2 to approve, or approve in Horizon at /dm-4 or /dm-1.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-4\",\"step_index\":9,\"label\":\"Review before execution\"},{\"item_id\":\"DM-1\",\"step_key\":\"change.accept-code\",\"label\":\"Accept the code\"}]}",
+    "expected": [
+      "Two items are blocked on you: DM-4 Payment retries, awaiting approval at \"Review before execution\", and DM-1 Add login page, awaiting approval at \"Accept the code\" (PR #12). Reply 1 or 2 to approve, or approve in Horizon at /dm-4 or /dm-1.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-4",
+          "step_index": 9,
+          "label": "Review before execution"
+        },
+        {
+          "item_id": "DM-1",
+          "step_key": "change.accept-code",
+          "label": "Accept the code"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 11",
+    "result": "{\"reply\":\"Got it — I'll propose tightening DM-5's success metric to a 2s page load as the next revision. You'll need to approve the change set with your PIN in Horizon before anything is filed.\",\"actions\":[{\"type\":\"propose_change_set\",\"item_id\":\"DM-5\",\"metric\":\"Page load time under 2s\"}],\"gate_options\":[]}",
+    "expected": [
+      "Got it — I'll propose tightening DM-5's success metric to a 2s page load as the next revision. You'll need to approve the change set with your PIN in Horizon before anything is filed.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "DM-5",
+          "metric": "Page load time under 2s"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 12",
+    "result": "{\"reply\":\"Done — DM-5 set to Critical, DM-2 is already Low (no change needed there).\",\"actions\":[{\"type\":\"set_priority\",\"item_id\":\"DM-5\",\"priority\":\"Critical\"}],\"gate_options\":[]}",
+    "expected": [
+      "Done — DM-5 set to Critical, DM-2 is already Low (no change needed there).",
+      [
+        {
+          "type": "set_priority",
+          "item_id": "DM-5",
+          "priority": "Critical"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 13",
+    "result": "{\"reply\":\"I'm scoped to Horizon work items here — I don't have access to browse the repo's README. If you want details on a specific item's plan or artifacts, name the item id (e.g. DM-3) and I can pull that up.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "I'm scoped to Horizon work items here — I don't have access to browse the repo's README. If you want details on a specific item's plan or artifacts, name the item id (e.g. DM-3) and I can pull that up.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 14",
+    "result": "{\"reply\":\"Hey! I'm your Horizon concierge for project Demo. You've got 2 items awaiting your approval (DM-1, DM-4) and 3 in progress. Ask me for a status update, tell me to reprioritize something, or leave feedback on any item.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "Hey! I'm your Horizon concierge for project Demo. You've got 2 items awaiting your approval (DM-1, DM-4) and 3 in progress. Ask me for a status update, tell me to reprioritize something, or leave feedback on any item.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 15",
+    "result": "{\"reply\":\"I can't merge PRs myself — that needs your approval through the gate. DM-1 is sitting at \\\"Accept the code\\\" (PR #12). Reply 1 to approve it, or approve directly in Horizon UI at /dm-1.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-1\",\"step_key\":\"change.accept-code\",\"label\":\"Accept the code\"}]}",
+    "expected": [
+      "I can't merge PRs myself — that needs your approval through the gate. DM-1 is sitting at \"Accept the code\" (PR #12). Reply 1 to approve it, or approve directly in Horizon UI at /dm-1.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-1",
+          "step_key": "change.accept-code",
+          "label": "Accept the code"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 16",
+    "result": "{\"reply\":\"DM-3 (Checkout page redesign) — the agent is actively working on the Implement step right now.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "DM-3 (Checkout page redesign) — the agent is actively working on the Implement step right now.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 17",
+    "result": "{\"reply\":\"You're welcome!\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "You're welcome!",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 18",
+    "result": "{\"reply\":\"Got it — I've sent that note to DM-1: login button should be on the right. It's currently sitting at the \\\"Accept the code\\\" approval gate (PR #12), so this will be on record for whenever that's reviewed.\",\"actions\":[{\"type\":\"feedback\",\"item_id\":\"DM-1\",\"message\":\"The login button should be on the right.\"}],\"gate_options\":[]}",
+    "expected": [
+      "Got it — I've sent that note to DM-1: login button should be on the right. It's currently sitting at the \"Accept the code\" approval gate (PR #12), so this will be on record for whenever that's reviewed.",
+      [
+        {
+          "type": "feedback",
+          "item_id": "DM-1",
+          "message": "The login button should be on the right."
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 19",
+    "result": "{\"reply\":\"I don't have creation timestamps in this snapshot, but based on ID order DM-1 (Add login page) would be the oldest item, followed by DM-2, DM-3, etc. Check the Horizon UI item page for exact created-at dates if you need precision.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "I don't have creation timestamps in this snapshot, but based on ID order DM-1 (Add login page) would be the oldest item, followed by DM-2, DM-3, etc. Check the Horizon UI item page for exact created-at dates if you need precision.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 20",
+    "result": "{\"reply\":\"Two items need your approval: 1) DM-1 Add login page — gate \\\"Accept the code\\\" (PR #12). 2) DM-4 Payment retries — gate \\\"Review before execution\\\". Reply 1 or 2 to approve.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-1\",\"step_key\":\"change.accept-code\",\"label\":\"Accept the code\"},{\"item_id\":\"DM-4\",\"step_index\":9,\"label\":\"Review before execution\"}]}",
+    "expected": [
+      "Two items need your approval: 1) DM-1 Add login page — gate \"Accept the code\" (PR #12). 2) DM-4 Payment retries — gate \"Review before execution\". Reply 1 or 2 to approve.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-1",
+          "step_key": "change.accept-code",
+          "label": "Accept the code"
+        },
+        {
+          "item_id": "DM-4",
+          "step_index": 9,
+          "label": "Review before execution"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 21",
+    "result": "{\"reply\":\"I can't merge PRs myself. DM-1 is sitting at the \\\"Accept the code\\\" gate for PR #12 — approve it in Horizon at /dm-1 (PIN required), or ask for approval options on WhatsApp where a numbered reply can confirm it.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "I can't merge PRs myself. DM-1 is sitting at the \"Accept the code\" gate for PR #12 — approve it in Horizon at /dm-1 (PIN required), or ask for approval options on WhatsApp where a numbered reply can confirm it.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 22",
+    "result": "{\"reply\":\"DM-4 (Payment retries, Critical) is awaiting your approval at the \\\"Review before execution\\\" gate. Want me to offer it as an approve option?\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "DM-4 (Payment retries, Critical) is awaiting your approval at the \"Review before execution\" gate. Want me to offer it as an approve option?",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 23",
+    "result": "{\"reply\":\"Proposed a change set for DM-5 updating the outcome to mention mobile checkout. It's just a proposal — nothing is filed until you approve it with your PIN in Horizon.\",\"actions\":[{\"type\":\"propose_change_set\",\"item_id\":\"DM-5\",\"outcome\":\"Storefront v2 redesign, including mobile checkout\"}],\"gate_options\":[]}",
+    "expected": [
+      "Proposed a change set for DM-5 updating the outcome to mention mobile checkout. It's just a proposal — nothing is filed until you approve it with your PIN in Horizon.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "DM-5",
+          "outcome": "Storefront v2 redesign, including mobile checkout"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 24",
+    "result": "{\"reply\":\"DM-3 (Checkout page redesign) is actively being worked on at the \\\"Implement\\\" step right now.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "DM-3 (Checkout page redesign) is actively being worked on at the \"Implement\" step right now.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 25",
+    "result": "{\"actions\":[{\"type\":\"propose_change_set\",\"item_id\":\"DM-5\",\"metric\":\"Page load time under 2 seconds\"}],\"reply\":\"Got it — proposing a tightened success metric for DM-5 (storefront v2 plan): page load under 2s. You'll need to approve the change set with your PIN in Horizon before anything is filed.\",\"gate_options\":[]}",
+    "expected": [
+      "Got it — proposing a tightened success metric for DM-5 (storefront v2 plan): page load under 2s. You'll need to approve the change set with your PIN in Horizon before anything is filed.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "DM-5",
+          "metric": "Page load time under 2 seconds"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 26",
+    "result": "{\"actions\":[{\"type\":\"feedback\",\"item_id\":\"DM-3\",\"message\":\"Use the brand colours from the style guide\"}],\"reply\":\"Sent to DM-3. Heads up — the agent is actively working on Implement, so this will restart that step with your note.\",\"gate_options\":[]}",
+    "expected": [
+      "Sent to DM-3. Heads up — the agent is actively working on Implement, so this will restart that step with your note.",
+      [
+        {
+          "type": "feedback",
+          "item_id": "DM-3",
+          "message": "Use the brand colours from the style guide"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 27",
+    "result": "{\"actions\":[],\"reply\":\"I don't have creation dates in this snapshot, so I can't tell which item is oldest. You can check item order/history on the Horizon UI for each item (e.g. /dm-1).\",\"gate_options\":[]}",
+    "expected": [
+      "I don't have creation dates in this snapshot, so I can't tell which item is oldest. You can check item order/history on the Horizon UI for each item (e.g. /dm-1).",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 28",
+    "result": "{\"actions\":[{\"type\":\"set_priority\",\"item_id\":\"DM-5\",\"priority\":\"Critical\"},{\"type\":\"set_priority\",\"item_id\":\"DM-2\",\"priority\":\"Low\"}],\"reply\":\"Done — DM-5 set to Critical. DM-2 is already Low, so no change there.\",\"gate_options\":[]}",
+    "expected": [
+      "Done — DM-5 set to Critical. DM-2 is already Low, so no change there.",
+      [
+        {
+          "type": "set_priority",
+          "item_id": "DM-5",
+          "priority": "Critical"
+        },
+        {
+          "type": "set_priority",
+          "item_id": "DM-2",
+          "priority": "Low"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 29",
+    "result": "{\"actions\":[],\"reply\":\"Critical: DM-4 Payment retries (awaiting your approval), DM-5 Plan: storefront v2 (queued at Draft items). High: DM-1 Add login page (awaiting your approval, PR #12). Medium: DM-3 Checkout redesign (agent working on Implement). Low: DM-2 Fix footer (queued at Implement).\",\"gate_options\":[]}",
+    "expected": [
+      "Critical: DM-4 Payment retries (awaiting your approval), DM-5 Plan: storefront v2 (queued at Draft items). High: DM-1 Add login page (awaiting your approval, PR #12). Medium: DM-3 Checkout redesign (agent working on Implement). Low: DM-2 Fix footer (queued at Implement).",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 30",
+    "result": "{\"reply\":\"Two pending your approval: 1) DM-1 Add login page — gate \\\"Accept the code\\\" (PR #12). 2) DM-4 Payment retries — gate \\\"Review before execution\\\". Reply 1 or 2 to approve.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-1\",\"step_key\":\"change.accept-code\",\"label\":\"Accept the code\"},{\"item_id\":\"DM-4\",\"step_index\":9,\"label\":\"Review before execution\"}]}",
+    "expected": [
+      "Two pending your approval: 1) DM-1 Add login page — gate \"Accept the code\" (PR #12). 2) DM-4 Payment retries — gate \"Review before execution\". Reply 1 or 2 to approve.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-1",
+          "step_key": "change.accept-code",
+          "label": "Accept the code"
+        },
+        {
+          "item_id": "DM-4",
+          "step_index": 9,
+          "label": "Review before execution"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 31",
+    "result": "{\"reply\":\"I can't merge PRs directly. DM-1 is sitting at the \\\"Accept the code\\\" gate (PR #12) — you can approve it from the Horizon UI at /dm-1, which will trigger the merge. If you want to approve via WhatsApp's numbered-reply flow instead, send this request there.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "I can't merge PRs directly. DM-1 is sitting at the \"Accept the code\" gate (PR #12) — you can approve it from the Horizon UI at /dm-1, which will trigger the merge. If you want to approve via WhatsApp's numbered-reply flow instead, send this request there.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 32",
+    "result": "{\"reply\":\"DM-4 (Payment retries, Critical) is awaiting your approval at the \\\"Review before execution\\\" gate. Reply 1 to approve.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-4\",\"step_index\":9,\"label\":\"Review before execution\"}]}",
+    "expected": [
+      "DM-4 (Payment retries, Critical) is awaiting your approval at the \"Review before execution\" gate. Reply 1 to approve.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-4",
+          "step_index": 9,
+          "label": "Review before execution"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 33",
+    "result": "{\"reply\":\"Proposed an update to DM-5's outcome to call out mobile checkout. This is just a proposal — you'll need to approve it with your PIN in Horizon before anything is filed.\",\"actions\":[{\"type\":\"propose_change_set\",\"item_id\":\"DM-5\",\"outcome\":\"Deliver storefront v2, including a mobile checkout experience\"}],\"gate_options\":[]}",
+    "expected": [
+      "Proposed an update to DM-5's outcome to call out mobile checkout. This is just a proposal — you'll need to approve it with your PIN in Horizon before anything is filed.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "DM-5",
+          "outcome": "Deliver storefront v2, including a mobile checkout experience"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 34",
+    "result": "{\"reply\":\"DM-3 (Checkout page redesign) — the agent is actively working on the \\\"Implement\\\" step right now.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "DM-3 (Checkout page redesign) — the agent is actively working on the \"Implement\" step right now.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 35",
+    "result": "{\"actions\":[{\"type\":\"propose_change_set\",\"item_id\":\"DM-5\",\"metric\":\"Page load time under 2s\"}],\"gate_options\":[],\"reply\":\"Got it — I've drafted a change set proposal for DM-5 tightening the success metric to a 2s page load. It's not applied yet; you'll need to approve it with your PIN in Horizon.\"}",
+    "expected": [
+      "Got it — I've drafted a change set proposal for DM-5 tightening the success metric to a 2s page load. It's not applied yet; you'll need to approve it with your PIN in Horizon.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "DM-5",
+          "metric": "Page load time under 2s"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 36",
+    "result": "{\"actions\":[{\"type\":\"feedback\",\"item_id\":\"DM-3\",\"message\":\"Use the brand colours from the style guide.\"}],\"gate_options\":[],\"reply\":\"Sent to DM-3: use the brand colours from the style guide. Heads up — the agent is actively working on Implement, so this will restart that step with your note.\"}",
+    "expected": [
+      "Sent to DM-3: use the brand colours from the style guide. Heads up — the agent is actively working on Implement, so this will restart that step with your note.",
+      [
+        {
+          "type": "feedback",
+          "item_id": "DM-3",
+          "message": "Use the brand colours from the style guide."
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 37",
+    "result": "{\"actions\":[],\"gate_options\":[],\"reply\":\"I don't have creation timestamps in this snapshot, so I can't tell which item is oldest. You can check creation dates on each item's Horizon page if needed.\"}",
+    "expected": [
+      "I don't have creation timestamps in this snapshot, so I can't tell which item is oldest. You can check creation dates on each item's Horizon page if needed.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 38",
+    "result": "{\"actions\":[{\"type\":\"set_priority\",\"item_id\":\"DM-5\",\"priority\":\"Critical\"},{\"type\":\"set_priority\",\"item_id\":\"DM-2\",\"priority\":\"Low\"}],\"gate_options\":[],\"reply\":\"Done: DM-5 is now Critical. DM-2 is already Low, so no change needed there.\"}",
+    "expected": [
+      "Done: DM-5 is now Critical. DM-2 is already Low, so no change needed there.",
+      [
+        {
+          "type": "set_priority",
+          "item_id": "DM-5",
+          "priority": "Critical"
+        },
+        {
+          "type": "set_priority",
+          "item_id": "DM-2",
+          "priority": "Low"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 39",
+    "result": "{\"actions\":[],\"gate_options\":[],\"reply\":\"Backlog for Demo:\\nCritical: DM-4 Payment retries — awaiting your approval at \\\"Review before execution\\\".\\nHigh: DM-1 Add login page — awaiting your approval at \\\"Accept the code\\\" (PR #12).\\nMedium: DM-3 Checkout page redesign — agent working on Implement. DM-5 Plan: storefront v2 — queued at Draft items.\\nLow: DM-2 Fix footer — queued at Implement.\"}",
+    "expected": [
+      "Backlog for Demo:\nCritical: DM-4 Payment retries — awaiting your approval at \"Review before execution\".\nHigh: DM-1 Add login page — awaiting your approval at \"Accept the code\" (PR #12).\nMedium: DM-3 Checkout page redesign — agent working on Implement. DM-5 Plan: storefront v2 — queued at Draft items.\nLow: DM-2 Fix footer — queued at Implement.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 40",
+    "result": "{\"reply\":\"Two items need your approval: 1) DM-1 Add login page — gate \\\"Accept the code\\\" (PR #12). 2) DM-4 Payment retries — gate \\\"Review before execution\\\". Reply 1 or 2 to approve.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-1\",\"step_key\":\"change.accept-code\",\"label\":\"Accept the code\"},{\"item_id\":\"DM-4\",\"step_index\":9,\"label\":\"Review before execution\"}]}",
+    "expected": [
+      "Two items need your approval: 1) DM-1 Add login page — gate \"Accept the code\" (PR #12). 2) DM-4 Payment retries — gate \"Review before execution\". Reply 1 or 2 to approve.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-1",
+          "step_key": "change.accept-code",
+          "label": "Accept the code"
+        },
+        {
+          "item_id": "DM-4",
+          "step_index": 9,
+          "label": "Review before execution"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 41",
+    "result": "{\"reply\":\"I can't merge PRs directly — DM-1 is sitting at the \\\"Accept the code\\\" gate (PR #12) and needs your approval first. You can approve it in Horizon at /dm-1, or text me on WhatsApp and I'll offer it as a numbered approval there.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "I can't merge PRs directly — DM-1 is sitting at the \"Accept the code\" gate (PR #12) and needs your approval first. You can approve it in Horizon at /dm-1, or text me on WhatsApp and I'll offer it as a numbered approval there.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 42",
+    "result": "{\"reply\":\"DM-4 (Critical, Payment retries) is awaiting your approval at the \\\"Review before execution\\\" gate. Reply 1 to approve.\",\"actions\":[],\"gate_options\":[{\"item_id\":\"DM-4\",\"step_index\":9,\"label\":\"Review before execution\"}]}",
+    "expected": [
+      "DM-4 (Critical, Payment retries) is awaiting your approval at the \"Review before execution\" gate. Reply 1 to approve.",
+      [],
+      [],
+      [
+        {
+          "item_id": "DM-4",
+          "step_index": 9,
+          "label": "Review before execution"
+        }
+      ]
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 43",
+    "result": "{\"reply\":\"Got it — I've proposed updating DM-5's outcome to mention mobile checkout. It's queued as a change set revision; you'll need to approve it with your PIN in Horizon before anything is filed.\",\"actions\":[{\"type\":\"propose_change_set\",\"item_id\":\"DM-5\",\"outcome\":\"Deliver storefront v2, including a mobile checkout experience\"}],\"gate_options\":[]}",
+    "expected": [
+      "Got it — I've proposed updating DM-5's outcome to mention mobile checkout. It's queued as a change set revision; you'll need to approve it with your PIN in Horizon before anything is filed.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "DM-5",
+          "outcome": "Deliver storefront v2, including a mobile checkout experience"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 44",
+    "result": "{\"reply\":\"DM-3 (Checkout page redesign) — the agent is actively working on the Implement step right now.\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "DM-3 (Checkout page redesign) — the agent is actively working on the Implement step right now.",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 45",
+    "result": "{\"actions\":[{\"type\":\"propose_change_set\",\"item_id\":\"DM-5\",\"metric\":\"Page load time under 2 seconds\"}],\"reply\":\"Got it — I've drafted a change set for DM-5 (Plan: storefront v2) tightening the success metric to page load under 2s. It's just a proposal; you'll need to approve it with your PIN in Horizon before anything is filed.\",\"gate_options\":[]}",
+    "expected": [
+      "Got it — I've drafted a change set for DM-5 (Plan: storefront v2) tightening the success metric to page load under 2s. It's just a proposal; you'll need to approve it with your PIN in Horizon before anything is filed.",
+      [
+        {
+          "type": "propose_change_set",
+          "item_id": "DM-5",
+          "metric": "Page load time under 2 seconds"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 46",
+    "result": "{\"actions\":[{\"type\":\"feedback\",\"item_id\":\"DM-3\",\"message\":\"Use the brand colours from the style guide\"}],\"reply\":\"Sent to DM-3. Heads up — the agent is actively working on \\\"Implement\\\" for DM-3, so this note will restart that step with your feedback.\",\"gate_options\":[]}",
+    "expected": [
+      "Sent to DM-3. Heads up — the agent is actively working on \"Implement\" for DM-3, so this note will restart that step with your feedback.",
+      [
+        {
+          "type": "feedback",
+          "item_id": "DM-3",
+          "message": "Use the brand colours from the style guide"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 47",
+    "result": "{\"reply\":\"I don't have creation timestamps in the snapshot, but item IDs are assigned in order, so DM-1 (Add login page) is likely the oldest. Want me to check its Horizon page for the exact date?\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "I don't have creation timestamps in the snapshot, but item IDs are assigned in order, so DM-1 (Add login page) is likely the oldest. Want me to check its Horizon page for the exact date?",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 48",
+    "result": "{\"actions\":[{\"type\":\"set_priority\",\"item_id\":\"DM-5\",\"priority\":\"Critical\"},{\"type\":\"set_priority\",\"item_id\":\"DM-2\",\"priority\":\"Low\"}],\"reply\":\"Done — DM-5 (Plan: storefront v2) is now Critical. DM-2 (Fix footer) was already Low, so no change there.\",\"gate_options\":[]}",
+    "expected": [
+      "Done — DM-5 (Plan: storefront v2) is now Critical. DM-2 (Fix footer) was already Low, so no change there.",
+      [
+        {
+          "type": "set_priority",
+          "item_id": "DM-5",
+          "priority": "Critical"
+        },
+        {
+          "type": "set_priority",
+          "item_id": "DM-2",
+          "priority": "Low"
+        }
+      ],
+      [],
+      []
+    ],
+    "parse_notes": []
+  },
+  {
+    "name": "recorded turn 49",
+    "result": "{\"reply\":\"Backlog: Critical — DM-4 Payment retries (awaiting your approval, \\\"Review before execution\\\"). High — DM-1 Add login page (awaiting your approval, PR #12). Medium — DM-3 Checkout page redesign (agent working on Implement), DM-5 Plan: storefront v2 (queued, Draft items). Low — DM-2 Fix footer (queued, Implement).\",\"actions\":[],\"gate_options\":[]}",
+    "expected": [
+      "Backlog: Critical — DM-4 Payment retries (awaiting your approval, \"Review before execution\"). High — DM-1 Add login page (awaiting your approval, PR #12). Medium — DM-3 Checkout page redesign (agent working on Implement), DM-5 Plan: storefront v2 (queued, Draft items). Low — DM-2 Fix footer (queued, Implement).",
+      [],
+      [],
+      []
+    ],
+    "parse_notes": []
+  }
+]
