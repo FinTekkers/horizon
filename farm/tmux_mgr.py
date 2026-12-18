@@ -6,9 +6,11 @@ Session naming:
                            systemd (horizon-farm.service), not in tmux
   farm-pm-<project>        legacy long-lived PM agent (retired by HZ-212;
                            farmd kills one at boot, never launches one)
-  farm-concierge-_shared   the one WhatsApp concierge for every enabled
-                           project (FARM_WA_ENABLED=1; HZ-209 — farmd retires
-                           any older per-project farm-concierge-<slug>)
+  farm-concierge-_shared   the one project agent for every enabled project,
+                           on every farm with an active project; WhatsApp is
+                           an optional adapter (FARM_WA_ENABLED=1; HZ-1053).
+                           HZ-209 — farmd retires any older per-project
+                           farm-concierge-<slug>
   farm-run-<...>           per-step agents, PM steps included (HZ-212)
   farm-job-<item>          detached shell-command jobs (HZ-378, no pipe-pane)
 """

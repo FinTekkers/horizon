@@ -306,6 +306,7 @@ def test_the_concierge_session_name_does_not_follow_the_active_project(farm, mon
 
 
 def test_a_launch_retires_this_farms_per_project_concierges_and_starts_the_shared_one(farm, fake_tmux, concierge_pane, monkeypatch):
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", True)
     concierge_pane("farm-concierge-horizon")
     concierge_pane("farm-concierge-fintekkers", home="/tmp/some-other-farm")
@@ -335,6 +336,7 @@ def test_the_watchdog_revive_retires_a_per_project_concierge_too(farm, fake_tmux
     """The active project changed under a running per-project concierge: the
     watchdog sees no farm-concierge-_shared and launches it — retiring the
     old one first, so two never poll at once."""
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", True)
     monkeypatch.setitem(farmd.state, "project", dict(FINTEKKERS))
     concierge_pane("farm-concierge-horizon")

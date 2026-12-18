@@ -143,10 +143,12 @@ class ConciergeState:
     """Cursor + processed-msg_id persistence (survives restarts).
 
     A missing cursor file baselines to the transport's latest position so a
-    first run never replays the whole chat history as fresh commands.
+    first run never replays the whole chat history as fresh commands. With
+    WhatsApp off (no transport, HZ-1053) the cursor stays 0 and unwritten, so
+    a later first WhatsApp start still baselines.
     """
 
-    def __init__(self, slug: str, transport: Transport):
+    def __init__(self, slug: str, transport: Transport | None):
         self.cursor_path = STATE_DIR / f"concierge-cursor-{slug}.txt"
         self.processed_path = STATE_DIR / f"concierge-processed-{slug}.json"
         self.session_path = STATE_DIR / f"concierge-session-{slug}.txt"
@@ -156,6 +158,8 @@ class ConciergeState:
         self.choice_store = wizard.PendingChoiceStore(slug)
         if self.cursor_path.exists():
             self.cursor = int(self.cursor_path.read_text().strip() or 0)
+        elif transport is None:
+            self.cursor = 0
         else:
             self.cursor = transport.latest_cursor()
             self.cursor_path.write_text(str(self.cursor))
@@ -1032,6 +1036,28 @@ def poll_messages_once(
     return handled + poll_inbox_once(state, base_url, farmd_url)
 
 
+def poll_turns_once(transport: Transport | None, state: ConciergeState) -> None:
+    """One pass of the agent loop. HZ-1053: with WhatsApp off (no transport)
+    only the Agent screen's inbox is served; WhatsApp is never polled."""
+    if transport is None:
+        try:
+            poll_inbox_once(state)
+        except Exception as exc:
+            log(f"project agent inbox error: {exc}")
+        return
+    try:
+        poll_messages_once(transport, state)
+    except TransportError as exc:
+        log(f"transport error (bridge down or re-pair needed?): {exc}")
+        # HZ-992: the Agent screen's turns do not wait on the bridge.
+        try:
+            poll_inbox_once(state)
+        except Exception as inbox_exc:
+            log(f"project agent inbox error: {inbox_exc}")
+    except Exception as exc:
+        log(f"poll error: {exc}")
+
+
 def make_transport() -> Transport:
     if config.FARM_WA_TRANSPORT == "mcp_bridge":
         if not config.WA_DB_PATH:
@@ -1066,11 +1092,17 @@ def main() -> None:
         log(f"dropped from this process's environment before running any model: {', '.join(dropped)}")
 
     ensure_dirs()
-    if not config.FARM_WA_ALLOWED_JIDS:
-        # Deny-all would just burn polls; refuse to start so the
-        # misconfiguration is visible in the tmux pane and the log.
-        raise SystemExit("FARM_WA_ALLOWED_JIDS is empty — set the allowlist before enabling the concierge")
-    transport = make_transport()
+    # HZ-1053: this process is the project agent; WhatsApp is an optional
+    # adapter on it. Off, it serves the Agent screen's turns only.
+    transport: Transport | None = None
+    if config.FARM_WA_ENABLED:
+        if not config.FARM_WA_ALLOWED_JIDS:
+            # Deny-all would just burn polls; refuse to start so the
+            # misconfiguration is visible in the tmux pane and the log.
+            raise SystemExit("FARM_WA_ALLOWED_JIDS is empty — set the allowlist before enabling the concierge")
+        transport = make_transport()
+    else:
+        log("WhatsApp off — serving Agent-screen turns only")
     migrated = migrate_legacy_state(slugify(args.legacy_slug) if args.legacy_slug else "")
     if migrated:
         log(f"copied legacy concierge state from '{args.legacy_slug}': {', '.join(p.name for p in migrated)}")
@@ -1081,17 +1113,7 @@ def main() -> None:
     )
 
     while True:
-        try:
-            poll_messages_once(transport, state)
-        except TransportError as exc:
-            log(f"transport error (bridge down or re-pair needed?): {exc}")
-            # HZ-992: the Agent screen's turns do not wait on the bridge.
-            try:
-                poll_inbox_once(state)
-            except Exception as inbox_exc:
-                log(f"project agent inbox error: {inbox_exc}")
-        except Exception as exc:
-            log(f"poll error: {exc}")
+        poll_turns_once(transport, state)
         if args.once:
             return
         time.sleep(config.FARM_WA_POLL_S)

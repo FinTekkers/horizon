@@ -89,6 +89,10 @@ for _name in list(os.environ):
 # Set after the WA_* sweep above, which would otherwise remove them again.
 os.environ["FARM_HOME"] = TEST_FARM_HOME
 os.environ["FARM_WA_ENABLED"] = "0"
+# HZ-1053: farmd launches the project agent on any farm with a project. Its
+# session name is not scoped by FARM_HOME, so no test farmd may launch it;
+# in-process tests that exercise the launch turn it back on explicitly.
+os.environ["FARM_AGENT_DISABLED"] = "1"
 os.environ["FARM_SHARED_SECRET"] = STUB_SHARED_SECRET
 # HZ-537: the knowledge cache defaults to ~/.horizon/knowledge, the real one.
 os.environ["FARM_KNOWLEDGE_DIR"] = os.path.join(TEST_FARM_HOME, "knowledge")

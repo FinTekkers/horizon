@@ -104,6 +104,7 @@ class Instance:
             FARM_SHARED_SECRET=SECRET,
             FARM_RUNNER="subprocess",
             FARM_WA_ENABLED="0",
+            FARM_AGENT_DISABLED="1",
             PYTHONPATH=str(REPO_ROOT),
         )
 

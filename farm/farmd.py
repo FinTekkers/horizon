@@ -1836,12 +1836,14 @@ def _retire_legacy_concierge_sessions() -> list[str]:
 
 
 def _maybe_launch_concierge() -> bool:
-    """WhatsApp concierge (HZ-7) — launches only with FARM_WA_ENABLED=1.
+    """The project agent, with WhatsApp as an optional adapter (HZ-1053) —
+    launches whenever the farm has a project, whatever FARM_WA_ENABLED says.
+    FARM_AGENT_DISABLED (test harnesses only) keeps it from launching.
 
     HZ-209: one session, CONCIERGE_SESSION, for every enabled project. Every
     launch (boot and the watchdog's revive) retires per-project sessions
     first, so a second concierge can never run alongside it."""
-    if not farm_config.FARM_WA_ENABLED or not state["project"]:
+    if farm_config.FARM_AGENT_DISABLED or not state["project"]:
         return False
     _retire_legacy_concierge_sessions()
     slug = slugify(state["project"]["name"])
@@ -1856,8 +1858,8 @@ def _maybe_launch_concierge() -> bool:
 
 
 def _watchdog() -> None:
-    """The concierge dies (a stray Ctrl-C in an attached pane, a crash) —
-    revive it. PM steps have no long-lived session to revive (HZ-212): a dead
+    """The project agent (the concierge session) dies (a stray Ctrl-C in an
+    attached pane, a crash) — revive it, with or without WhatsApp (HZ-1053). PM steps have no long-lived session to revive (HZ-212): a dead
     farm-run-* session is reconcile's job. Finished jobs are forwarded here
     too (HZ-378) — no third loop thread."""
     while True:
@@ -1865,7 +1867,7 @@ def _watchdog() -> None:
         with _lock:
             if state["status"] != "running" or not state["project"]:
                 continue
-            concierge = _concierge_session_name() if farm_config.FARM_WA_ENABLED else ""
+            concierge = "" if farm_config.FARM_AGENT_DISABLED else _concierge_session_name()
         if concierge and not tmux_mgr.session_exists(concierge):
             print(f"farmd: watchdog reviving dead session {concierge}", flush=True)
             try:
@@ -1944,7 +1946,7 @@ def _start_async(project: dict, repos: list, token: str | None) -> None:
                 print(f"farmd: WARNING workspace for {entry['repo']} failed: {scrub(str(exc))}", flush=True)
 
         if _maybe_launch_concierge():
-            print("farmd: WhatsApp concierge launched", flush=True)
+            print(f"farmd: project agent launched (WhatsApp {'on' if farm_config.FARM_WA_ENABLED else 'off'})", flush=True)
         with _lock:
             state.update(status="running", error=None, since=_now())
             _persist_state()
@@ -3372,8 +3374,17 @@ def internal_snapshot(scope: Literal["enabled", "agent"] = "enabled"):
 #
 # The server's /api/project-agents routes reach the owner's conversation
 # through /agent/projects/*, which need x-farm-secret, so no agent can queue
-# a turn. With WhatsApp off the concierge process does not run, so a message
-# is refused 503 agent_unavailable rather than left pending.
+# a turn. HZ-1053: the agent runs with or without WhatsApp. A message is
+# refused 503 agent_unavailable only when farmd will not run the agent at all
+# (the farm is not running, has no project, or the agent is disabled). A
+# session that died between watchdog passes is not refused: the turn waits in
+# the file-backed inbox for the revived agent, and PENDING_LIMIT_S fails it
+# if none ever comes.
+
+
+def _agent_expected() -> bool:
+    with _lock:
+        return state["status"] == "running" and bool(state["project"]) and not farm_config.FARM_AGENT_DISABLED
 
 
 def _relay_to_server(method: str, path: str, body: dict | None = None):
@@ -3422,7 +3433,7 @@ async def internal_project_change_set(project_id: int, request: Request):
 async def agent_project_message(project_id: int, request: Request):
     if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    if not farm_config.FARM_WA_ENABLED:
+    if not _agent_expected():
         return JSONResponse({"error": "agent_unavailable"}, status_code=503)
     text = (await _tasks_body(request)).get("text")
     if not _non_empty_str(text) or len(text) > project_agent_inbox.TEXT_MAX:

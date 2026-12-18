@@ -170,6 +170,7 @@ export const FARMD_ENV_KEYS = [
   'FARM_RECONCILE_INTERVAL_S',
   'FARM_CLEANUP_INTERVAL_S',
   'FARMD_TEST_TTL_S',
+  'FARM_AGENT_DISABLED',
 ]
 
 // Named so the reason each is withheld is on the record. Dropped by omission,
@@ -181,7 +182,7 @@ export const FARMD_ENV_WITHHELD = [
   'HORIZON_DB', // the server's DB; farmd has no business opening it
   'GITHUB_TOKEN',
   'ANTHROPIC_API_KEY', // also keeps farm/providers/claude.py's HZ-5 boot guardrail quiet
-  'FARM_WA_ENABLED', // the WhatsApp concierge must not start in a test
+  'FARM_WA_ENABLED', // the WhatsApp adapter must not start in a test
   'FARM_PROVIDER',
   'FARM_MUSE_BIN',
   'TMUX', // being inside a pane; `tmux has-session` does not need it
@@ -223,6 +224,10 @@ export function buildFarmdEnv({
     // HZ-604: the clean-up tick sweeps the real /tmp; a test farmd must not.
     FARM_CLEANUP_INTERVAL_S: '0',
     FARMD_TEST_TTL_S: String(ttlS),
+    // HZ-1053: farmd launches the project agent on any farm with a project,
+    // and farm-concierge-_shared is not scoped by FARM_HOME — on the host
+    // tmux a test farmd would replace the live agent.
+    FARM_AGENT_DISABLED: '1',
   }
 }
 
