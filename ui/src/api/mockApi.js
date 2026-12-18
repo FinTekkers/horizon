@@ -17,6 +17,7 @@ import { STEPS, isClosed, firstStepIndex, stepIndexOf } from '../../../domain/js
 import { DEFAULT_PRIORITY } from '../../../domain/js/priorities.js'
 import { PERSONAS, isPersona } from '../domain/personas'
 import PRODUCTIVITY_FIXTURE from '../../../domain/fixtures/productivity.json'
+import { PROVIDERS } from '../../../domain/js/providers.js'
 
 // HZ-711: each seed item's `moves` as the server would send it at its seed
 // step (server/src/moveItem.js movesView) — written out, never worked out
@@ -800,6 +801,10 @@ export async function getVerifyReport({ since, n = 50 }) {
 }
 
 // HZ-563: a fixed amber Farm health reading, the shape GET /api/admin/farm-health returns.
+const catalogueModels = (name) => PROVIDERS.find((p) => p.name === name)?.models ?? []
+const MOCK_CLAUDE = catalogueModels('claude')
+const MOCK_MUSE = catalogueModels('muse')
+
 export async function getFarmHealth() {
   const now = Date.now()
   const ago = (s) => new Date(now - s * 1000).toISOString()
@@ -911,7 +916,8 @@ export async function getFarmHealth() {
     ],
     // HZ-1023: no default-provider notes with HORIZON_DEFAULT_PROVIDER unset.
     provider: { notes: [] },
-    // HZ-1046: Muse off on farmd only; chain skip unset on both.
+    // HZ-1046: Muse off on farmd only; chain skip unset on both. Model ids
+    // come from the catalogue (they live in domain/ only).
     models: {
       status: 'ok',
       chainSkip: { server: false, farm: false },
@@ -922,8 +928,8 @@ export async function getFarmHealth() {
           farm: { state: 'on', reason: null },
           server: { state: 'on', reason: null },
           models: [
-            { id: 'claude-opus-5-5', label: 'Opus 5.5', selectable: true, default: true, limitedUntil: null, lastRanAt: ago(600) },
-            { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', selectable: true, default: false, limitedUntil: ago(-3 * 3600), lastRanAt: ago(9000) },
+            { id: MOCK_CLAUDE[0].id, label: MOCK_CLAUDE[0].label, selectable: true, default: true, limitedUntil: null, lastRanAt: ago(600) },
+            { id: MOCK_CLAUDE[1].id, label: MOCK_CLAUDE[1].label, selectable: true, default: false, limitedUntil: ago(-3 * 3600), lastRanAt: ago(9000) },
           ],
         },
         {
@@ -931,18 +937,18 @@ export async function getFarmHealth() {
           label: 'Muse',
           farm: { state: 'off', reason: 'Muse is off: FARM_MUSE_BIN does not resolve to a runnable binary' },
           server: { state: 'on', reason: null },
-          models: [{ id: 'muse-spark-1.3', label: 'Spark 1.3', selectable: true, default: false, limitedUntil: null, lastRanAt: null }],
+          models: [{ id: MOCK_MUSE[0].id, label: MOCK_MUSE[0].label, selectable: true, default: false, limitedUntil: null, lastRanAt: null }],
         },
       ],
       dispatchChain: [
-        { provider: 'claude', model: 'claude-opus-5-5', label: 'Claude · Opus 5.5', state: 'ready', reason: null, until: null, usedNow: true },
-        { provider: 'muse', model: 'muse-spark-1.3', label: 'Muse · Spark 1.3', state: 'farm-off', reason: 'Muse is off: FARM_MUSE_BIN does not resolve to a runnable binary', until: null, usedNow: false },
-        { provider: 'claude', model: 'claude-sonnet-5-5', label: 'Claude · Sonnet 5.5', state: 'limited', reason: null, until: ago(-3 * 3600), usedNow: false },
+        { provider: 'claude', model: MOCK_CLAUDE[0].id, label: `Claude · ${MOCK_CLAUDE[0].label}`, state: 'ready', reason: null, until: null, usedNow: true },
+        { provider: 'muse', model: MOCK_MUSE[0].id, label: `Muse · ${MOCK_MUSE[0].label}`, state: 'farm-off', reason: 'Muse is off: FARM_MUSE_BIN does not resolve to a runnable binary', until: null, usedNow: false },
+        { provider: 'claude', model: MOCK_CLAUDE[1].id, label: `Claude · ${MOCK_CLAUDE[1].label}`, state: 'limited', reason: null, until: ago(-3 * 3600), usedNow: false },
       ],
       modelFallback: [
-        { provider: 'claude', model: 'claude-opus-5-5', label: 'Claude · Opus 5.5', state: 'ready' },
-        { provider: 'claude', model: 'claude-sonnet-5-5', label: 'Claude · Sonnet 5.5', state: 'ready' },
-        { provider: 'muse', model: 'muse-spark-1.3', label: 'Muse · Spark 1.3', state: 'farm-off' },
+        { provider: 'claude', model: MOCK_CLAUDE[0].id, label: `Claude · ${MOCK_CLAUDE[0].label}`, state: 'ready' },
+        { provider: 'claude', model: MOCK_CLAUDE[1].id, label: `Claude · ${MOCK_CLAUDE[1].label}`, state: 'ready' },
+        { provider: 'muse', model: MOCK_MUSE[0].id, label: `Muse · ${MOCK_MUSE[0].label}`, state: 'farm-off' },
       ],
     },
   }
