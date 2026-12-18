@@ -732,12 +732,30 @@ _REAL_SKIP = _real_ready()
 real_podman = pytest.mark.skipif(_REAL_SKIP is not None, reason=_REAL_SKIP or "")
 
 
+# These tests use the host's real podman: fixed container names (farm-job-
+# hz-416, hz-9419) and `podman ps -a`, which lists every farm container on the
+# host. Two check runs on the box at once (FARM_MAX_CONCURRENT_CHECKS=2) saw
+# each other's containers and failed together (18 Dec: HZ-1047 and HZ-1049,
+# 8 tests each, `['farm-job-hz-9419'] == []`). A host-wide lock makes the
+# real-podman tests take turns across processes; everything else stays
+# parallel. The file lives in /tmp so every worktree and user shares it.
+REAL_PODMAN_LOCK = Path("/tmp/horizon-real-podman.lock")
+
+
 @pytest.fixture
 def real(monkeypatch):
+    import fcntl
+
     monkeypatch.setenv("FARM_PODMAN_BIN", REAL_PODMAN)
     if _RUNTIME_DIR:
         monkeypatch.setenv("XDG_RUNTIME_DIR", _RUNTIME_DIR)
-    return REAL_PODMAN
+    fd = os.open(REAL_PODMAN_LOCK, os.O_CREAT | os.O_RDWR, 0o666)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield REAL_PODMAN
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def _confinement(repo: Path, sibling: Path) -> str:
