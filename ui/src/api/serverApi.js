@@ -557,6 +557,16 @@ export function getAgentTurn(projectId, turnId) {
   return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/messages/${encodeURIComponent(turnId)}`)
 }
 
+// HZ-1060: "New conversation" — the project's next turn starts a fresh model
+// session. Resolves { projectId, resetAt } (resetAt in epoch seconds).
+export function startNewAgentConversation(projectId) {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/conversations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+}
+
 // pinFetch's rejection, for a caller that reports a lost answer as
 // Error('network'): Error('pin_needed') is passed on, anything else is null.
 function networkOrPin(err) {

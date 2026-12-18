@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from farm import concierge_agent as ca
 from farm import concierge_routing as routing
-from farm import config, farmd, project_agent_inbox as inbox, workspaces
+from farm import config, farmd, project_agent_inbox as inbox, project_agent_session as sessions, workspaces
 from farm.config import STATE_DIR, ensure_dirs
 from wa_fakes import FakeTransport, StubHorizon
 
@@ -40,9 +40,10 @@ def clean_state(monkeypatch):
     ensure_dirs()
 
     def wipe():
-        for path in inbox.INBOX_DIR.glob("*/t_*.json"):
-            path.unlink()
-        for path in STATE_DIR.glob("concierge-session-_p*.txt"):
+        for pattern in ("*/t_*.json", "*/reset.json"):
+            for path in inbox.INBOX_DIR.glob(pattern):
+                path.unlink()
+        for path in STATE_DIR.glob("concierge-session-_p*"):
             path.unlink()
         for pattern in ca.LEGACY_STATE_FILES:
             (STATE_DIR / pattern.format(ca.CONCIERGE_KEY)).unlink(missing_ok=True)
@@ -267,7 +268,7 @@ def test_metric_3_a_held_piece_is_handed_to_bs_agent_which_runs_no_action(monkey
         }
         model = Model(monkeypatch, {"reply": "Proposed.", "actions": [PROPOSE]}, trying)
         state = state_of()
-        state.save_session("sess-us", US)
+        state.save_session("sess-us", US, ca.CHANNEL_WEB)  # HZ-1060: hand-offs resume the web session
         a_turn = web_turn(HZ, "Propose the HZ-12 set")
 
         poll(state, stub)
@@ -372,7 +373,7 @@ def farmd_client(monkeypatch):
 def test_metric_5_owner_post_then_one_poll_then_get_returns_as_reply_from_as_session(monkeypatch, serve, stub, hubs, farmd_client):
     model = Model(monkeypatch, {"reply": "Two pieces are left on Horizon."})
     state = state_of()
-    state.save_session("sess-hz", HZ)
+    state.save_session("sess-hz", HZ, ca.CHANNEL_WEB)
 
     posted = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "What is left?"}, headers=SECRET)
     assert posted.status_code == 202
@@ -387,8 +388,8 @@ def test_metric_5_owner_post_then_one_poll_then_get_returns_as_reply_from_as_ses
     assert done.json()["status"] == "done"
     assert done.json()["reply"] == "Two pieces are left on Horizon."
     assert [c["session_id"] for c in model.calls] == ["sess-hz"]
-    assert state.project_session_path(HZ).name == f"concierge-session-_p{HZ}.txt"
-    assert state.session_id(HZ) == "sess-1"
+    assert state.project_session_path(HZ, ca.CHANNEL_WEB).name == f"concierge-session-_p{HZ}-web.txt"
+    assert state.session_id(HZ, ca.CHANNEL_WEB) == "sess-1"
 
 
 def test_metric_5_a_stopped_farm_is_refused_503_and_never_left_pending(monkeypatch):
@@ -453,7 +454,7 @@ def test_hz1053_two_projects_keep_their_own_session_files_across_a_restart(monke
     model = Model(monkeypatch)
     state = ca.ConciergeState(ca.CONCIERGE_KEY, None)
     hz_turn, us_turn = web_turn(HZ, "What is left on Horizon?"), web_turn(US, "What is left on FinTekkers?")
-    hz_file, us_file = state.project_session_path(HZ), state.project_session_path(US)
+    hz_file, us_file = state.project_session_path(HZ, ca.CHANNEL_WEB), state.project_session_path(US, ca.CHANNEL_WEB)
 
     ca.poll_turns_once(None, state)
 
@@ -469,6 +470,7 @@ def test_hz1053_two_projects_keep_their_own_session_files_across_a_restart(monke
     saved = {HZ: hz_file.read_text(), US: us_file.read_text()}
     assert saved[HZ] != saved[US]
     assert sorted(p.name for p in STATE_DIR.glob("concierge-session-_p*.txt")) == sorted([hz_file.name, us_file.name])
+    assert not state.project_session_path(HZ).exists()  # nor WhatsApp's
     assert not state.session_path.exists()  # the shared session was not written
 
     # The agent restarts: a fresh state reads each session back from disk.
@@ -574,3 +576,199 @@ def test_the_change_set_relay_needs_the_concierge_credential_and_forwards_with_t
 
     plan = farmd_client.get(f"/internal/projects/{HZ}/items/US-40/plan")
     assert plan.status_code == 404
+
+
+# ---- HZ-1060: New conversation and rollover ----
+
+
+class UsageModel(Model):
+    """A Model whose calls report usage: each answer is (reply, usage, num_turns)."""
+
+    def __init__(self, monkeypatch, *answers):
+        super().__init__(monkeypatch)
+        self.answers = list(answers)
+
+    def __call__(self, prompt, **kwargs):
+        self.calls.append({"prompt": prompt, **kwargs})
+        reply, usage, num_turns = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        return {"result": json.dumps(reply), "session_id": f"sess-{len(self.calls)}", "usage": usage, "num_turns": num_turns}
+
+
+def usage(input_tokens, output_tokens=0):
+    return {"input_tokens": input_tokens, "output_tokens": output_tokens, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.0}
+
+
+def web_files(project_id):
+    return [sessions.web_session_path(project_id), sessions.web_usage_path(project_id)]
+
+
+def file_bytes(paths):
+    return {str(p): p.read_bytes() if p.exists() else None for p in paths}
+
+
+def all_turn_files():
+    return {str(p): p.read_bytes() for p in inbox.INBOX_DIR.glob("*/t_*.json")}
+
+
+def seed_web(project_id, session_id, tokens):
+    sessions.web_session_path(project_id).write_text(session_id)
+    sessions.web_usage_path(project_id).write_text(json.dumps({"contextTokens": tokens, "estimated": False, "at": 1.0}))
+
+
+def test_hz1060_metric_1_new_conversation_in_a_starts_a_fresh_session_while_b_reuses_its_own(monkeypatch, serve, stub, hubs, farmd_client):
+    model = Model(monkeypatch)
+    state = state_of()
+    seed_web(HZ, "sess-A", 10)
+    seed_web(US, "sess-B", 10)
+    state.save_session("sess-wa-A", HZ)  # A's WhatsApp session
+    web_turn(HZ, "an earlier Horizon turn")
+    before_b, before_wa, before_turns = file_bytes(web_files(US)), file_bytes([state.project_session_path(HZ)]), all_turn_files()
+
+    res = farmd_client.post(f"/agent/projects/{HZ}/conversations", headers=SECRET)
+
+    assert res.status_code == 200
+    assert res.json() == {"projectId": HZ, "resetAt": inbox.last_reset_at(HZ)}
+    assert not any(p.exists() for p in web_files(HZ))
+    # Guardrails 1-3: B's files, A's WhatsApp session and every turn file are untouched.
+    assert file_bytes(web_files(US)) == before_b
+    assert file_bytes([state.project_session_path(HZ)]) == before_wa
+    assert all_turn_files() == before_turns
+    assert inbox.last_reset_at(US) == 0.0
+
+    inbox.fail(HZ, json.loads(next(iter(before_turns.values())))["turnId"], "cleared for this test")
+    web_turn(HZ, "What is left on Horizon?")
+    web_turn(US, "What is left on FinTekkers?")
+    poll(state, stub)
+
+    by_project = {(HZ if "on Horizon?" in c["prompt"] else US): c["session_id"] for c in model.calls}
+    assert by_project == {HZ: None, US: "sess-B"}
+
+
+@pytest.mark.parametrize("path", ["first call", "retry"])
+def test_hz1060_a_reset_during_a_turn_keeps_neither_its_session_nor_its_size(monkeypatch, serve, stub, hubs, farmd_client, path):
+    calls = []
+
+    def model(prompt, **kwargs):
+        calls.append(kwargs["session_id"])
+        if path == "first call" or len(calls) == 2:
+            # The owner presses New conversation while this call runs.
+            assert farmd_client.post(f"/agent/projects/{HZ}/conversations", headers=SECRET).status_code == 200
+        result = "not json at all" if path == "retry" and len(calls) == 1 else json.dumps({"reply": "ok"})
+        return {"result": result, "session_id": f"sess-late-{len(calls)}", "usage": usage(50_000), "num_turns": 1}
+
+    monkeypatch.setattr(ca, "run_agent", model)
+    state = state_of()
+    seed_web(HZ, "sess-old", 10)
+    turn_id = web_turn(HZ, "What is left?")
+
+    poll(state, stub)
+
+    assert inbox.status(HZ, turn_id)["status"] == "done"
+    assert calls[0] == "sess-old"
+    assert not any(p.exists() for p in web_files(HZ))
+
+    calls.clear()
+    monkeypatch.setattr(ca, "run_agent", lambda prompt, **kw: calls.append(kw["session_id"]) or {"result": json.dumps({"reply": "ok"}), "session_id": "sess-new"})
+    web_turn(HZ, "And now?")
+    poll(state, stub)
+    assert calls == [None]
+
+
+def test_hz1060_the_reset_route_works_with_whatsapp_off_and_refuses_a_wrong_secret(whatsapp_off, farmd_client):
+    seed_web(HZ, "sess-A", 10)
+    before = file_bytes(web_files(HZ))
+
+    for headers in ({}, {"x-farm-secret": "not-the-secret"}):
+        res = farmd_client.post(f"/agent/projects/{HZ}/conversations", headers=headers)
+        assert res.status_code == 401
+    assert file_bytes(web_files(HZ)) == before
+    assert inbox.last_reset_at(HZ) == 0.0
+
+    res = farmd_client.post(f"/agent/projects/{HZ}/conversations", headers=SECRET)
+    assert res.status_code == 200
+    assert res.json()["projectId"] == HZ
+    assert not any(p.exists() for p in web_files(HZ))
+    assert whatsapp_off == []
+
+
+def test_hz1060_metric_3_rollover_fires_at_the_real_request_size_not_the_summed_one(monkeypatch, serve, stub, hubs):
+    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_TOKENS", 1000)
+    model = UsageModel(
+        monkeypatch,
+        ({"reply": "First answer."}, usage(2000, 10), 4),  # 4 requests of ~500: summed 2000 is over, each is under
+        ({"reply": "Second answer."}, usage(1200, 10), 1),  # one request over the threshold
+        ({"reply": "Third answer, fresh session."}, usage(300, 10), 1),
+    )
+    state = state_of()
+    state.save_session("sess-wa-A", HZ)
+    seed_web(US, "sess-B", 10)
+    others = file_bytes([state.project_session_path(HZ), *web_files(US)])
+
+    first = web_turn(HZ, "First question?")
+    poll(state, stub)
+    assert sessions.context_tokens(HZ) == 2000 // 4 + 10
+    turns_so_far = all_turn_files()
+    second = web_turn(HZ, "Second question?")
+    poll(state, stub)
+    assert inbox.status(HZ, second)["rolledOverAt"] is None
+    assert sessions.context_tokens(HZ) == 1210
+    turns_so_far = all_turn_files()
+    third = web_turn(HZ, "Third question?")
+    poll(state, stub)
+
+    assert [c["session_id"] for c in model.calls] == [None, "sess-1", None]
+    status = inbox.status(HZ, third)
+    assert status["status"] == "done"
+    assert status["reply"] == "Third answer, fresh session."
+    assert isinstance(status["rolledOverAt"], float)
+    prompt = model.calls[2]["prompt"]
+    assert prompt.startswith("Channel: web\n")
+    for text in ("Owner: First question?", "Agent: First answer.", "Owner: Second question?", "Agent: Second answer."):
+        assert text in prompt, text
+    assert inbox.status(HZ, first)["rolledOverAt"] is None
+    # Guardrails 1-3: earlier turns, B's web session and A's WhatsApp session are untouched.
+    assert {k: v for k, v in all_turn_files().items() if k in turns_so_far} == turns_so_far
+    assert file_bytes([state.project_session_path(HZ), *web_files(US)]) == others
+
+
+def test_hz1060_metric_3_with_no_usage_the_estimate_still_rolls_over(monkeypatch, serve, stub, hubs):
+    """Muse reports no usage: the size is estimated from the text."""
+    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_TOKENS", 50)
+    model = UsageModel(monkeypatch, ({"reply": "No usage here."}, None, None))
+    state = state_of()
+
+    web_turn(HZ, "What is left?")
+    poll(state, stub)
+    tracked = json.loads(sessions.web_usage_path(HZ).read_text())
+    assert tracked["estimated"] is True
+    assert tracked["contextTokens"] >= len(model.calls[0]["prompt"]) // sessions.CHARS_PER_TOKEN >= 50
+
+    turn_id = web_turn(HZ, "And now?")
+    poll(state, stub)
+
+    assert [c["session_id"] for c in model.calls] == [None, None]
+    assert inbox.status(HZ, turn_id)["status"] == "done"
+    assert isinstance(inbox.status(HZ, turn_id)["rolledOverAt"], float)
+
+
+def test_hz1060_guardrail_3_whatsapp_resumes_its_own_session_after_a_web_reset_and_a_rollover(monkeypatch, serve, stub, hubs, farmd_client):
+    monkeypatch.setattr(config, "FARM_AGENT_ROLLOVER_TOKENS", 1000)
+    model = Model(monkeypatch)
+    t = FakeTransport()
+    state = state_of(t)
+    state.save_session("sess-wa-hz", HZ)
+    wa_file = state.project_session_path(HZ)
+    before = wa_file.read_bytes()
+
+    seed_web(HZ, "sess-web", 10)
+    assert farmd_client.post(f"/agent/projects/{HZ}/conversations", headers=SECRET).status_code == 200
+    seed_web(HZ, "sess-web-2", 5000)
+    rolled = web_turn(HZ, "What is left?")
+    poll(state, stub, t)
+    assert isinstance(inbox.status(HZ, rolled)["rolledOverAt"], float)
+    assert wa_file.read_bytes() == before
+
+    t.seed("feedback on HZ-12: ship it")
+    poll(state, stub, t)
+
+    assert [c["session_id"] for c in model.calls] == [None, "sess-wa-hz"]

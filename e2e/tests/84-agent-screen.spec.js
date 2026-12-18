@@ -180,6 +180,53 @@ test('metric 1: a cold deep link shows its project as a fixed label and no switc
   await expect(page.getByText('Alpha roadmap Plan')).toHaveCount(0)
 })
 
+// HZ-1060 metric 2: the e2e server has no farm (FARM_URL is empty), so the
+// relay is stubbed — the reset answers 200 and each earlier turn reads back
+// done. The thread is seeded once: New conversation needs a settled thread.
+test('HZ-1060 metric 2: New conversation puts a marker after the earlier turns, which stay, and both survive a reload in order', async ({ page }) => {
+  const key = `horizon.agent.${ids[ALPHA]}`
+  const earlier = [
+    { kind: 'turn', turnId: 't_e2e001', text: 'Which Alpha items are held?' },
+    { kind: 'turn', turnId: 't_e2e002', text: 'Send EAA-10 back with a note.' },
+  ]
+  await page.addInitScript(
+    ([k, thread]) => {
+      if (!sessionStorage.getItem(k)) sessionStorage.setItem(k, thread)
+    },
+    [key, JSON.stringify(earlier)],
+  )
+  await page.route('**/api/project-agents/*/messages/*', (route) => {
+    const turnId = route.request().url().split('/').pop()
+    return route.fulfill({ json: { turnId, projectId: ids[ALPHA], status: 'done', reply: `Reply to ${turnId}.`, notes: [], changeSetId: null, error: null } })
+  })
+  const resets = []
+  await page.route('**/api/project-agents/*/conversations', (route) => {
+    resets.push([route.request().method(), new URL(route.request().url()).pathname])
+    return route.fulfill({ json: { projectId: ids[ALPHA], resetAt: 1766052000.12 } })
+  })
+
+  await page.goto(agentPath(ALPHA))
+  await expect(page.getByText('Reply to t_e2e002.')).toBeVisible({ timeout: 10_000 })
+  await page.getByRole('button', { name: 'New conversation' }).click()
+  await page.getByRole('dialog', { name: 'Start a new conversation?' }).getByRole('button', { name: 'Start new conversation' }).click()
+
+  const marker = page.getByRole('separator').filter({ hasText: 'New conversation' })
+  const inOrder = async () => {
+    await expect(marker).toBeVisible({ timeout: 10_000 })
+    for (const e of earlier) await expect(page.getByText(e.text)).toBeVisible()
+    const thread = await page.locator('.agent__thread').innerText()
+    const at = [...earlier.map((e) => thread.indexOf(e.text)), thread.indexOf('New conversation')]
+    expect(at.every((n) => n >= 0)).toBe(true)
+    expect([...at].sort((a, b) => a - b)).toEqual(at)
+  }
+  await inOrder()
+  expect(resets).toEqual([['POST', `/api/project-agents/${ids[ALPHA]}/conversations`]])
+
+  await page.reload()
+  await inOrder()
+  expect(resets).toHaveLength(1)
+})
+
 test('metric 3: Create Plan from the conversation stores the Plan at revision 1; the pane shows it after a reload, at its first gate', async ({ page }) => {
   test.setTimeout(60_000)
   const title = `E2E agent Plan ${Date.now()}`

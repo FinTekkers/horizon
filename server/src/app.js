@@ -1777,6 +1777,30 @@ export function buildApp({
       return relayTurn(reply, () => projectAgent.fetchTurn(request.params.id, request.params.turnId))
     },
   )
+  // HZ-1060: "New conversation" — the project's next Agent-screen turn runs
+  // in a fresh model session. Only the farm's session file changes: no Plan,
+  // change set, item or turn is touched, nor another project's or WhatsApp's
+  // session.
+  fastify.post(
+    '/api/project-agents/:id/conversations',
+    {
+      config: { scope: 'owner:strict' },
+      schema: {
+        params: agentParams,
+        body: { type: 'object', additionalProperties: false, properties: {} },
+        response: { 200: OK_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 503: ERROR_OBJECT },
+        security: SESSION_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!requireSession(request, reply)) return
+      if (sameOrigin(request) !== 'ok') return reply.code(403).send({ error: 'cross_site_refused' })
+      const blocked = projectAgent.projectBlock(request.params.id)
+      if (blocked) return reply.code(AGENT_STATUS[blocked]).send({ error: blocked })
+      return relayTurn(reply, () => projectAgent.resetConversation(request.params.id))
+    },
+  )
 
   // HZ-993: the Agent screen's Create Plan — a Plan in the URL's project and
   // its revision 1, in one request. The gate PIN first, as Approve & file,
