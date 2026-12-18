@@ -168,3 +168,90 @@ test('the sync sets the stored copy from the labels and clears it again, with on
   assert.equal(events().length, 2)
   assert.equal(autopilotOffFromLabels([{ name: 'autopilot' }, null, { name: 'not-autopilot-off' }]), false)
 })
+
+// ---- HZ-1049: a Task-backed (sl) item ----
+// Its row is the state, written by store.setItemAutopilotOff: no GitHub call,
+// no farm call (FARM_URL is unset, so any would reach the stubbed fetch).
+
+const SL_REPO = 'Acme/autopilot-off-sl'
+const slProject = store.createProject('Autopilot off sl')
+assert.ok(slProject.ok)
+db.prepare("UPDATE project SET autopilot = 'on', enabled = 1 WHERE id = ?").run(slProject.id)
+assert.ok(store.addRepoToProject(slProject.id, SL_REPO, 'sl').ok)
+
+let nextTask = 100
+const fileTask = (taskLabels = []) => {
+  const number = nextTask++
+  const task = { number, title: `Task ${number}`, body: 'An outcome.', state: 'open', labels: taskLabels.map((name) => ({ name })) }
+  const { id } = store.recordTask(task, SL_REPO)
+  return { id, task }
+}
+const postFor = (id, off, headers = {}) =>
+  app.inject({ method: 'POST', url: `/api/items/${id}/autopilot-off`, headers: { cookie: owner.cookie, ...headers }, payload: { off } })
+const rowOf = (id) => db.prepare('SELECT autopilot_off FROM work_item WHERE id = ?').get(id).autopilot_off
+const autopilotEvents = (id) => db.prepare("SELECT who, text FROM event WHERE item_id = ? AND text LIKE 'Autopilot %'").all(id)
+
+test('a Task-backed item: off with a session stores the row, one event, no GitHub or farm call; a repeat adds none', async () => {
+  const { id } = fileTask()
+  calls = []
+  const res = await postFor(id, true)
+  assert.equal(res.statusCode, 200, res.body)
+  assert.equal(res.json().autopilotOff, true)
+  assert.equal(res.json().item.autopilotOff, true)
+  assert.equal(res.json().item.backend, 'sl')
+  assert.equal(rowOf(id), 1)
+  assert.deepEqual(autopilotEvents(id), [{ who: 'You', text: 'Autopilot turned off for this item' }])
+  assert.equal((await postFor(id, true)).statusCode, 200)
+  assert.equal(autopilotEvents(id).length, 1)
+  assert.equal(rowOf(id), 1)
+  assert.deepEqual(calls, [])
+})
+
+test('a Task-backed item: handing it back needs the gate PIN, a wrong one changes nothing', async () => {
+  const { id } = fileTask()
+  assert.equal((await postFor(id, true)).statusCode, 200)
+  calls = []
+  const none = await postFor(id, false)
+  assert.equal(none.statusCode, 401)
+  assert.equal(none.json().error, 'human_gate_key_required')
+  // Auth is unchanged: a wrong PIN answers as it does for a GitHub item.
+  const wrong = await postFor(id, false, { 'x-human-key': 'not-the-pin' })
+  assert.equal(wrong.statusCode, 401)
+  assert.equal(rowOf(id), 1)
+  assert.equal(autopilotEvents(id).length, 1)
+  const res = await postFor(id, false, { 'x-human-key': owner.pin })
+  assert.equal(res.statusCode, 200, res.body)
+  assert.equal(res.json().item.autopilotOff, false)
+  assert.equal(rowOf(id), 0)
+  assert.deepEqual(autopilotEvents(id).map((e) => e.text).sort(), ['Autopilot handed this item back', 'Autopilot turned off for this item'])
+  assert.deepEqual(calls, [])
+})
+
+test('a Task poll with no autopilot-off label never reverts the row', async () => {
+  const { id, task } = fileTask()
+  assert.equal((await postFor(id, true)).statusCode, 200)
+  assert.deepEqual(store.recordTask(task, SL_REPO), { id, created: false })
+  assert.equal(store.syncTaskState(task, SL_REPO), false)
+  assert.equal(rowOf(id), 1)
+})
+
+test('a Task filed with the label starts off, as before', () => {
+  const { id } = fileTask([AUTOPILOT_OFF_LABEL])
+  assert.equal(rowOf(id), 1)
+})
+
+test('a GitHub item never takes the Task path: one label call, and only the sync writes its row', async () => {
+  const res = await post(true)
+  assert.equal(res.statusCode, 200, res.body)
+  assert.equal(calls.filter((c) => c.method === 'POST' && /\/issues\/\d+\/labels$/.test(c.path)).length, 1)
+  // setItemAutopilotOff is the only writer of a "You" Autopilot event; the
+  // GitHub path's one event is the label sync's.
+  assert.deepEqual(autopilotEvents(itemId), [{ who: 'GitHub', text: `Autopilot turned off for this item (label ${AUTOPILOT_OFF_LABEL})` }])
+})
+
+test('the store refuses a GitHub item and an unknown id, and changes nothing', () => {
+  assert.deepEqual(store.setItemAutopilotOff(itemId, true), { error: 'not_task_backed' })
+  assert.equal(column(), 0)
+  assert.equal(autopilotEvents(itemId).length, 0)
+  assert.deepEqual(store.setItemAutopilotOff('NOPE-1', true), { error: 'not_found' })
+})

@@ -76,7 +76,7 @@ import { choiceValues } from '../../domain/js/providers.js'
 import { PERSONAS } from './personas.js'
 import { BACKENDS, DEFAULT_BACKEND } from './backends/names.js'
 import { repoLinks } from './links.js'
-import { hasGithubIssue, hasTrackerRef, trackerRefText } from './trackerRefs.js'
+import { hasGithubIssue, hasTrackerRef, isTaskBackedItem, trackerRefText } from './trackerRefs.js'
 import { backendOf, compareFiles, forItem, forKind, forRepo, githubTestHooks, screenshotPublisherFor } from './backends/index.js'
 import * as definitions from './definitions.js'
 import * as visualPages from './visualPages.js'
@@ -3844,11 +3844,13 @@ export function buildApp({
   }
 
   // HZ-544: turn Autopilot off (or back on) for one item in an Autopilot
-  // project, by adding or removing the `autopilot-off` label on its issue —
-  // the label is the only stored state, so the edit is awaited and synced back
-  // before answering, and a GitHub refusal changes nothing (502). Turning it
-  // off (every gate waits for a human) needs a browser session only; handing
-  // the gates back to Autopilot (`off: false`) needs the gate PIN.
+  // project. A GitHub item: by adding or removing the `autopilot-off` label on
+  // its issue — the label is the only stored state, so the edit is awaited and
+  // synced back before answering, and a GitHub refusal changes nothing (502).
+  // HZ-1049: a Task-backed (sl) item: its row is the state, written by
+  // store.setItemAutopilotOff with no farm or GitHub call. Turning it off
+  // (every gate waits for a human) needs a browser session only; handing the
+  // gates back to Autopilot (`off: false`) needs the gate PIN — on both paths.
   fastify.post(
     '/api/items/:id/autopilot-off',
     {
@@ -3874,6 +3876,12 @@ export function buildApp({
       }
       const item = store.getItem(request.params.id)
       if (!item) return reply.code(404).send({ error: 'not_found' })
+      if (isTaskBackedItem(item)) {
+        const result = store.setItemAutopilotOff(item.id, off)
+        if (result.error) return reply.code(404).send({ error: result.error })
+        const view = store.itemViewById(item.id)
+        return { ok: true, autopilotOff: !!view?.autopilotOff, item: view }
+      }
       if (!hasGithubIssue(item)) return reply.code(409).send({ error: 'no_github_issue' })
       let issue
       try {
