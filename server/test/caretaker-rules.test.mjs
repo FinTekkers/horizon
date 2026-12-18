@@ -94,6 +94,27 @@ for (const verdict of ['PROCEED', 'PROCEED WITH CONDITIONS']) {
   })
 }
 
+// 18 Dec: the PM closes the bold verdict with punctuation inside it. 11
+// Horizon items pinged the owner because no marker matched.
+for (const [written, verdict] of [
+  ['**PROCEED WITH CONDITIONS.**', 'PROCEED WITH CONDITIONS'],
+  ['**PROCEED.**', 'PROCEED'],
+  ['**PROCEED WITH CONDITIONS:**', 'PROCEED WITH CONDITIONS'],
+]) {
+  test(`g10.approve: ${written} approves as ${verdict}`, () => {
+    const artifact = `## Recommendation\n${written} This is a small, one-file routing fix that both reviewers pass.\n## Actions\nNone.\n`
+    const result = decide(G10, facts({ artifact }), policy)
+    assert.equal(result.ruleId, 'g10.approve')
+    assert.equal(result.reason, `PM said ${verdict}`)
+  })
+}
+
+test('g10.send_back: **SEND BACK.** still sends back', () => {
+  const artifact = '## Recommendation\n**SEND BACK.** The plan misses the migration.\n## Actions\n- Add the migration.\n'
+  const result = decide(G10, facts({ artifact }), policy)
+  assert.equal(result.ruleId, 'g10.send_back')
+})
+
 // ---- gate 13 ----
 
 const G13_MATRIX = [
