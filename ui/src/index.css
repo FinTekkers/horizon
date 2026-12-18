@@ -2771,6 +2771,28 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .propose__list li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
 .propose__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 2px; }
 .propose__done { font: 600 12px var(--font-sans); color: var(--success-ink); }
+/* HZ-1055: a reply's proposed actions — one row and one button each. */
+.propose__sub, .propose__foot { font: 500 12px var(--font-sans); color: var(--muted); }
+.propose__acts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.propose__act { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.propose__act--done { border-color: var(--success-bg); }
+.propose__act--refused { border-color: var(--danger-border-soft); }
+.propose__act-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.propose__act-what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.propose__act-line { font: 600 13px var(--font-sans); color: var(--deep); display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.propose__act-key { font: 500 12px var(--font-mono); color: var(--muted); }
+.propose__act-detail { font: 500 12px/1.45 var(--font-sans); color: var(--text-secondary); overflow-wrap: anywhere; }
+.propose__act-quote { font: 500 12px/1.45 var(--font-sans); color: var(--text-secondary); border-left: 3px solid var(--accent); padding: 2px 0 2px 9px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.propose__act-btn { flex: none; justify-content: center; }
+.propose__act-btn:disabled { opacity: 0.55; cursor: default; }
+.propose__act-status { font: 600 12px/1.45 var(--font-sans); display: flex; gap: 6px; align-items: center; }
+.propose__act-status--done { color: var(--success-ink); }
+.banner__reason { display: block; font-weight: 500; margin-top: 2px; overflow-wrap: anywhere; }
+.btn-outline--gate { border-color: var(--warning-border-soft); background: var(--warning-bg-soft); color: var(--warning-ink); }
+@media (max-width: 760px) {
+  .propose__act-row { flex-direction: column; align-items: stretch; }
+  .propose__act-btn { width: 100%; min-height: 44px; }
+}
 
 .compose { flex: none; padding: 10px 28px 20px; }
 .compose__box { display: flex; align-items: flex-end; gap: 10px; background: var(--surface); border: 1.5px solid var(--border-strong); border-radius: 14px; padding: 10px 10px 10px 14px; }
@@ -2818,6 +2840,9 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .chg--add { background: var(--primary-bg); color: var(--primary-ink); }
 .chg--edit { background: var(--warning-bg); color: var(--warning-ink); }
 .chg--keep { background: var(--chip); color: var(--muted-strong); }
+.chg--priority { background: var(--primary-bg); color: var(--primary-ink); }
+.chg--feedback { background: var(--accent-bg); color: var(--agent-human-ink); }
+.chg--gate { background: var(--warning-bg); color: var(--warning-ink); }
 
 .empty { margin: auto; text-align: center; max-width: 320px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 20px; }
 .empty__icon { width: 46px; height: 46px; border-radius: 14px; background: var(--chip); color: var(--muted-strong); display: flex; align-items: center; justify-content: center; }

@@ -65,7 +65,7 @@ def clean_state(monkeypatch):
     def wipe():
         for path in inbox.INBOX_DIR.glob("*/t_*.json"):
             path.unlink()
-        for path in STATE_DIR.glob("concierge-session-_p*.txt"):
+        for path in [*STATE_DIR.glob("concierge-session-_p*.txt"), *STATE_DIR.glob("agent-session-_p*.txt")]:
             path.unlink()
         for pattern in ca.LEGACY_STATE_FILES:
             (STATE_DIR / pattern.format(ca.CONCIERGE_KEY)).unlink(missing_ok=True)
@@ -107,8 +107,9 @@ def state_of(t=None):
 
 
 def run_turn(stub, project_id, text):
+    """HZ-1055: the web project agent drains the inbox, not the WhatsApp poll."""
     turn_id = inbox.enqueue(project_id, text, "web")
-    ca.poll_messages_once(FakeTransport(), state_of(), stub.url, farmd_url=stub.url)
+    ca.poll_inbox_once(ca.ConciergeState("_agent", None, session_prefix="agent"), stub.url, farmd_url=stub.url)
     return inbox.status(project_id, turn_id)
 
 

@@ -14,6 +14,10 @@ SHARED_SECRET = os.environ.get("FARM_SHARED_SECRET", "dev-secret")
 # concierge holds. No dev default on purpose — unset means WhatsApp approvals
 # refuse (the server answers 503), never silently succeed.
 WA_APPROVAL_SECRET = os.environ.get("WA_APPROVAL_SECRET", "")
+# HZ-1055: the web project agent's credential for its one write, a change-set
+# proposal through farmd. farmd mints it at every boot (never in an env file)
+# and tmux_mgr grants it to the farm-agent- session only.
+FARM_AGENT_SECRET = os.environ.get("FARM_AGENT_SECRET", "")
 # HO-875: the Task driver behind farmd's /api/farm/tasks routes (the sl
 # backend's tracker). "stub" is the in-memory driver in task_driver.py;
 # "tasks" is the Meta Tasks driver in task_driver_meta.py (HO-883), which runs
@@ -258,18 +262,20 @@ def default_provider():
 # scripted JSONL event stream (HZ-489).
 FARM_MUSE_BIN = os.environ.get("FARM_MUSE_BIN", "muse")
 
-# ---- Project agent (HZ-1053) ----
-# farmd launches and supervises the project agent (the farm-concierge-_shared
-# session) on every farm with an active project. Test harnesses set
-# FARM_AGENT_DISABLED=1: the session name is not scoped by FARM_HOME, so a
-# test farmd on the host tmux would otherwise replace the live agent.
+# ---- Project agent (HZ-1053, HZ-1055) ----
+# farmd launches and supervises the web project agent (the farm-agent-_shared
+# session) on every farm with an active project, and the WhatsApp concierge
+# (farm-concierge-_shared) only with FARM_WA_ENABLED. Test harnesses set
+# FARM_AGENT_DISABLED=1, which keeps both from launching: the session names
+# are not scoped by FARM_HOME, so a test farmd on the host tmux would
+# otherwise replace the live ones.
 FARM_AGENT_DISABLED = os.environ.get("FARM_AGENT_DISABLED", "0").strip().lower() in ("1", "true", "yes")
 
 # ---- WhatsApp concierge (HZ-7) ----
-# Off by default. FARM_WA_ENABLED gates only the WhatsApp adapter, not the
-# agent process (HZ-1053): with it set, the agent also polls WhatsApp and
+# Off by default: the concierge only launches with FARM_WA_ENABLED=1, and
 # refuses to start on an empty sender allowlist. An empty allowlist means
-# deny-all, never allow-all.
+# deny-all, never allow-all. HZ-1055: the Agent screen's turns do not need it —
+# the web project agent runs either way.
 FARM_WA_ENABLED = os.environ.get("FARM_WA_ENABLED", "0").strip().lower() in ("1", "true", "yes")
 FARM_WA_TRANSPORT = os.environ.get("FARM_WA_TRANSPORT", "mcp_bridge")
 FARM_WA_POLL_S = int(os.environ.get("FARM_WA_POLL_S", "5"))

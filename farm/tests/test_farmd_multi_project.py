@@ -355,7 +355,8 @@ def test_the_watchdog_revive_retires_a_per_project_concierge_too(farm, fake_tmux
         farmd._watchdog()
 
     assert "farm-concierge-horizon" not in fake_tmux.sessions
-    assert list(launched(fake_tmux)) == ["farm-concierge-_shared"]
+    # HZ-1055: the web agent is revived beside it.
+    assert list(launched(fake_tmux)) == ["farm-agent-_shared", "farm-concierge-_shared"]
     assert {n for n in fake_tmux.sessions if n.startswith("farm-concierge-")} == {"farm-concierge-_shared"}
 
 

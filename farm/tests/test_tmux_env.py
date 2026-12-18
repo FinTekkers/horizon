@@ -121,11 +121,14 @@ def test_an_empty_environment_still_unsets_the_credentials(monkeypatch):
     one process that holds it), so the exact list grew, as it did again for
     HZ-477's FARM_EXPRESS_SLOTS — the property under
     test is unchanged. The two sets stay separate; see
-    farm/tests/test_check_env_scrub.py.
+    farm/tests/test_check_env_scrub.py. HZ-1055 added the web agent's
+    FARM_AGENT_SECRET to the credentials.
     """
     monkeypatch.setattr(tmux_mgr.os, "environ", {})
     assert shlex.split(tmux_mgr._env_prefix(STEP_SESSION)) == [
         "env",
+        "-u",
+        "FARM_AGENT_SECRET",
         "-u",
         "FARM_EXPRESS_SLOTS",
         "-u",
@@ -215,7 +218,7 @@ INTERNAL_LAUNCH_BEFORE_HZ663 = [
         "farm-run-hz-1-s10-a1",
         "-c",
         "/repo",
-        "env -u FARM_EXPRESS_SLOTS -u FARM_MAX_EPHEMERAL -u FARM_SHARED_SECRET -u WA_APPROVAL_SECRET "
+        "env -u FARM_AGENT_SECRET -u FARM_EXPRESS_SLOTS -u FARM_MAX_EPHEMERAL -u FARM_SHARED_SECRET -u WA_APPROVAL_SECRET "
         "FARM_HOME=/home/farm/.horizon-farm FARM_PROVIDER=claude WA_BRIDGE_URL=http://localhost:8080 "
         "CLAUDE_CODE_OAUTH_TOKEN=claude-cli-own-auth HORIZON_URL=http://localhost:3001 "
         "/venv/bin/python -m farm.step_agent --task /q/runs/active/1.json",
@@ -243,3 +246,22 @@ def test_a_tenant_session_refuses_any_command_but_tenant_launch_for_its_run_user
         with pytest.raises(RuntimeError):
             tmux_mgr.new_session("farm-run-ac-1-s10-a1", command, cwd="/repo", run_user="acme_run")
     assert fake_tmux.calls == []
+
+
+# ---- HZ-1055: the web project agent's session ----
+
+
+def test_hz1055_the_web_agent_session_keeps_its_own_credential_and_never_the_whatsapp_one(monkeypatch):
+    env = {**FULL_ENV, "FARM_AGENT_SECRET": "super-secret-agent-value"}
+    monkeypatch.setattr(tmux_mgr.os, "environ", dict(env))
+    assert tmux_mgr.granted_names("farm-agent-_shared") == frozenset({"FARM_AGENT_SECRET"})
+    kept = tmux_mgr.agent_env("farm-agent-_shared", env)
+    assert kept["FARM_AGENT_SECRET"] == "super-secret-agent-value"
+    assert "WA_APPROVAL_SECRET" not in kept and "FARM_SHARED_SECRET" not in kept
+    prefix = tmux_mgr._env_prefix("farm-agent-_shared")
+    assert "-u WA_APPROVAL_SECRET" in prefix and "-u FARM_SHARED_SECRET" in prefix
+    assert "-u FARM_AGENT_SECRET" not in prefix
+    # Every other session, the concierge included, is launched without it.
+    for session in (STEP_SESSION, PM_SESSION, CONCIERGE_SESSION, "farm-run-farm-agent-x"):
+        assert "FARM_AGENT_SECRET" not in tmux_mgr.agent_env(session, env)
+        assert "-u FARM_AGENT_SECRET" in tmux_mgr._env_prefix(session)

@@ -136,6 +136,7 @@ def test_running_farm_never_reaches_real_tmux(running_farm, fake_tmux, monkeypat
     launched = {call[call.index("-s") + 1]: call[-1] for call in fake_tmux.calls if call[0] == "new-session"}
     # Positive control: the revive branch really ran.
     assert "farm-concierge-_shared" in launched
+    assert "farm-agent-_shared" in launched  # HZ-1055: the web agent too
     assert "HORIZON_URL=http://127.0.0.1:9 " in launched["farm-concierge-_shared"]
     assert not [name for name in launched if name.startswith("farm-pm-")]
     assert real_tmux_calls == []
@@ -1000,15 +1001,17 @@ def test_claim_and_launch_does_not_launch_a_run_the_server_already_gave_up_on(tm
     assert "202" not in farmd.RUN_SESSIONS
 
 
-def test_concierge_launches_with_the_flag_off(monkeypatch):
-    """HZ-1053: the project agent runs whether or not WhatsApp is on."""
+def test_with_the_flag_off_the_web_agent_launches_and_the_concierge_does_not(monkeypatch):
+    """HZ-1055: the web project agent runs whether or not WhatsApp is on; the
+    concierge serves WhatsApp only, so it launches only with the flag on."""
     launched = []
     monkeypatch.setattr(farmd.tmux_mgr, "new_session", lambda name, *a, **k: launched.append(name))
     monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
     monkeypatch.setitem(farmd.state, "project", {"id": 1, "name": "My Proj"})
-    assert farmd._maybe_launch_concierge() is True
-    assert launched == ["farm-concierge-_shared"]
+    assert farmd._maybe_launch_concierge() is False
+    assert farmd._maybe_launch_agent() is True
+    assert launched == ["farm-agent-_shared"]
 
 
 def test_concierge_launches_when_the_flag_is_on(monkeypatch):
@@ -1042,21 +1045,22 @@ def _new_sessions(fake_tmux):
 
 
 def test_hz1053_whatsapp_off_farmd_launches_and_watchdog_revives_the_agent(running_farm, fake_tmux, monkeypatch):
+    """HZ-1055: the agent is farm-agent-_shared; no concierge with WhatsApp off."""
     monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
 
-    assert farmd._maybe_launch_concierge() is True
-    assert "farm-concierge-_shared" in fake_tmux.sessions
+    assert farmd._maybe_launch_agent() is True
+    assert "farm-agent-_shared" in fake_tmux.sessions
     fake_tmux.calls.clear()
 
-    tmux_mgr.kill_session("farm-concierge-_shared")
-    assert "farm-concierge-_shared" not in fake_tmux.sessions
+    tmux_mgr.kill_session("farm-agent-_shared")
+    assert "farm-agent-_shared" not in fake_tmux.sessions
 
     slept = _one_watchdog_pass(monkeypatch)
 
     assert slept == [15]  # one watchdog cycle
-    assert _new_sessions(fake_tmux) == ["farm-concierge-_shared"]
-    assert "farm-concierge-_shared" in fake_tmux.sessions
+    assert _new_sessions(fake_tmux) == ["farm-agent-_shared"]
+    assert "farm-agent-_shared" in fake_tmux.sessions
 
 
 def test_hz1053_with_the_agent_disabled_farmd_never_launches_or_revives_it(running_farm, fake_tmux, monkeypatch):
@@ -1066,10 +1070,74 @@ def test_hz1053_with_the_agent_disabled_farmd_never_launches_or_revives_it(runni
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", True)
 
     assert farmd._maybe_launch_concierge() is False
+    assert farmd._maybe_launch_agent() is False
     _one_watchdog_pass(monkeypatch)
 
-    assert not [n for n in _new_sessions(fake_tmux) if n.startswith("farm-concierge-")]
-    assert not [n for n in fake_tmux.sessions if n.startswith("farm-concierge-")]
+    assert not [n for n in _new_sessions(fake_tmux) if n.startswith(("farm-concierge-", "farm-agent-"))]
+    assert not [n for n in fake_tmux.sessions if n.startswith(("farm-concierge-", "farm-agent-"))]
+
+
+# ---- HZ-1055: the web project agent at boot ----
+
+
+def test_hz1055_whatsapp_off_boot_launches_the_agent_and_a_turn_is_accepted(running_farm, fake_tmux, monkeypatch):
+    """Metric 1: with FARM_WA_ENABLED off, /farm/start's boot launches
+    farm-agent-_shared (holding its own credential, never WA_APPROVAL_SECRET)
+    and the Agent screen's message is queued, not refused 503."""
+    from farm import project_agent_inbox
+
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+    monkeypatch.setattr(farmd, "_persist_state", lambda: None)
+
+    farmd._start_async({"id": 1, "name": "FinTekkers"}, [], None)
+
+    launched = {call[call.index("-s") + 1]: call[-1] for call in fake_tmux.calls if call[0] == "new-session"}
+    assert list(launched) == ["farm-agent-_shared"]
+    line = launched["farm-agent-_shared"]
+    assert line.endswith("-m farm.project_agent")
+    assert "-u WA_APPROVAL_SECRET" in line and "-u FARM_SHARED_SECRET" in line
+    assert f"FARM_AGENT_SECRET={farmd.farm_config.FARM_AGENT_SECRET}" in line
+    assert farmd.state["status"] == "running"
+
+    res = TestClient(farmd.app).post("/agent/projects/1/messages", json={"text": "What is left?"}, headers={"x-farm-secret": farmd.SHARED_SECRET})
+    try:
+        assert res.status_code == 202, res.text
+        assert res.json()["status"] == "pending"
+    finally:
+        for path in project_agent_inbox.INBOX_DIR.glob("1/t_*.json"):
+            path.unlink()
+
+
+def test_hz1055_with_the_agent_disabled_boot_never_kills_the_concierge(running_farm, fake_tmux, monkeypatch):
+    """Guardrail 4: a test farmd (FARM_AGENT_DISABLED) with WhatsApp off must
+    not kill farm-concierge-_shared — the name is shared by the host's tmux,
+    so it could be the live WhatsApp concierge."""
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", True)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+    monkeypatch.setattr(farmd, "_session_in_this_farm", lambda name: True)
+    fake_tmux.sessions.add("farm-concierge-_shared")
+
+    farmd._launch_project_agents()
+
+    assert "farm-concierge-_shared" in fake_tmux.sessions
+    assert not [c for c in fake_tmux.calls if c[0] in ("kill-session", "new-session")]
+
+
+def test_hz1055_whatsapp_off_boot_retires_only_this_farms_leftover_concierge(running_farm, fake_tmux, monkeypatch):
+    """Positive control: an HZ-1053 concierge this farm left draining the inbox
+    is killed at boot with WhatsApp off; another FARM_HOME's is left alone."""
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+    for ours, survives in ((False, True), (True, False)):
+        fake_tmux.reset()
+        fake_tmux.sessions.add("farm-concierge-_shared")
+        monkeypatch.setattr(farmd, "_session_in_this_farm", lambda name, ours=ours: ours)
+
+        farmd._launch_project_agents()
+
+        assert ("farm-concierge-_shared" in fake_tmux.sessions) is survives
+        assert "farm-agent-_shared" in fake_tmux.sessions
 
 
 # ---- HZ-5 cost guardrail ----

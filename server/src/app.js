@@ -549,6 +549,24 @@ function actorOf(request) {
   return request.user.name
 }
 
+// HZ-1055: an Agent-screen proposal's basis. A click sends the item's
+// updated_at as the agent saw it; /priority and /feedback refuse it 409
+// item_changed, writing nothing, when the item has changed since. Absent, or
+// an unknown item (the route's own 404 follows), it never refuses. The check
+// and the write run in one synchronous handler, so nothing lands in between.
+const IF_UPDATED_AT = { type: 'string', minLength: 1, maxLength: 64 }
+function itemChangedSince(id, ifUpdatedAt) {
+  if (ifUpdatedAt === undefined) return false
+  const item = store.getItem(id)
+  return !!item && item.updated_at !== ifUpdatedAt
+}
+// A successful write answers with the item's updated_at after it, so the
+// Agent screen can rebase the same reply's other proposals for that item on
+// its own click — and only on that.
+function withUpdatedAt(id, result) {
+  return result.error ? result : { ...result, updatedAt: store.getItem(id)?.updated_at ?? null }
+}
+
 // HZ-786: the WhatsApp caller ladder — 503 with no WA_APPROVAL_SECRET on this
 // host, 401 for a wrong credential, 403 for a sender off WA_APPROVER_JIDS — in
 // that order and before any lookup, so a refused caller gets no oracle and
@@ -3308,6 +3326,7 @@ export function buildApp({
           properties: {
             message: { type: 'string', minLength: 1, maxLength: 2000 },
             target: { type: 'string', maxLength: 40 },
+            ifUpdatedAt: IF_UPDATED_AT,
           },
         },
         response: { 200: OK_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 410: ERROR_OBJECT },
@@ -3315,7 +3334,8 @@ export function buildApp({
     },
     (request, reply) => {
       const { id } = request.params
-      const { message, target = '' } = request.body
+      const { message, target = '', ifUpdatedAt } = request.body
+      if (itemChangedSince(id, ifUpdatedAt)) return reply.code(409).send({ error: 'item_changed' })
       // The view, not the raw row: it carries activeRun.
       const item = store.itemViewById(id)
       const running =
@@ -3328,9 +3348,9 @@ export function buildApp({
         !item.paused &&
         item.activeRun?.step_index === item.cursor
       if (running) return sendRetired(reply)
-      const result = store.addFeedback(id, { message, target, source: 'ui' })
+      const result = store.addFeedback(id, { message, target, source: 'ui', actor: actorOf(request) })
       if (!result.error) mirrorFeedback(id, item, message, 'Human')
-      return send(reply, result)
+      return send(reply, withUpdatedAt(id, result))
     },
   )
 
@@ -3787,7 +3807,8 @@ export function buildApp({
   )
 
   // Reprioritize from the UI (the concierge uses priority-via-whatsapp below).
-  // Bad enum values 400 at the schema layer.
+  // Bad enum values 400 at the schema layer. HZ-1055: the event names the
+  // session user, and a stale ifUpdatedAt is refused before the write.
   fastify.post(
     '/api/items/:id/priority',
     {
@@ -3797,12 +3818,16 @@ export function buildApp({
         body: {
           type: 'object',
           required: ['priority'],
-          properties: { priority: { type: 'string', enum: PRIORITIES } },
+          properties: { priority: { type: 'string', enum: PRIORITIES }, ifUpdatedAt: IF_UPDATED_AT },
         },
         response: { 200: OK_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT },
       },
     },
-    (request, reply) => send(reply, applyPriority(request.params.id, request.body.priority)),
+    (request, reply) => {
+      const { id } = request.params
+      if (itemChangedSince(id, request.body.ifUpdatedAt)) return reply.code(409).send({ error: 'item_changed' })
+      return send(reply, withUpdatedAt(id, applyPriority(id, request.body.priority, actorOf(request))))
+    },
   )
 
   // HZ-790: the WhatsApp concierge's reprioritize. /priority needs a login
@@ -3834,9 +3859,9 @@ export function buildApp({
 
   // The priority write both routes above share: the store, then the GitHub
   // label mirror (best-effort, never blocks).
-  function applyPriority(id, priority) {
+  function applyPriority(id, priority, actor) {
     const item = store.getItem(id)
-    const result = store.setPriority(id, priority)
+    const result = store.setPriority(id, priority, { actor })
     if (!result.error && !result.unchanged && hasGithubIssue(item)) {
       forRepo(item.repo).tracker.setPriorityLabel(item, priority).catch(() => {})
     }

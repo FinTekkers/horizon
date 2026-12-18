@@ -1130,6 +1130,15 @@ export async function getAgentTurn() {
   throw Object.assign(new Error('turn_not_found'), { status: 404 })
 }
 
+// HZ-1055: mock mode has no turn, so no proposal is ever clicked.
+export async function setItemPriority() {
+  throw new Error('Proposed actions are read-only in mock mode — run the server to act on one')
+}
+
+export async function sendItemFeedback() {
+  throw new Error('Proposed actions are read-only in mock mode — run the server to act on one')
+}
+
 // HZ-509: mock mode has no published screenshots, so no panel shows.
 export function pinSessionLikelyVerified() {
   return true

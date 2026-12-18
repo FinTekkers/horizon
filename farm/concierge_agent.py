@@ -43,8 +43,12 @@ project's own repo worktrees (tool_fence). Its one write is
 propose_change_set, which only stores a change set for the owner to apply
 with a PIN (HZ-990); a piece for another project is stored held and handed
 to that project's session through project_agent_inbox. The inbox also
-carries the owner's Agent-screen messages, drained after WhatsApp on every
-poll tick.
+carries the owner's Agent-screen messages.
+
+HZ-1055: this process serves WhatsApp only. The inbox is drained by the web
+project agent (farm/project_agent.py, session farm-agent-_shared), which runs
+process_turn below with no WhatsApp credential: a web turn proposes, and only
+the owner's click acts.
 """
 
 import argparse
@@ -88,9 +92,10 @@ CHANGE_SET_FIELDS = ("outcome", "metric", "guardrails")
 CHANGE_SET_FIELD_MAX = 20000
 # How much of each Plan field a project turn's prompt shows.
 PLAN_PROMPT_CHARS = 2000
-# The WhatsApp-only actions: each needs the sender's approver jid, which a
-# web or hand-off turn does not have.
-WHATSAPP_ACTIONS = ("set_priority", "feedback")
+# HZ-1055: the actions a web turn proposes instead of running. Each comes
+# back on the turn as data the Agent screen shows as one button; only the
+# owner's click acts, through the item's own owner route.
+PROPOSED_ACTIONS = ("set_priority", "feedback")
 # Tools a project turn may never use. With no Bash the model cannot reach
 # farmd's all-projects snapshot; with no write tool it cannot change a repo.
 FENCE_DENIED_TOOLS = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch")
@@ -99,6 +104,7 @@ REPO_RE = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]*/[\w.-]+)")
 PROCESSED_KEEP = 500  # msg_id dedupe window persisted across restarts
 MAX_ACTIONS = 3
 MAX_GATE_OPTIONS = 9
+MAX_PROPOSALS = MAX_ACTIONS + MAX_GATE_OPTIONS
 # HZ-709: a step key, as domain/steps.json declares it (e.g. change.accept-code).
 STEP_KEY_SHAPE = re.compile(r"^[a-z]+\.[a-z0-9-]+$")
 # HZ-209: the one concierge's state-file key, whatever the active project.
@@ -144,14 +150,17 @@ class ConciergeState:
 
     A missing cursor file baselines to the transport's latest position so a
     first run never replays the whole chat history as fresh commands. With
-    WhatsApp off (no transport, HZ-1053) the cursor stays 0 and unwritten, so
-    a later first WhatsApp start still baselines.
+    no transport (the web project agent, HZ-1055) the cursor stays 0 and
+    unwritten, so a later first WhatsApp start still baselines.
     """
 
-    def __init__(self, slug: str, transport: Transport | None):
+    def __init__(self, slug: str, transport: Transport | None, *, session_prefix: str = "concierge"):
         self.cursor_path = STATE_DIR / f"concierge-cursor-{slug}.txt"
         self.processed_path = STATE_DIR / f"concierge-processed-{slug}.json"
         self.session_path = STATE_DIR / f"concierge-session-{slug}.txt"
+        # HZ-1055: the web project agent keeps its own per-project model
+        # sessions ("agent"), so it never resumes one the concierge is using.
+        self.session_prefix = session_prefix
         # Per-(chat,sender) state for the item wizard and gate-choice
         # resolver (HZ-15) — same slug-scoped file family as the state above.
         self.wizard_store = wizard.WizardStore(slug)
@@ -184,7 +193,7 @@ class ConciergeState:
     def project_session_path(self, project_id: int | None) -> Path:
         """HZ-992: a project's own session file; None is the shared one. A
         leading "_" keeps `_p<id>` clear of every project slug."""
-        return self.session_path if project_id is None else STATE_DIR / f"concierge-session-_p{int(project_id)}.txt"
+        return self.session_path if project_id is None else STATE_DIR / f"{self.session_prefix}-session-_p{int(project_id)}.txt"
 
     def session_id(self, project_id: int | None = None) -> str | None:
         path = self.project_session_path(project_id)
@@ -685,15 +694,19 @@ def _priority_via_whatsapp(base_url: str, item_id: str, priority: str, sender: s
 
 
 def _propose_change_set(
-    farmd_url: str, project_id: int, action: dict, turn_id: str, snapshot: dict
+    farmd_url: str, project_id: int, action: dict, turn_id: str, snapshot: dict, *, credential: tuple[str, str]
 ) -> tuple[list[str], int | None]:
     """HZ-992: stores one change set for a Plan of the project, through
     farmd, and hands each held piece to its project's session. Returns the
     reply lines and the set's id. It never applies the set: the owner does,
-    with a PIN. The write proves itself with the concierge's approval
-    credential, which farmd checks, so no other local process can propose."""
+    with a PIN. The write proves itself with the calling process's own
+    credential, a (header, value) pair farmd checks, so no other local
+    process can propose: the concierge's WA_APPROVAL_SECRET, or (HZ-1055) the
+    web project agent's FARM_AGENT_SECRET. No default: each caller names its
+    own, so a web turn can never send the WhatsApp one."""
     plan = action["item_id"]
-    if not config.WA_APPROVAL_SECRET:
+    header, secret = credential
+    if not secret:
         return [f"✗ change set for {plan} not proposed (the agent credential isn't configured on this host)"], None
     body = {name: action[name] for name in CHANGE_SET_FIELDS if name in action}
     body.update(plan=plan, source={"kind": "project-agent", "turnId": turn_id[:80]})
@@ -701,7 +714,7 @@ def _propose_change_set(
         res = httpx.post(
             f"{farmd_url}/internal/projects/{project_id}/change-sets",
             json=body,
-            headers={"x-wa-approval-secret": config.WA_APPROVAL_SECRET},
+            headers={header: secret},
             timeout=30,
         )
     except httpx.HTTPError as exc:
@@ -757,9 +770,72 @@ def _run_actions(
         if project_id is None:
             notes.append(f"✗ change set for {action['item_id']} not proposed — name the project it belongs to")
             continue
-        lines, set_id = _propose_change_set(farmd_url, project_id, action, turn_id, snapshot)
+        lines, set_id = _propose_change_set(
+            farmd_url, project_id, action, turn_id, snapshot, credential=("x-wa-approval-secret", config.WA_APPROVAL_SECRET)
+        )
         notes += lines
     return notes, set_id
+
+
+def _basis(item: dict | None) -> dict | None:
+    updated = item.get("updatedAt") if item else None
+    return {"updatedAt": updated} if isinstance(updated, str) and updated else None
+
+
+def build_proposals(actions: list[dict], gate_options: list[dict], scoped: dict) -> tuple[list[dict], list[str]]:
+    """HZ-1055: a web turn's set_priority and feedback actions and its gate
+    offers, as proposals for the Agent screen — data, never run here. Returns
+    the proposals and a note for each one dropped.
+
+    Each is built by the script: the action's own validated fields, the rest
+    from the scoped snapshot, and a label of the script's own words, never the
+    model's text. Its basis is the item's updatedAt as the snapshot showed it;
+    the owner's click sends it back as ifUpdatedAt, and the route refuses an
+    item that has changed since. A gate offer is kept only while the snapshot
+    shows the item parked at that very gate, by step key: the click opens
+    that gate's own /move approval, PIN and all."""
+    by_id = {str(it.get("id", "")).upper(): it for it in scoped.get("items") or [] if isinstance(it, dict)}
+    proposals: list[dict] = []
+    notes: list[str] = []
+
+    def add(proposal: dict) -> None:
+        proposals.append({"id": f"p{len(proposals) + 1}", **proposal})
+
+    for action in actions:
+        item = by_id.get(action["item_id"].upper())
+        basis = _basis(item)
+        if basis is None:
+            notes.append(f"(dropped {action['type']} for {action['item_id']} — not in this turn's list of items)")
+            continue
+        common = {"type": action["type"], "itemId": item["id"], "title": str(item.get("title") or ""), "basis": basis}
+        if action["type"] == "set_priority":
+            add({**common, "priority": action["priority"], "fromPriority": item.get("priority"), "label": f"Set priority {action['priority']}"})
+        else:
+            add({**common, "message": action["message"], "label": "Send feedback"})
+    offered: set[tuple[str, str]] = set()
+    for opt in gate_options:
+        item = by_id.get(opt["item_id"].upper())
+        step_key = opt.get("step_key")
+        basis = _basis(item)
+        if basis is None or not step_key or _gate_ref(item) != step_key:
+            notes.append(f"(dropped the approval offer for {opt['item_id']} — it is not waiting at that gate)")
+            continue
+        if (item["id"], step_key) in offered:
+            continue
+        offered.add((item["id"], step_key))
+        step = item.get("currentStep") or {}
+        add(
+            {
+                "type": "open_gate",
+                "itemId": item["id"],
+                "title": str(item.get("title") or ""),
+                "stepKey": step_key,
+                "gateLabel": str(step.get("label") or step_key),
+                "label": "Open approval…",
+                "basis": {**basis, "stepKey": step_key},
+            }
+        )
+    return proposals[:MAX_PROPOSALS], notes
 
 
 def execute_actions(
@@ -951,10 +1027,14 @@ def process_message(
 
 
 def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> None:
-    """HZ-992: one inbox turn in its project's session. A web turn may only
-    propose a change set — set_priority and feedback need a WhatsApp
-    approver. A hand-off turn runs no action at all: it only puts the held
-    piece in the receiving session's history."""
+    """HZ-992: one inbox turn in its project's session. HZ-1055: a web turn
+    proposes; only the owner's click acts. Its set_priority, feedback and
+    gate offers come back on the turn as proposals (build_proposals) for the
+    Agent screen to show as buttons — nothing here runs them, and no WhatsApp
+    route or credential is ever used. Its one write is propose_change_set,
+    proved with the web agent's own FARM_AGENT_SECRET, which only stores a set
+    for the owner's PIN. A hand-off turn runs and proposes nothing: it only
+    puts the held piece in the receiving session's history."""
     project_id, turn_id = turn["projectId"], turn["turnId"]
     try:
         snapshot = fetch_snapshot(farmd_url)
@@ -970,7 +1050,7 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         # be acted on, as when the snapshot carried closed items.
         scoped = with_named_details(scoped, turn["text"], project_id, farmd_url)
         prompt = build_turn_prompt(turn, project, scoped, extra)
-        (reply, actions, notes, _gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot))
+        (reply, actions, notes, gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot))
     except Exception as exc:
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
         project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
@@ -980,15 +1060,21 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
     dropped: list[str] = []
     if turn["source"] == "handoff":
         dropped += [f"(dropped {a['type']} — a hand-off turn runs no action)" for a in actions]
-        actions = []
-    else:
-        dropped += [f"(dropped {a['type']} for {a['item_id']} — it needs WhatsApp)" for a in actions if a["type"] in WHATSAPP_ACTIONS]
-        actions = [a for a in actions if a["type"] not in WHATSAPP_ACTIONS]
-    actions, _, outside = concierge_routing.filter_to_items(actions, [], {it["id"] for it in scoped["items"]})
+        actions, gates = [], []
+    actions, gates, outside = concierge_routing.filter_to_items(actions, gates, {it["id"] for it in scoped["items"]})
+    proposals, unproposed = build_proposals([a for a in actions if a["type"] in PROPOSED_ACTIONS], gates, scoped)
     for note in parse_notes:
         log(f"turn {turn_id}: parser note — {note}")
-    results, set_id = _run_actions(actions, base_url, farmd_url, snapshot=snapshot, project_id=project_id, turn_id=turn_id)
-    project_agent_inbox.finish(project_id, turn_id, reply, results + refusals + notes + dropped + outside + parse_notes, set_id)
+    results: list[str] = []
+    set_id = None
+    for action in [a for a in actions if a["type"] == "propose_change_set"]:
+        lines, set_id = _propose_change_set(
+            farmd_url, project_id, action, turn_id, snapshot, credential=("x-farm-agent-secret", config.FARM_AGENT_SECRET)
+        )
+        results += lines
+    project_agent_inbox.finish(
+        project_id, turn_id, reply, results + refusals + notes + dropped + outside + unproposed + parse_notes, set_id, proposals
+    )
 
 
 def poll_inbox_once(state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> int:
@@ -1042,27 +1128,16 @@ def poll_messages_once(
         log(f"processing {msg.msg_id} from {normalize_jid(msg.sender_jid)}: {msg.text[:80]!r}")
         process_message(msg, transport, state, base_url, farmd_url)
         handled += 1
-    return handled + poll_inbox_once(state, base_url, farmd_url)
+    return handled
 
 
-def poll_turns_once(transport: Transport | None, state: ConciergeState) -> None:
-    """One pass of the agent loop. HZ-1053: with WhatsApp off (no transport)
-    only the Agent screen's inbox is served; WhatsApp is never polled."""
-    if transport is None:
-        try:
-            poll_inbox_once(state)
-        except Exception as exc:
-            log(f"project agent inbox error: {exc}")
-        return
+def poll_turns_once(transport: Transport, state: ConciergeState) -> None:
+    """One pass of the concierge loop: WhatsApp only. HZ-1055: the Agent
+    screen's turns are the web project agent's (farm/project_agent.py)."""
     try:
         poll_messages_once(transport, state)
     except TransportError as exc:
         log(f"transport error (bridge down or re-pair needed?): {exc}")
-        # HZ-992: the Agent screen's turns do not wait on the bridge.
-        try:
-            poll_inbox_once(state)
-        except Exception as inbox_exc:
-            log(f"project agent inbox error: {inbox_exc}")
     except Exception as exc:
         log(f"poll error: {exc}")
 
@@ -1101,17 +1176,15 @@ def main() -> None:
         log(f"dropped from this process's environment before running any model: {', '.join(dropped)}")
 
     ensure_dirs()
-    # HZ-1053: this process is the project agent; WhatsApp is an optional
-    # adapter on it. Off, it serves the Agent screen's turns only.
-    transport: Transport | None = None
-    if config.FARM_WA_ENABLED:
-        if not config.FARM_WA_ALLOWED_JIDS:
-            # Deny-all would just burn polls; refuse to start so the
-            # misconfiguration is visible in the tmux pane and the log.
-            raise SystemExit("FARM_WA_ALLOWED_JIDS is empty — set the allowlist before enabling the concierge")
-        transport = make_transport()
-    else:
-        log("WhatsApp off — serving Agent-screen turns only")
+    # HZ-1055: WhatsApp only. farmd launches this process with WhatsApp on;
+    # the Agent screen's turns are farm/project_agent.py's either way.
+    if not config.FARM_WA_ENABLED:
+        raise SystemExit("FARM_WA_ENABLED is off — the concierge serves WhatsApp only (the Agent screen runs farm.project_agent)")
+    if not config.FARM_WA_ALLOWED_JIDS:
+        # Deny-all would just burn polls; refuse to start so the
+        # misconfiguration is visible in the tmux pane and the log.
+        raise SystemExit("FARM_WA_ALLOWED_JIDS is empty — set the allowlist before enabling the concierge")
+    transport = make_transport()
     migrated = migrate_legacy_state(slugify(args.legacy_slug) if args.legacy_slug else "")
     if migrated:
         log(f"copied legacy concierge state from '{args.legacy_slug}': {', '.join(p.name for p in migrated)}")
