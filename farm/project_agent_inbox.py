@@ -8,17 +8,21 @@ Two sources queue a turn for one project's agent session:
            project. It is stored `held` by the change-set builder; the turn
            only tells this project's session about it, and runs no action.
 
-The concierge process drains the inbox on every poll tick
-(config.FARM_WA_POLL_S), after the WhatsApp messages. One file per turn, at
+HZ-1062: the concierge's dispatcher thread drains the inbox on its own short
+tick, apart from the WhatsApp poll, through one lane per project
+(concierge_agent.ProjectLanes). One file per turn, at
 STATE_DIR/project-agent/<pid>/<turnId>.json, so a turn is only ever found
 under its own project: status() for a turn id of another project is None.
 
-A turn is claimed before any action runs, so a crash never replays one. A
-turn with no reply PENDING_LIMIT_S after it was queued — the concierge is
-not running, or died mid-turn — reads as failed, never pending forever.
+A turn is claimed before its model call, so a crash never replays one. The
+claim is a <turnId>.claim marker created with O_EXCL: of any number of
+workers racing for one turn, exactly one wins. A turn with no reply
+PENDING_LIMIT_S after it was queued — the concierge is not running, or died
+mid-turn — reads as failed, never pending forever.
 """
 
 import json
+import os
 import re
 import secrets
 import time
@@ -43,6 +47,10 @@ def _path(project_id: int, turn_id: str) -> Path | None:
     if not isinstance(turn_id, str) or not TURN_ID_SHAPE.fullmatch(turn_id):
         return None
     return _dir(project_id) / f"{turn_id}.json"
+
+
+def _claim_marker(path: Path) -> Path:
+    return path.with_suffix(".claim")
 
 
 def _read(path: Path | None) -> dict | None:
@@ -74,6 +82,7 @@ def _prune(project_id: int) -> None:
     files = sorted(_dir(project_id).glob("t_*.json"), key=lambda p: p.stat().st_mtime)
     for old in files[:-KEEP_PER_PROJECT]:
         old.unlink(missing_ok=True)
+        _claim_marker(old).unlink(missing_ok=True)
 
 
 def enqueue(project_id: int, text: str, source: str) -> str:
@@ -104,18 +113,32 @@ def _expired(turn: dict) -> bool:
 
 
 def pending() -> list[dict]:
-    """Every unclaimed turn still inside its limit, oldest first."""
+    """Every unclaimed turn still inside its limit, oldest first. A turn with
+    a claim marker is skipped before its file is parsed: a crash between the
+    marker and the status write never makes it runnable again."""
     turns = []
     for path in INBOX_DIR.glob("*/t_*.json"):
+        if _claim_marker(path).exists():
+            continue
         turn = _read(path)
         if turn and turn.get("status") == "pending" and not _expired(turn):
             turns.append(turn)
     return sorted(turns, key=lambda t: float(t.get("queuedAt") or 0))
 
 
-def claim(project_id: int, turn_id: str) -> None:
-    """Persist BEFORE any action runs: a claimed turn is never run again."""
+def claim(project_id: int, turn_id: str) -> bool:
+    """Persist BEFORE the model call: a claimed turn is never run again.
+    Atomic across threads and processes — True for exactly one caller, False
+    when another already holds the turn or it is not in this project."""
+    path = _path(project_id, turn_id)
+    if path is None or not path.exists():
+        return False
+    try:
+        os.close(os.open(_claim_marker(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        return False
     _update(project_id, turn_id, status="claimed", claimedAt=time.time())
+    return True
 
 
 def finish(project_id: int, turn_id: str, reply: str, notes: list[str], change_set_id: int | None) -> None:

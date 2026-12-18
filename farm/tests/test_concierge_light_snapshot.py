@@ -63,7 +63,7 @@ def clean_state(monkeypatch):
     ensure_dirs()
 
     def wipe():
-        for path in inbox.INBOX_DIR.glob("*/t_*.json"):
+        for path in [*inbox.INBOX_DIR.glob("*/t_*.json"), *inbox.INBOX_DIR.glob("*/t_*.claim")]:
             path.unlink()
         for path in STATE_DIR.glob("concierge-session-_p*.txt"):
             path.unlink()
@@ -108,7 +108,8 @@ def state_of(t=None):
 
 def run_turn(stub, project_id, text):
     turn_id = inbox.enqueue(project_id, text, "web")
-    ca.poll_messages_once(FakeTransport(), state_of(), stub.url, farmd_url=stub.url)
+    # HZ-1062: the WhatsApp poll no longer drains the inbox; the lanes do.
+    ca.poll_inbox_once(state_of(), stub.url, farmd_url=stub.url)
     return inbox.status(project_id, turn_id)
 
 
