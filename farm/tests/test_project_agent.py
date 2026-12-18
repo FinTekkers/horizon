@@ -428,7 +428,7 @@ def test_hz1053_two_projects_keep_their_own_session_files_across_a_restart(monke
     hz_turn, us_turn = web_turn(HZ, "What is left on Horizon?"), web_turn(US, "What is left on FinTekkers?")
     hz_file, us_file = state.project_session_path(HZ), state.project_session_path(US)
 
-    ca.poll_once(None, state)
+    ca.poll_turns_once(None, state)
 
     assert inbox.status(HZ, hz_turn)["status"] == "done" and inbox.status(US, us_turn)["status"] == "done"
     by_project = {(HZ if "What is left on Horizon?" in c["prompt"] else US): c for c in model.calls}
@@ -450,7 +450,7 @@ def test_hz1053_two_projects_keep_their_own_session_files_across_a_restart(monke
     web_turn(HZ, "And on Horizon now?")
     web_turn(US, "And on FinTekkers now?")
 
-    ca.poll_once(None, restarted)
+    ca.poll_turns_once(None, restarted)
 
     resumed = {(HZ if "And on Horizon now?" in c["prompt"] else US): c["session_id"] for c in model.calls}
     assert resumed == saved
@@ -472,7 +472,7 @@ def test_hz1053_whatsapp_on_poll_once_polls_whatsapp_and_falls_back_to_the_inbox
     monkeypatch.setattr(ca, "poll_messages_once", lambda t, s: calls.append("whatsapp"))
     monkeypatch.setattr(ca, "poll_inbox_once", lambda s: calls.append("inbox"))
     t = FakeTransport()
-    ca.poll_once(t, state_of(t))
+    ca.poll_turns_once(t, state_of(t))
     assert calls == ["whatsapp"]
 
     calls.clear()
@@ -482,7 +482,7 @@ def test_hz1053_whatsapp_on_poll_once_polls_whatsapp_and_falls_back_to_the_inbox
         raise ca.TransportError("bridge down")
 
     monkeypatch.setattr(ca, "poll_messages_once", bridge_down)
-    ca.poll_once(t, state_of(t))
+    ca.poll_turns_once(t, state_of(t))
     assert calls == ["whatsapp", "inbox"]
 
 

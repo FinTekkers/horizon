@@ -1036,7 +1036,7 @@ def poll_messages_once(
     return handled + poll_inbox_once(state, base_url, farmd_url)
 
 
-def poll_once(transport: Transport | None, state: ConciergeState) -> None:
+def poll_turns_once(transport: Transport | None, state: ConciergeState) -> None:
     """One pass of the agent loop. HZ-1053: with WhatsApp off (no transport)
     only the Agent screen's inbox is served; WhatsApp is never polled."""
     if transport is None:
@@ -1113,7 +1113,7 @@ def main() -> None:
     )
 
     while True:
-        poll_once(transport, state)
+        poll_turns_once(transport, state)
         if args.once:
             return
         time.sleep(config.FARM_WA_POLL_S)
