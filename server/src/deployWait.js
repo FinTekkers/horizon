@@ -20,7 +20,10 @@ import { isTenantRepo } from './tenantTokens.js'
 // server user's state dir (HZ-758). So when `tag` is already live here, a
 // tenant's wait says so (`confirmed_live`) and carries the release's DEPLOY OK
 // line; the farm then reads neither file. Internal repos never get these.
-export function deployWaitFor(repoFullName, { startedAt = null, now = Date.now(), tag = null } = {}) {
+// HZ-1072: `mergeSha` is the queue entry's merge commit. The farm then also
+// counts the release live when last-good-tag names a newer release whose
+// commit has that merge as a git ancestor.
+export function deployWaitFor(repoFullName, { startedAt = null, now = Date.now(), tag = null, mergeSha = null } = {}) {
   const target = resolveTarget(repoFullName)
   if (!target) return null
   const waitMs = startedAt == null ? DEPLOY_WAIT_MS : Math.max(0, DEPLOY_WAIT_MS - (now - startedAt))
@@ -37,6 +40,7 @@ export function deployWaitFor(repoFullName, { startedAt = null, now = Date.now()
     // only once the tag is installed and its offline tests passed.
     wait.health_check_type = 'deploy-log'
   }
+  if (typeof mergeSha === 'string' && mergeSha) wait.merge_sha = mergeSha
   if (tag && isTenantRepo(repoFullName) && deployOutcomeFor(target, tag) === 'live') {
     wait.confirmed_live = true
     const okLine = deployOkLine(target, tag)
