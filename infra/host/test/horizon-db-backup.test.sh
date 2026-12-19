@@ -39,6 +39,25 @@ cleanup_all() {
 trap cleanup_all EXIT
 STAMP="$WORK/stamp"
 touch "$STAMP"
+# The box's own nightly backup (horizon-db-backup.service, 03:30 UTC, ~1.5 h
+# on a 4 GB DB) writes into the real backup root by design. A check running
+# in that window must not read its writes as this test's: on 19 Dec two
+# pre-merge checks failed "the real backup root has nothing new" that way.
+real_backup_active() { systemctl is-active --quiet horizon-db-backup.service 2>/dev/null; }
+REAL_BACKUP_AT_START=no
+real_backup_active && REAL_BACKUP_AT_START=yes
+# Active at the start or now, or started or finished after STAMP.
+real_backup_ran_during_test() {
+  [ "$REAL_BACKUP_AT_START" = yes ] && return 0
+  real_backup_active && return 0
+  local stamp_s ts t
+  stamp_s="$(stat -c %Y "$STAMP")"
+  for ts in ExecMainStartTimestamp ExecMainExitTimestamp; do
+    t="$(systemctl show horizon-db-backup.service -p "$ts" --value 2>/dev/null)"
+    [ -n "$t" ] && [ "$(date -d "$t" +%s 2>/dev/null || echo 0)" -ge "$stamp_s" ] && return 0
+  done
+  return 1
+}
 
 pass=0
 fail=0
@@ -328,8 +347,12 @@ assert_failed_cleanly() {
   expect "isolation: no sqlite3 call named /opt/horizon" bash -c "! grep -qF '/opt/horizon' <<<\"\$1\"" _ "$all_logs"
   expect "isolation: no sqlite3 call named the real backup root" bash -c "! grep -qF '$REAL_HOME/backups' <<<\"\$1\"" _ "$all_logs"
   real_root="$REAL_HOME/backups/horizon-db"
-  expect "isolation: the real backup root has nothing new" \
-    bash -c "[ ! -e '$real_root' ] || [ -z \"\$(find '$real_root' -newer '$STAMP' -print -quit)\" ]"
+  if real_backup_ran_during_test; then
+    echo "ok - isolation: the real backup root has nothing new # SKIP the box's nightly backup ran during this test (the sqlite3-call check above still holds)"
+  else
+    expect "isolation: the real backup root has nothing new" \
+      bash -c "[ ! -e '$real_root' ] || [ -z \"\$(find '$real_root' -newer '$STAMP' -print -quit)\" ]"
+  fi
   expect "isolation: every case root was under \$WORK" test "${M1_ROOT#"$WORK"/}" != "$M1_ROOT"
 }
 

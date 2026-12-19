@@ -72,7 +72,7 @@ export function queueTargetFor(item) {
 
 const selectLiveEntry = db.prepare("SELECT id FROM deploy_queue_entry WHERE item_id = ? AND status IN ('queued','released')")
 const selectReleased = db.prepare(`
-  SELECT e.id, b.tag, b.release_url, b.started_at FROM deploy_queue_entry e JOIN deploy_batch b ON b.id = e.batch_id
+  SELECT e.id, e.merge_sha, b.tag, b.release_url, b.started_at FROM deploy_queue_entry e JOIN deploy_batch b ON b.id = e.batch_id
    WHERE e.item_id = ? AND e.status = 'released'`)
 const selectOpen = db.prepare("SELECT * FROM deploy_batch WHERE target = ? AND status = 'open'")
 const selectRunning = db.prepare("SELECT * FROM deploy_batch WHERE target = ? AND status IN ('publishing','deploying','verifying')")
