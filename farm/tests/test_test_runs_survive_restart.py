@@ -280,3 +280,44 @@ def test_a_restart_mid_upload_still_stores_exactly_500_rows(instance, stage):
     assert instance.ledger(run_id)["test_runs_stored"] == ROWS
     _wait_for("farmd to drop its spool", lambda: instance.outbox() == [], 30)
     assert "abandoned" not in instance.log("farmd")
+
+
+def test_a_farm_step_that_finishes_while_the_server_is_down_still_stores_exactly_500_rows(instance):
+    """HZ-1075: the result itself comes back during the restart. farmd spools
+    it, delivers it once the server is up again, and only then uploads the
+    rows: all 500 are stored once."""
+    instance.seed()
+    instance.boot_farmd()
+    instance.boot_server()
+    run_id = instance.sql(
+        "INSERT INTO step_run (item_id, step_index, attempt, agent, status) VALUES (?, ?, 1, 'Eng', 'active') RETURNING id",
+        ITEM,
+        IMPLEMENT,
+    )[0]["id"]
+    # The run as farmd claimed it (no claimed_at, so reconcile leaves it be).
+    active = instance.farm_home / "queue" / "runs" / "active"
+    active.mkdir(parents=True, exist_ok=True)
+    (active / f"{run_id}.json").write_text(
+        json.dumps({"run_id": run_id, "attempt": 1, "item": {"id": ITEM, "repo": REPO}, "step": {"index": IMPLEMENT}})
+    )
+
+    instance.kill_server()
+    res = httpx.post(f"{instance.farm_url}/internal/steps/result", json=_result_body(run_id), timeout=60)
+    assert res.status_code == 200, res.text
+    assert res.json()["spooled"] is True, "the agent is told its result is kept"
+    results_outbox = instance.farm_home / "state" / "results-outbox"
+    assert [p.name for p in results_outbox.glob("*.json")] == [f"{run_id}.json"]
+    assert instance.outbox() == [], "no rows go out ahead of their result"
+    instance.boot_server()
+
+    _wait_for("farmd's spooled rows to be stored", lambda: instance.ledger(run_id)["test_runs_stored_at"], 90)
+    assert instance.stored(run_id) == {"n": ROWS, "distinct_tests": ROWS}
+    assert instance.ledger(run_id) | {"test_runs_stored_at": None} == {
+        "test_runs_expected": ROWS,
+        "test_runs_stored": ROWS,
+        "test_runs_stored_at": None,
+    }
+    assert instance.sql("SELECT status FROM step_run WHERE id = ?", run_id)[0]["status"] == "done"
+    assert len(instance.sql("SELECT id FROM step_run WHERE item_id = ? AND step_index = ?", ITEM, IMPLEMENT)) == 1
+    _wait_for("farmd to drop both spools", lambda: instance.outbox() == [] and not list(results_outbox.glob("*.json")), 30)
+    assert "ABANDONED" not in instance.log("farmd")

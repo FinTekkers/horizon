@@ -25,7 +25,12 @@ const store = await import('../src/store.js')
 const orchestrator = await import('../src/orchestrator.js')
 const { snapshot } = await import('../src/app.js')
 const deployDrain = await import('../src/deployDrain.js')
-const { DEPLOY_STEP_INDEX, IMPLEMENT_STEP_INDEX, REVIEW_STEP_INDEX } = await import('../../domain/js/lifecycle.js')
+const { DEPLOY_STEP_INDEX, IMPLEMENT_STEP_INDEX, STEPS } = await import('../../domain/js/lifecycle.js')
+// HZ-1075: `farm` steps (implement, review) survive the restart, so the drain
+// waits only for PM-lane steps among these.
+const pmStep = (label) => STEPS.findIndex((s) => s.runsIn === 'pm' && s.label === label)
+const OUTCOME_STEP_INDEX = pmStep('Define the outcome')
+const SUMMARIZE_STEP_INDEX = pmStep('Summarize reviews & recommend')
 const { sqlTime } = await import('../src/sqlTime.js')
 
 store.purgeDemoItems()
@@ -68,16 +73,18 @@ took('ui-service', 5, 7)
 item('DQ-H')
 item('DQ-U')
 item('DQ-OPEN')
-item('DQ-S1', IMPLEMENT_STEP_INDEX)
-item('DQ-S2', REVIEW_STEP_INDEX)
+item('DQ-S1', OUTCOME_STEP_INDEX)
+item('DQ-S2', SUMMARIZE_STEP_INDEX)
+item('DQ-S3', IMPLEMENT_STEP_INDEX)
 const deploying = batch('horizon', 'deploying', { startedAt: T0, tag: 'deploy-horizon-20261015-b9' })
 queue('DQ-H', 'horizon', deploying)
 const uiDeploying = batch('ui-service', 'deploying', { startedAt: T0, tag: 'deploy-ui-service-20261015-b10' })
 queue('DQ-U', 'ui-service', uiDeploying)
 const open = batch('horizon', 'open')
 queue('DQ-OPEN', 'horizon', open)
-db.prepare("INSERT INTO step_run (item_id, step_index, agent, status) VALUES ('DQ-S1', ?, 'eng', 'active')").run(IMPLEMENT_STEP_INDEX)
-db.prepare("INSERT INTO step_run (item_id, step_index, agent, status) VALUES ('DQ-S2', ?, 'review', 'active')").run(REVIEW_STEP_INDEX)
+db.prepare("INSERT INTO step_run (item_id, step_index, agent, status) VALUES ('DQ-S1', ?, 'pm', 'active')").run(OUTCOME_STEP_INDEX)
+db.prepare("INSERT INTO step_run (item_id, step_index, agent, status) VALUES ('DQ-S2', ?, 'pm', 'active')").run(SUMMARIZE_STEP_INDEX)
+db.prepare("INSERT INTO step_run (item_id, step_index, agent, status) VALUES ('DQ-S3', ?, 'eng', 'active')").run(IMPLEMENT_STEP_INDEX)
 
 test('metric 2: a Horizon drain with 2 running steps puts its start, deadline and steps on the queued item, then takes them off', () => {
   try {
@@ -87,9 +94,9 @@ test('metric 2: a Horizon drain with 2 running steps puts its start, deadline an
     assert.ok(Date.parse(q.drain_started_at) >= before && Date.parse(q.drain_started_at) <= Date.now())
     assert.equal(q.drain_deadline, begun.blockedUntil)
     assert.deepEqual(q.drain_waiting, [
-      { item_id: 'DQ-S1', step: 'implement' },
-      { item_id: 'DQ-S2', step: 'review' },
-    ])
+      { item_id: 'DQ-S1', step: 'define-the-outcome' },
+      { item_id: 'DQ-S2', step: 'summarize-reviews-recommend' },
+    ], 'the running implement step (DQ-S3) survives the restart and is not waited for')
     // Additive: the HZ-333 keys keep their names and meaning.
     assert.deepEqual(
       Object.fromEntries(OLD_KEYS.map((k) => [k, q[k]])),

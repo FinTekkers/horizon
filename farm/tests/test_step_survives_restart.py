@@ -14,7 +14,8 @@ is down, boot it again, then SIGKILL and boot farmd. A kind survives when
 its original step_run ends `done`, no second run of that step exists, and
 the item moves on. The observed result for every kind must equal
 RESTART_SURVIVAL in server/src/deployDrain.js — the table the deploy drain
-reads.
+reads. HZ-1075: a `farm` step's result, spooled by farmd while the server is
+down, is applied once (one attempt row, one completion event).
 
 Guardrail 2: nothing here calls systemctl (a stub on PATH records any call
 and the test asserts none), the inherited FARM_HOME is replaced, and no
@@ -432,6 +433,15 @@ def test_each_step_kind_survives_a_restart_exactly_as_the_drain_table_says(insta
     assert observed == dict(table), (
         f"RESTART_SURVIVAL in server/src/deployDrain.js says {dict(table)}, the restart showed {observed}"
     )
+    # HZ-1075: the farm step's result, spooled by farmd while the server was
+    # down, was applied exactly once: one attempt row, one completion event.
+    assert observed["farm"] == "survives"
+    item_id, _, index = CASES["farm"]
+    assert [r["id"] for r in instance.runs(item_id, index)] == [first["farm"]]
+    label = ALL_STEPS[index]["label"]
+    completions = instance.sql("SELECT id FROM event WHERE item_id = ? AND text LIKE ?", item_id, f"completed “{label}”%")
+    assert len(completions) == 1, completions
+    assert not list((instance.farm_home / "state" / "results-outbox").glob("*.json")), "farmd dropped the delivered spool"
     assert not instance.systemctl_log.exists(), "the restart test must never call systemctl"
     host_after = host_farm_sessions(host_tmux_env)
     if host_before is not None and host_after is not None:

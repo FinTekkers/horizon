@@ -584,6 +584,14 @@ def _forward_result(body: dict) -> int | None:
     """Relays an agent's result to the Node server's /complete, /blocked or
     /fail. Returns the server's status code, or None if it could not be
     reached."""
+    status = _post_result(body)
+    if status is not None and isinstance(body.get("test_runs"), list) and body["test_runs"]:
+        _in_background(_forward_test_runs, body.get("run_id"), body["test_runs"])
+    return status
+
+
+def _post_result(body: dict) -> int | None:
+    """_forward_result's post alone, without the test-runs upload after it."""
     run_id = body.get("run_id")
     path = "complete" if body.get("ok") else "fail"
     if body.get("ok") and isinstance(body.get("blocked"), dict):
@@ -635,8 +643,6 @@ def _forward_result(body: dict) -> int | None:
             print(f"farmd: server REJECTED run {run_id} {path} ({res.status_code}): {res.text[:300]}", flush=True)
         status = res.status_code
         break
-    if status is not None and isinstance(body.get("test_runs"), list) and body["test_runs"]:
-        _in_background(_forward_test_runs, run_id, body["test_runs"])
     return status
 
 
@@ -668,15 +674,24 @@ def _forward_test_runs(run_id, test_runs: list) -> None:
     replaces the run's rows, so it never adds a copy) or 4xx (rejected: a
     retry cannot help). On a 5xx or no answer — a deploy restarting the
     server — _test_runs_outbox_loop tries again."""
+    path = _spool_test_runs(run_id, test_runs)
+    if path is None:
+        _post_test_runs(run_id, test_runs)
+        return
+    _drain_outbox_file(path)
+
+
+def _spool_test_runs(run_id, test_runs: list) -> Path | None:
+    """Writes the run's TEST_RUNS_OUTBOX file. None when it could not be
+    written: the caller then posts once."""
     path = TEST_RUNS_OUTBOX / f"{run_id}.json"
     try:
         TEST_RUNS_OUTBOX.mkdir(parents=True, exist_ok=True)
         _write_task_atomic(path, {"run_id": run_id, "test_runs": test_runs, "spooled_at": time.time()})
     except OSError as exc:
         print(f"farmd: could not spool test results for run {run_id} ({exc}); one try only", flush=True)
-        _post_test_runs(run_id, test_runs)
-        return
-    _drain_outbox_file(path)
+        return None
+    return path
 
 
 def _post_test_runs(run_id, test_runs) -> str | None:
@@ -782,6 +797,159 @@ def _test_runs_outbox_loop(poll_s: float = 1.0) -> None:
                 next_at[name] = time.time() + TEST_RUNS_BACKOFF_S[min(n, len(TEST_RUNS_BACKOFF_S) - 1)]
         except Exception as exc:
             print(f"farmd: test-results outbox error: {exc}", flush=True)
+
+
+# HZ-1075: a farm step's result not yet taken by the server, one file per run,
+# kept across a server restart (and a farmd one) the way HZ-570 keeps test
+# runs. So a deploy no longer has to wait for, or stop, a running farm step.
+# PM-lane steps and jobs are not spooled: PM results go straight through as
+# before, and jobs keep their own poll (HZ-408).
+RESULTS_OUTBOX = STATE_DIR / "results-outbox"
+# How long a spooled result is retried, longer than a deploy's 25-minute
+# drain. Past it the run falls back to reconcile and the server's watchdog.
+RESULT_RETRY_MAX_S = float(os.environ.get("FARM_RESULT_RETRY_MAX_S", "1800"))
+# A 4xx that a retry can still get past (a secret mismatch while the server
+# restarts, a timeout, a rate limit): the file is kept, not dropped.
+RESULT_RETRY_STATUSES = frozenset({401, 403, 408, 429})
+_results_lock = threading.Lock()
+_results_busy: set[str] = set()
+
+
+def _result_outbox_path(run_id) -> Path:
+    return RESULTS_OUTBOX / f"{run_id}.json"
+
+
+def _result_spools(run_id) -> bool:
+    """Whether this run's result goes through RESULTS_OUTBOX: a run farmd
+    claimed (queue/runs/active) whose step is a `farm` row."""
+    if isinstance(run_id, bool) or not str(run_id).isdigit():
+        return False
+    try:
+        task = json.loads((QUEUE_DIR / "runs" / "active" / f"{run_id}.json").read_text())
+        index = task["step"]["index"]
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        return False
+    row = next((e for e in LANE_ROWS if e["index"] == index), None)
+    return row is not None and row["runsIn"] == "farm"
+
+
+def _claim_result(name: str) -> bool:
+    with _results_lock:
+        if name in _results_busy:
+            return False
+        _results_busy.add(name)
+        return True
+
+
+def _release_result(name: str) -> None:
+    with _results_lock:
+        _results_busy.discard(name)
+
+
+def _spool_result(body: dict) -> Path | None:
+    """Writes the result's RESULTS_OUTBOX file. None when it could not be
+    written: the caller then forwards it once, as before HZ-1075."""
+    run_id = body.get("run_id")
+    path = _result_outbox_path(run_id)
+    try:
+        RESULTS_OUTBOX.mkdir(parents=True, exist_ok=True)
+        _write_task_atomic(path, {"run_id": run_id, "body": body, "spooled_at": time.time()})
+    except OSError as exc:
+        print(f"farmd: could not spool the result for run {run_id} ({exc}); one try only", flush=True)
+        return None
+    return path
+
+
+def _deliver_claimed_result(path: Path) -> tuple[bool, int | None]:
+    """Posts one spooled result the caller holds the claim on. Returns (gone,
+    status): gone is True once the file is removed (taken, rejected,
+    abandoned or unreadable), status the server's answer or None.
+
+    On a 2xx the test runs are spooled before the result file goes, so a
+    crash in between only replays the result, which the server answers
+    stale, and rewrites the same test-runs file."""
+    try:
+        spooled = json.loads(path.read_text())
+        body = spooled["body"]
+        if not isinstance(body, dict):
+            raise TypeError("body is not an object")
+    except FileNotFoundError:
+        return True, None
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        print(f"farmd: unreadable result spool {path.name} dropped: {exc}", flush=True)
+        path.unlink(missing_ok=True)
+        return True, None
+    run_id = body.get("run_id")
+    status = _post_result(body)
+    if status is not None and 200 <= status < 300:
+        test_runs = body.get("test_runs")
+        if isinstance(test_runs, list) and test_runs:
+            spool = _spool_test_runs(run_id, test_runs)
+            path.unlink(missing_ok=True)
+            if spool is None:
+                _in_background(_post_test_runs, run_id, test_runs)
+            else:
+                _in_background(_drain_outbox_file, spool)
+        else:
+            path.unlink(missing_ok=True)
+        return True, status
+    if status is not None and 400 <= status < 500 and status not in RESULT_RETRY_STATUSES:
+        # HZ-184: a retry cannot help; _post_result logged it as REJECTED.
+        path.unlink(missing_ok=True)
+        return True, status
+    spooled_at = spooled.get("spooled_at")
+    age = time.time() - (spooled_at if isinstance(spooled_at, (int, float)) else path.stat().st_mtime)
+    if age >= RESULT_RETRY_MAX_S:
+        print(f"farmd: server never took run {run_id}'s result: ABANDONED after {int(age)}s", flush=True)
+        path.unlink(missing_ok=True)
+        return True, status
+    return False, status
+
+
+def _deliver_spooled_result(path: Path) -> bool:
+    """One try at a spooled result. True when the file is gone, False when it
+    stays for a retry. A file another thread is already posting is left to
+    it."""
+    if not _claim_result(path.name):
+        return False
+    try:
+        return _deliver_claimed_result(path)[0]
+    finally:
+        _release_result(path.name)
+
+
+def _results_outbox_loop(poll_s: float = 1.0) -> None:
+    """HZ-1075: retries spooled results with TEST_RUNS_BACKOFF_S, and picks up
+    the files a killed farmd left behind (tried at once)."""
+    tries: dict[str, int] = {}
+    next_at: dict[str, float] = {}
+    while True:
+        time.sleep(poll_s)
+        try:
+            now = time.time()
+            present = {p.name: p for p in RESULTS_OUTBOX.glob("*.json")}
+            for name in list(tries):
+                if name not in present:
+                    tries.pop(name, None)
+                    next_at.pop(name, None)
+            for name, path in sorted(present.items()):
+                if name not in next_at:
+                    # A file spooled moments ago is still on its first post.
+                    try:
+                        next_at[name] = path.stat().st_mtime + TEST_RUNS_BACKOFF_S[0]
+                    except OSError:
+                        continue
+                if now < next_at[name]:
+                    continue
+                if _deliver_spooled_result(path):
+                    tries.pop(name, None)
+                    next_at.pop(name, None)
+                    continue
+                n = tries.get(name, 0) + 1
+                tries[name] = n
+                next_at[name] = time.time() + TEST_RUNS_BACKOFF_S[min(n, len(TEST_RUNS_BACKOFF_S) - 1)]
+        except Exception as exc:
+            print(f"farmd: results outbox error: {exc}", flush=True)
 
 
 def _report_unusable_task(path: Path, why: str) -> bool:
@@ -904,6 +1072,8 @@ def _reconcile_one_claimed_run(task_path: Path) -> None:
         # finished creating the tmux session yet.
     if tmux_mgr.session_exists(name):
         return  # alive — never touch it, never report it, never remove it
+    if _result_outbox_path(run_id).exists():
+        return  # HZ-1075: its result is spooled for the server, not lost
     if not _notify_started(run_id):
         # The server no longer considers this run active (a cancel whose
         # /steps/cancel callback to farmd was dropped, or a prior reconcile
@@ -2143,7 +2313,12 @@ def _run_alive(run_id: str) -> bool:
     must resolve to False: the sweep only ever calls this for a run whose own
     server-side watchdog has already gone missing, so a false positive here
     (reporting alive when the farm has genuinely lost the run) would let a
-    truly stranded run sit forever."""
+    truly stranded run sit forever.
+
+    HZ-1075: a run whose result waits in RESULTS_OUTBOX is alive: it has
+    finished, and farmd delivers the result once the server takes it."""
+    if _result_outbox_path(run_id).exists():
+        return True
     active_path = QUEUE_DIR / "runs" / "active" / f"{run_id}.json"
     if active_path.exists():
         try:
@@ -3819,9 +3994,31 @@ async def steps_checks(request: Request):
 
 @app.post("/internal/steps/result")
 async def steps_result(request: Request):
-    """Agents report here; we forward to the Node server with the secret."""
+    """Agents report here; we forward to the Node server with the secret.
+
+    HZ-1075: a farm step's result is spooled to RESULTS_OUTBOX first. If the
+    server cannot take it now (down for a deploy), the agent still gets a 200
+    and ends; _results_outbox_loop delivers it later. The delivery runs off
+    the event loop, so a down server stalls no other route."""
     body = await request.json()
-    status = _forward_result(body)
+    run_id = body.get("run_id") if isinstance(body, dict) else None
+    if _result_spools(run_id):
+        name = _result_outbox_path(run_id).name
+        if not _claim_result(name):
+            # An agent's retry while its first post is still being delivered.
+            return {"ok": True, "spooled": True, "forwarded": None}
+        try:
+            path = await asyncio.to_thread(_spool_result, body)
+            if path is None:
+                status = await asyncio.to_thread(_forward_result, body)
+            else:
+                gone, status = await asyncio.to_thread(_deliver_claimed_result, path)
+                if not gone:
+                    return {"ok": True, "spooled": True, "forwarded": status}
+        finally:
+            _release_result(name)
+    else:
+        status = _forward_result(body)
     if status is None:
         return JSONResponse({"error": "could not reach horizon server"}, status_code=502)
     # HZ-184: a rejected report (e.g. a 400 over the route's length limit)
@@ -3850,6 +4047,7 @@ threading.Thread(target=_watchdog, daemon=True).start()
 threading.Thread(target=_ephemeral_dispatcher, daemon=True).start()
 threading.Thread(target=_reconcile_loop, daemon=True).start()
 threading.Thread(target=_test_runs_outbox_loop, daemon=True).start()
+threading.Thread(target=_results_outbox_loop, daemon=True).start()
 threading.Thread(target=_run_sweep_loop, daemon=True).start()
 threading.Thread(target=_knowledge_loop, daemon=True).start()
 # HZ-1021: feature detection in the background; boot never waits on a detect.
