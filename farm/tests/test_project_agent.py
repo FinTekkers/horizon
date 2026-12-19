@@ -674,3 +674,112 @@ def test_the_change_set_relay_needs_the_concierge_credential_and_forwards_with_t
 
     plan = farmd_client.get(f"/internal/projects/{HZ}/items/US-40/plan")
     assert plan.status_code == 404
+
+
+# ---- HZ-1061: a web turn's history is Horizon's stored thread ----
+
+HISTORY = [
+    {"turnId": "t_hist0001", "text": "First owner line", "status": "done", "reply": "First agent reply", "notes": [], "changeSetId": None, "error": None, "at": "2026-12-18 10:00:00"},
+    {"turnId": "t_hist0002", "text": "Second owner line", "status": "failed", "reply": None, "notes": [], "changeSetId": None, "error": "the agent hit an error", "at": "2026-12-18 10:01:00"},
+    {"turnId": "t_hist0003", "text": "Third owner line", "status": "pending", "reply": None, "notes": [], "changeSetId": None, "error": None, "at": "2026-12-18 10:02:00"},
+]
+
+
+def test_hz1061_metric_3_farmd_keeps_the_posted_history_and_the_prompt_lists_exactly_it_in_order(monkeypatch, serve, stub, hubs, farmd_client):
+    model = Model(monkeypatch, {"reply": "Noted."})
+    state = state_of()
+    state.save_session("sess-hz", HZ)
+    session_file = state.project_session_path(HZ)
+    saved = []
+    monkeypatch.setattr(state, "save_session", lambda *a: saved.append(a))
+
+    posted = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "What next?", "history": HISTORY}, headers=SECRET)
+    assert posted.status_code == 202
+    turn_id = posted.json()["turnId"]
+    queued = json.loads(turn_files(HZ)[0].read_text())
+    assert [(h["turnId"], h["text"], h["status"]) for h in queued["history"]] == [(h["turnId"], h["text"], h["status"]) for h in HISTORY]
+    assert "history" not in farmd_client.get(f"/agent/projects/{HZ}/messages/{turn_id}", headers=SECRET).json()
+
+    ca.poll_inbox_once(state, stub.url, farmd_url=stub.url)
+
+    assert inbox.status(HZ, turn_id)["status"] == "done"
+    [call] = model.calls
+    lines = call["prompt"].splitlines()
+    start = lines.index("Conversation so far on the Agent screen (3 earlier turns, oldest first):")
+    assert lines[start + 1 : start + 7] == [
+        "1. Owner: First owner line",
+        "   Agent: First agent reply",
+        "2. Owner: Second owner line",
+        "   Agent: (no reply: the agent hit an error)",
+        "3. Owner: Third owner line",
+        "   Agent: (no reply yet)",
+    ]
+    assert call["session_id"] is None
+    assert saved == []
+    assert session_file.read_text() == "sess-hz"
+
+
+def test_hz1061_a_web_turn_with_history_resumes_and_saves_no_session_even_on_the_retry(monkeypatch, serve, stub, hubs):
+    model = Model(monkeypatch, {"not_a_reply": True}, {"reply": "Second try."})
+    state = state_of()
+    state.save_session("sess-hz", HZ)
+    saved = []
+    monkeypatch.setattr(state, "save_session", lambda *a: saved.append(a))
+    turn_id = inbox.enqueue(HZ, "Again?", "web", history=inbox.clean_history(HISTORY))
+
+    ca.poll_inbox_once(state, stub.url, farmd_url=stub.url)
+
+    assert inbox.status(HZ, turn_id)["reply"] == "Second try."
+    assert [c["session_id"] for c in model.calls] == [None, None]
+    assert saved == []
+    assert state.project_session_path(HZ).read_text() == "sess-hz"
+
+
+def test_hz1061_a_web_turn_without_history_and_a_handoff_still_resume_the_session(monkeypatch, serve, stub, hubs):
+    model = Model(monkeypatch)
+    state = state_of()
+    state.save_session("sess-hz", HZ)
+    web_turn(HZ, "Old server turn")
+    ca.poll_inbox_once(state, stub.url, farmd_url=stub.url)
+    assert [c["session_id"] for c in model.calls] == ["sess-hz"]
+    assert "Conversation so far" not in model.calls[0]["prompt"]
+
+
+def test_hz1061_an_empty_history_is_said_so_in_the_prompt():
+    turn = {"turnId": "t_abcdef", "projectId": HZ, "source": "web", "text": "Hi", "history": []}
+    prompt = ca.build_turn_prompt(turn, {"id": HZ, "name": "Horizon"}, copy.deepcopy(SNAP))
+    assert "Conversation so far on the Agent screen: (none; this is the first message)" in prompt
+
+
+@pytest.mark.parametrize(
+    "history",
+    [{"not": "a list"}, [{"text": 7}], ["plain string"], [{"text": "x"}] * (inbox.HISTORY_MAX + 1)],
+    ids=["not-list", "text-not-str", "entry-not-object", "over-limit"],
+)
+def test_hz1061_farmd_refuses_a_malformed_history_400_and_logs_no_text(history, farmd_client, capsys, caplog):
+    res = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "Secret body text 5e2d", "history": history}, headers=SECRET)
+    assert res.status_code == 400
+    assert res.json() == {"error": "invalid_body"}
+    assert turn_files(HZ) == []
+    out = capsys.readouterr()
+    for logged in (out.out, out.err, caplog.text):
+        assert "Secret body text" not in logged
+
+
+def test_hz1061_farmd_cuts_each_history_entry_to_its_cap(farmd_client):
+    long = [{"turnId": "t_long0001", "text": "o" * (inbox.TEXT_MAX + 50), "status": "done", "reply": "r" * (inbox.HISTORY_REPLY_MAX + 50)}]
+    assert farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "hi", "history": long}, headers=SECRET).status_code == 202
+    [kept] = json.loads(turn_files(HZ)[0].read_text())["history"]
+    assert len(kept["text"]) == inbox.TEXT_MAX
+    assert len(kept["reply"]) == inbox.HISTORY_REPLY_MAX
+
+
+def test_hz1061_a_web_turn_with_history_logs_no_message_or_history_text(monkeypatch, serve, stub, hubs, capsys, caplog):
+    Model(monkeypatch, {"reply": "Secret reply text 3b8e"})
+    secret_history = [{"turnId": "t_hist0009", "text": "Secret history text 1a4c", "status": "done", "reply": "Secret old reply 2d6f"}]
+    inbox.enqueue(HZ, "Secret owner text 8f0a", "web", history=inbox.clean_history(secret_history))
+    ca.poll_inbox_once(state_of(), stub.url, farmd_url=stub.url)
+    out = capsys.readouterr()
+    for logged in (out.out, out.err, caplog.text):
+        for secret in ("Secret owner text", "Secret history text", "Secret old reply", "Secret reply text"):
+            assert secret not in logged

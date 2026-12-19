@@ -1773,7 +1773,7 @@ export function buildApp({
       const blocked = projectAgent.projectBlock(request.params.id)
       if (blocked) return reply.code(AGENT_STATUS[blocked]).send({ error: blocked })
       if (!request.body.text.trim()) return reply.code(400).send({ error: 'invalid_body' })
-      return relayTurn(reply, () => projectAgent.forwardTurn(request.params.id, request.body.text))
+      return relayTurn(reply, () => projectAgent.sendTurn(request.params.id, request.body.text))
     },
   )
   fastify.get(
@@ -1793,7 +1793,37 @@ export function buildApp({
     async (request, reply) => {
       if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
       if (!requireSession(request, reply)) return
-      return relayTurn(reply, () => projectAgent.fetchTurn(request.params.id, request.params.turnId))
+      return relayTurn(reply, async () => {
+        const result = await projectAgent.fetchTurn(request.params.id, request.params.turnId)
+        if (result.status === 200) projectAgent.recordOutcome(request.params.id, 'web', request.params.turnId, result.data)
+        return result
+      })
+    },
+  )
+  // HZ-1061: the stored thread, per project and channel, oldest first — the
+  // turns the agent gets as history. Guarded as the turn read. A GET that
+  // may write: it first asks farmd for the newest open turns' outcomes and
+  // records the settled ones (idempotent, once per turn). A disabled project
+  // still reads its thread.
+  fastify.get(
+    '/api/project-agents/:id/history',
+    {
+      config: { scope: 'owner:strict' },
+      schema: {
+        params: agentParams,
+        querystring: { type: 'object', properties: { channel: { type: 'string', enum: projectAgent.CHANNELS, default: 'web' } } },
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT },
+        security: SESSION_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!requireSession(request, reply)) return
+      const { id } = request.params
+      const { channel } = request.query
+      if (projectAgent.projectBlock(id) === 'project_not_found') return reply.code(404).send({ error: 'project_not_found' })
+      if (FARM_URL) await projectAgent.backfillOutcomes(id, channel).catch(() => {})
+      return { projectId: id, channel, limit: projectAgent.HISTORY_LIMIT, turns: projectAgent.readHistory(id, channel) }
     },
   )
 
