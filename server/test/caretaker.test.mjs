@@ -345,3 +345,77 @@ test('an evaluator error records one wait event with the error as the reason', (
   assert.equal(events.length, 1)
   assert.match(events[0].text, /^caretaker would wait — caretaker error: /)
 })
+
+// ---- HZ-1077: the trivial lane at Review before execution ----
+
+const { LANES, ITEM_KINDS, STEPS, laneOf, requiredStepIndex } = await import('../../domain/js/lifecycle.js')
+const TRIVIAL = 'trivial'
+const REVIEW_GATE = requiredStepIndex('Review before execution')
+const QA_STEP = requiredStepIndex('QA reviews the test plan')
+const PLAN_STEP = requiredStepIndex('Draft implementation plan')
+const setLane = (id, lane) => db.prepare('UPDATE work_item SET lane = ? WHERE id = ?').run(lane, id)
+
+test('sourceStepIndex: a trivial item at Review before execution reads QA reviews the test plan; every other gate reads gate - 1', () => {
+  assert.equal(caretaker.sourceStepIndex({ lane: TRIVIAL }, REVIEW_GATE), QA_STEP)
+  for (const gate of caretaker.CARETAKER_GATES) {
+    assert.equal(caretaker.sourceStepIndex({ lane: null }, gate), gate - 1, `no lane at ${gate}`)
+    assert.equal(caretaker.sourceStepIndex({ lane: 'unknown' }, gate), gate - 1, `unknown lane at ${gate}`)
+    if (gate !== REVIEW_GATE) assert.equal(caretaker.sourceStepIndex({ lane: TRIVIAL }, gate), gate - 1, `trivial at ${gate}`)
+  }
+})
+
+test('SOURCE_STEP_SQL agrees with sourceStepIndex for every lane and kind at every caretaker gate, blank kinds included', () => {
+  const sql = db.prepare(`SELECT ${caretaker.SOURCE_STEP_SQL} AS source FROM (SELECT ? AS cursor, ? AS lane, ? AS kind) w`)
+  for (const lane of [...LANES, null, 'unknown']) {
+    for (const kind of [...ITEM_KINDS, '', null]) {
+      for (const gate of caretaker.CARETAKER_GATES) {
+        const expected = caretaker.sourceStepIndex({ lane, kind }, gate)
+        assert.equal(sql.get(gate, lane, kind).source, expected, `${lane}/${kind} at ${gate}`)
+      }
+    }
+  }
+  // A blank kind reads as the default kind, so a trivial lane still applies.
+  assert.equal(laneOf({ lane: TRIVIAL, kind: '' }), TRIVIAL)
+  assert.equal(sql.get(REVIEW_GATE, TRIVIAL, '').source, QA_STEP)
+  assert.equal(sql.get(REVIEW_GATE, TRIVIAL, null).source, QA_STEP)
+})
+
+test('a trivial item at Review before execution is judged on its QA run, and a re-arrival after a send back is judged again', () => {
+  const pid = project('Trivial lane', 'shadow')
+  item('TR-10', pid, REVIEW_GATE)
+  setLane('TR-10', TRIVIAL)
+  doneRun('TR-10', PLAN_STEP, fixture('trivial-plan.md'))
+  const first = doneRun('TR-10', QA_STEP, fixture('trivial-qa-block.md'))
+  sweep()
+  assert.deepEqual(evals('TR-10').map((e) => [e.arrival_run_id, e.decision, e.rule_id]), [[first, 'send_back', 'g10.trivial.send_back']])
+  assert.match(evals('TR-10')[0].comment, /14-board-empty\.spec\.js/)
+  sweep()
+  assert.equal(evals('TR-10').length, 1, 'judged the same arrival twice')
+
+  // Sent back, re-planned and re-reviewed: a new QA run is a new arrival.
+  const second = doneRun('TR-10', QA_STEP, fixture('trivial-qa-pass.md'))
+  sweep()
+  const rows = evals('TR-10')
+  assert.deepEqual(rows.map((e) => e.arrival_run_id), [first, second])
+  assert.equal(rows[1].decision, 'approve')
+  assert.equal(rows[1].reason, 'trivial lane: QA passed')
+  assert.match(caretakerEvents('TR-10').at(-1).text, /^caretaker would approve — trivial lane: QA passed$/)
+})
+
+test('gatherFacts: lane and the lane\'s reviews at Review before execution only; a blank kind still reads the lane', () => {
+  const pid = project('Trivial facts', 'shadow')
+  item('TR-F', pid, REVIEW_GATE)
+  doneRun('TR-F', PLAN_STEP, fixture('trivial-plan.md'))
+  doneRun('TR-F', QA_STEP, fixture('trivial-qa-pass.md'))
+  const row = { ...db.prepare('SELECT * FROM work_item WHERE id = ?').get('TR-F'), lane: TRIVIAL, kind: '' }
+  const facts = caretaker.gatherFacts(row, REVIEW_GATE, null)
+  assert.equal(facts.lane, TRIVIAL)
+  assert.deepEqual(facts.reviews.map((r) => r.label), [STEPS[PLAN_STEP].label, STEPS[QA_STEP].label])
+  assert.equal(facts.reviews[1].artifact, fixture('trivial-qa-pass.md'))
+  assert.equal(caretaker.gatherFacts(row, 15, null).reviews, null)
+  assert.equal(caretaker.gatherFacts({ ...row, lane: null }, REVIEW_GATE, null).reviews, null)
+  // The legacy blank kind is approved on the same QA pass.
+  const qaRun = { id: 1, artifact: fixture('trivial-qa-pass.md'), output: '' }
+  const result = caretaker.evaluateArrival({ ...row, cursor: REVIEW_GATE }, REVIEW_GATE, caretaker.loadPolicy(), qaRun)
+  assert.equal(result.ruleId, 'g10.trivial.approve')
+})
