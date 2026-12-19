@@ -35,8 +35,13 @@ def test_run_all_leaves_the_host_farm_daemon_alone(tmp_path):
     host_socket = tmux("display", "-p", "-t", "=farm-daemon", "#{socket_path}")
     pane_pid = tmux("display", "-p", "-t", "=farm-daemon", "#{pane_pid}")
     # Short: the runner's socket path ($TMPDIR/hz-shtest-*/tmux-<uid>/default)
-    # must fit in ~108 bytes, which a pytest tmp_path can exceed.
+    # must fit in ~108 bytes, which a pytest tmp_path can exceed, and so can
+    # nested sandboxes (a check's own TMPDIR since HZ-1091, then this run's);
+    # then it goes straight under /tmp.
     runner_tmp = tempfile.mkdtemp(prefix="hz716-")
+    if len(runner_tmp) > 60:
+        os.rmdir(runner_tmp)
+        runner_tmp = tempfile.mkdtemp(prefix="hz716-", dir="/tmp")
     marker = tmp_path / "marker"
     # HZ-953: no report dir either, or the stub runs land in the real report.
     env = {k: v for k, v in os.environ.items() if k not in ("FARM_HOME", "HORIZON_TEST_REPORT_DIR")}
