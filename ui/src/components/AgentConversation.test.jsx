@@ -2,24 +2,34 @@
 // count shows on desktop and on the phone, a message over the limit is refused
 // before it is sent and names the limit, and a server refusal shows its own
 // sentence or the server's short stated reason, never a raw error.
+//
+// HZ-1061: the thread comes from the server's stored history. On mount every
+// horizon.agent.* key older builds wrote is removed and none is ever written;
+// a thread still loading for project A never renders once the screen shows
+// project B.
 
-import { afterEach, expect, test, vi } from 'vitest'
-import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { render, cleanup, screen, fireEvent, waitFor, act } from '@testing-library/react'
 
 const api = vi.hoisted(() => ({
   sendAgentMessage: vi.fn(),
   getAgentTurn: vi.fn(),
   createAgentPlan: vi.fn(),
+  getAgentHistory: vi.fn(),
 }))
 vi.mock('../api', () => api)
 vi.mock('./ChangeSetDialog', () => ({ ChangeSetDialog: () => null }))
 
 import AgentConversation from './AgentConversation'
 
+beforeEach(() => {
+  api.getAgentHistory.mockResolvedValue({ turns: [] })
+})
 afterEach(() => {
   cleanup()
   sessionStorage.clear()
   for (const fn of Object.values(api)) fn.mockReset()
+  vi.restoreAllMocks()
 })
 
 const FIELDS = { title: '', outcome: '', metric: '', guardrails: '', repo: '' }
@@ -169,4 +179,64 @@ test('a long sent message folds, with Show all naming its length', async () => {
   expect(screen.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true')
   expect(await screen.findByText('Two checks failed.')).toBeTruthy()
   expect(api.sendAgentMessage.mock.calls[0][1]).toHaveLength(1945)
+})
+
+// ---- HZ-1061: the thread is the server's stored history ----
+
+const view = (project) => (
+  <AgentConversation
+    project={project}
+    plan={null}
+    pendingSet={null}
+    drafting={false}
+    fields={FIELDS}
+    onFieldsChange={() => {}}
+    onStartDraft={() => {}}
+    onCreated={() => {}}
+    onPlanChanged={() => {}}
+    isOwner
+  />
+)
+const turn = (turnId, text, reply) => ({ turnId, text, status: 'done', reply, notes: [], changeSetId: null, error: null, at: '2026-12-18 10:00:00' })
+const A = { id: 1, name: 'Alpha', repos: [] }
+const B = { id: 2, name: 'Bravo', repos: [] }
+
+test('mount removes every horizon.agent.* key, keeps other keys, and never calls sessionStorage.setItem', async () => {
+  sessionStorage.setItem('horizon.agent.1', '[{"kind":"turn","turnId":"t_old001","text":"old"}]')
+  sessionStorage.setItem('horizon.agent.7', '[]')
+  sessionStorage.setItem('horizon.other', 'keep')
+  const setItem = vi.spyOn(Storage.prototype, 'setItem')
+  api.getAgentHistory.mockResolvedValue({ turns: [turn('t_hist0001', 'Stored question', 'Stored answer')] })
+
+  render(view(A))
+
+  expect(await screen.findByText('Stored question')).toBeTruthy()
+  expect(screen.getByText('Stored answer')).toBeTruthy()
+  expect(screen.queryByText('old')).toBeNull()
+  expect(Object.keys(sessionStorage).filter((k) => k.startsWith('horizon.agent.'))).toEqual([])
+  expect(sessionStorage.getItem('horizon.other')).toBe('keep')
+  expect(setItem).not.toHaveBeenCalled()
+  expect(api.getAgentHistory).toHaveBeenCalledWith(1)
+})
+
+test('switching from project A to B before A’s history resolves never renders A’s turns under B', async () => {
+  let resolveA
+  api.getAgentHistory.mockImplementation((projectId) =>
+    projectId === 1 ? new Promise((resolve) => (resolveA = resolve)) : Promise.resolve({ turns: [turn('t_bravo001', 'Bravo question', 'Bravo answer')] }),
+  )
+  const { rerender } = render(view(A))
+  rerender(view(B))
+  expect(await screen.findByText('Bravo question')).toBeTruthy()
+
+  await act(async () => resolveA({ turns: [turn('t_alpha001', 'Alpha secret question', 'Alpha secret answer')] }))
+
+  expect(screen.queryByText('Alpha secret question')).toBeNull()
+  expect(screen.queryByText('Alpha secret answer')).toBeNull()
+  expect(screen.getByText('Bravo question')).toBeTruthy()
+})
+
+test('a failed history read shows an error, not an empty thread that looks real', async () => {
+  api.getAgentHistory.mockRejectedValue(Object.assign(new Error('HTTP 500'), { status: 500 }))
+  render(view(A))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/could not be loaded/)
 })
