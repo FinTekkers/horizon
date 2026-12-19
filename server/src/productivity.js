@@ -470,15 +470,20 @@ export function gateWaitFor(runsByItem, decisionsByItem) {
 }
 
 // An item's cost and tokens (input + output) over `runs`: each null until a
-// run in it was captured.
+// run in it was captured. HZ-1047: the cost is null — unknown, never a partial
+// sum — when any agent run has no cost: a provider with no price (Muse) or a
+// run whose usage was not reported. Rows with agent_run NULL (before HZ-550,
+// or still active) are skipped as before; non-agent rows cost 0.
 export function itemUsageTotals(runs) {
   let cost = null
   let tokens = null
+  let unpriced = false
   for (const run of runs) {
     cost = addNullable(cost, run.cost_usd)
+    if (run.agent_run === 1 && run.cost_usd == null) unpriced = true
     if (run.input_tokens != null && run.output_tokens != null) tokens = addNullable(tokens, run.input_tokens + run.output_tokens)
   }
-  return { cost, tokens }
+  return { cost: unpriced ? null : cost, tokens }
 }
 
 // Where an item's time went, in ms: each finished run's slot wait (queued),

@@ -699,6 +699,16 @@ def test_build_prompt_falls_back_to_step_numbers_without_labels():
     assert 'artifact from step 6 "step 6":' in prompt
 
 
+def test_metric_3_a_whatsapp_prompt_is_marked_whatsapp():
+    """HZ-1054: build_prompt is the WhatsApp builder, so line 1 names that
+    channel; the role's WhatsApp-only rules (pinned word for word in
+    server/test/project-agent-role.test.mjs) apply to this turn."""
+    prompt = ca.build_prompt(_msg("status of HZ-9"), {"items": [_snapshot_item()]})
+    lines = prompt.splitlines()
+    assert lines[0] == "Channel: whatsapp"
+    assert lines[1].startswith("WhatsApp message from ")
+
+
 # ---- group-chat policy ----
 
 

@@ -23,6 +23,7 @@ export { STATS_MARKER }
 export {
   formatClarification,
   formatCost,
+  formatCostOf,
   formatDuration,
   formatTokens,
   formatTurns,

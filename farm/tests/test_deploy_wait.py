@@ -11,7 +11,9 @@ and the stub deploy writes last-good-tag from inside that fake sleep."""
 import inspect
 import json
 import math
+import subprocess
 import sys
+import time
 
 import httpx
 import pytest
@@ -398,3 +400,246 @@ def test_a_partial_first_line_of_a_mid_file_read_never_reaches_the_tail(tmp_path
 
     assert "AAAA" not in tail
     assert tail.endswith("\nlast")
+
+
+# ---- HZ-1072: a newer live release that contains the item's merge ----
+# 18 Dec: HZ-1054's release went live, then a manual release on top of it one
+# second later moved last-good-tag on, and the step waited out its bound.
+# Each fixture is a real git repo: merge A, release A, then release B on top.
+
+NEWER = "deploy-hz-2"
+REPO = "FinTekkers/horizon"
+MISSING_SHA = "f" * 40
+
+
+class StepClock(FakeTime):
+    """FakeTime seen only by step_agent: a real git's subprocess wait polls
+    time.sleep too, and must not count as (or advance) a deploy poll."""
+
+    def __init__(self, monkeypatch, on_sleep=None):
+        self.now = 0.0
+        self.sleeps = 0
+        self.on_sleep = on_sleep
+        clock = self
+
+        class StepTime:
+            monotonic = staticmethod(lambda: clock.now)
+            sleep = staticmethod(clock.sleep)
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+        monkeypatch.setattr(step_agent, "time", StepTime())
+
+
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def commit(repo, name):
+    (repo / name).write_text(name)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", name)
+    return git(repo, "rev-parse", "HEAD")
+
+
+class Fixture:
+    """A hub with base → A (the item's merge) → B, and C on base (no A).
+    The state dir starts on release A; `point(tag, sha)` moves last-good."""
+
+    def __init__(self, tmp_path, monkeypatch, hub=None):
+        self.hub = hub or tmp_path / "hub"
+        self.hub.mkdir(exist_ok=True)
+        git(self.hub, "init", "-q", "-b", "main")
+        self.base = commit(self.hub, "base")
+        self.a = commit(self.hub, "a")
+        self.b = commit(self.hub, "b")
+        git(self.hub, "checkout", "-q", "-b", "side", self.base)
+        self.c = commit(self.hub, "c")
+        git(self.hub, "checkout", "-q", "main")
+        self.state = tmp_path / "state"
+        self.state.mkdir()
+        self.point(TAG, self.a)
+        monkeypatch.setattr(step_agent.workspaces, "hub_path", lambda repo: self.hub)
+
+    def point(self, tag, sha):
+        (self.state / "last-good-tag").write_text(f"refs/tags/{tag}:{sha}\n")
+        self.last_good = (self.state / "last-good-tag").read_bytes()
+
+    def assert_last_good_untouched(self):
+        assert (self.state / "last-good-tag").read_bytes() == self.last_good, "the step never writes last-good-tag"
+
+
+def git_calls(monkeypatch, fail_fetch=False):
+    """Records each deploy_wait_git argv; optionally fails every fetch."""
+    calls = []
+    real = step_agent.deploy_wait_git
+
+    def recording(hub, *args, timeout):
+        calls.append(args)
+        if fail_fetch and args[0] == "fetch":
+            return subprocess.CompletedProcess(args, 1, b"", b"fatal: could not read from remote")
+        return real(hub, *args, timeout=timeout)
+
+    monkeypatch.setattr(step_agent, "deploy_wait_git", recording)
+    return calls
+
+
+def test_a_newer_release_containing_the_merge_is_live_without_waiting(tmp_path, monkeypatch):
+    fx = Fixture(tmp_path, monkeypatch)
+    fx.point(NEWER, fx.b)
+    clock = StepClock(monkeypatch)
+
+    result = wait_for_release(TAG, str(fx.state), 60, merge_sha=fx.a, repo=REPO)
+
+    assert result.outcome == "live"
+    assert result.live_tag == NEWER
+    assert result.detail == f"last-good-tag names {NEWER}, which contains merge {fx.a[:7]}"
+    assert clock.sleeps == 0
+    fx.assert_last_good_untouched()
+
+
+def test_a_stale_hub_fetches_the_live_commit_once_then_passes(tmp_path, monkeypatch):
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    git(seed, "init", "-q", "-b", "main")
+    commit(seed, "base")
+    merge_a = commit(seed, "a")
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(seed, "push", "-q", str(origin), "main")
+    hub = tmp_path / "hub"
+    git(tmp_path, "clone", "-q", str(origin), str(hub))
+    live_b = commit(seed, "b")
+    git(seed, "push", "-q", str(origin), "main")
+    monkeypatch.setattr(step_agent.workspaces, "hub_path", lambda repo: hub)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "last-good-tag").write_text(f"refs/tags/{NEWER}:{live_b}\n")
+    before = (state / "last-good-tag").read_bytes()
+    calls = git_calls(monkeypatch)
+    clock = StepClock(monkeypatch)
+
+    result = wait_for_release(TAG, str(state), 60, merge_sha=merge_a, repo=REPO)
+
+    assert result.outcome == "live" and result.live_tag == NEWER
+    assert NEWER in result.detail
+    assert [args for args in calls if args[0] == "fetch"] == [("fetch", "--quiet", "origin")]
+    assert clock.sleeps == 0
+    assert (state / "last-good-tag").read_bytes() == before
+
+
+def test_last_good_moving_to_a_containing_release_mid_wait_is_live_after_one_poll(tmp_path, monkeypatch):
+    fx = Fixture(tmp_path, monkeypatch)
+    fx.point("deploy-hz-0", fx.base)
+
+    def newer_release_lands(n):
+        if n == 1:
+            fx.point(NEWER, fx.b)
+
+    clock = StepClock(monkeypatch, on_sleep=newer_release_lands)
+
+    result = wait_for_release(TAG, str(fx.state), 60, merge_sha=fx.a, repo=REPO)
+
+    assert result.outcome == "live" and result.live_tag == NEWER
+    assert clock.sleeps == 1 and clock.now < 60
+    fx.assert_last_good_untouched()
+
+
+def payload_task(fx, **wait):
+    task = deploy_task(fx.state, timeout_s=60)
+    task["deploy_wait"].update({"merge_sha": fx.a, **wait})
+    return task
+
+
+def test_a_deploy_log_target_passes_on_the_newer_release_that_contains_the_merge(tmp_path, monkeypatch):
+    fx = Fixture(tmp_path, monkeypatch)
+    fx.point(NEWER, fx.b)
+    write_log(fx.state, f"t DEPLOY OK tag=refs/tags/{NEWER} commit={fx.b}")
+    clock = StepClock(monkeypatch)
+    calls = Calls(monkeypatch, clock)
+
+    result = execute(payload_task(fx, health_check_type="deploy-log"))
+
+    assert result["artifacts"]["verdict"] == {"verdict": "pass"}
+    assert NEWER in result["summary"]
+    assert calls.agent == [] and clock.sleeps == 0
+    fx.assert_last_good_untouched()
+
+
+def test_the_payload_merge_sha_drives_the_smoke_check_against_the_live_release(tmp_path, monkeypatch):
+    fx = Fixture(tmp_path, monkeypatch)
+    fx.point(NEWER, fx.b)
+    clock = StepClock(monkeypatch)
+    calls = Calls(monkeypatch, clock)
+    prompts = []
+    agent = step_agent.run_agent
+    monkeypatch.setattr(step_agent, "run_agent", lambda prompt, **kwargs: prompts.append(prompt) or agent(prompt, **kwargs))
+
+    result = execute(payload_task(fx))
+
+    assert calls.smoke == [0], "the smoke check ran once, without waiting out the bound"
+    assert result["artifacts"]["verdict"] == {"verdict": "pass"}
+    assert prompts and f"  live: {NEWER} (contains merge {fx.a[:7]})" in prompts[0]
+    fx.assert_last_good_untouched()
+
+
+def test_a_newer_release_without_the_merge_still_fails_and_names_the_tag(tmp_path, monkeypatch):
+    fx = Fixture(tmp_path, monkeypatch)
+    fx.point(NEWER, fx.c)
+    clock = StepClock(monkeypatch)
+    calls = Calls(monkeypatch, clock)
+
+    posted = run_main(tmp_path, monkeypatch, payload_task(fx))
+
+    assert posted[0]["ok"] is False
+    error = posted[0]["error"]
+    assert error.startswith(
+        f"release {TAG} did not go live: the 60s wait ran out with last-good-tag still on another version ({NEWER})"
+    )
+    assert clock.now == 60
+    assert calls.smoke == [] and calls.agent == []
+    fx.assert_last_good_untouched()
+
+
+def test_without_a_merge_sha_a_newer_release_on_top_is_not_live(tmp_path, monkeypatch):
+    fx = Fixture(tmp_path, monkeypatch)
+    fx.point(NEWER, fx.b)
+    calls = git_calls(monkeypatch)
+    StepClock(monkeypatch)
+
+    result = wait_for_release(TAG, str(fx.state), 60, repo=REPO)
+
+    assert result.outcome == "expired"
+    assert calls == [], "no merge to check: exact tag match only"
+    fx.assert_last_good_untouched()
+
+
+@pytest.mark.parametrize("case", ["missing-commit-fetch-fails", "ancestry-check-times-out", "hub-missing"])
+def test_an_ancestry_check_that_cannot_run_fails_closed(tmp_path, monkeypatch, case):
+    fx = Fixture(tmp_path, monkeypatch)
+    fx.point(NEWER, MISSING_SHA if case == "missing-commit-fetch-fails" else fx.b)
+    calls = git_calls(monkeypatch, fail_fetch=True)
+    nohub = tmp_path / "nohub"
+    if case == "ancestry-check-times-out":
+
+        def hangs(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, step_agent.DEPLOY_GIT_TIMEOUT_S)
+
+        monkeypatch.setattr(subprocess, "run", hangs)
+    elif case == "hub-missing":
+        monkeypatch.setattr(step_agent.workspaces, "hub_path", lambda repo: nohub)
+    StepClock(monkeypatch)
+
+    result = wait_for_release(TAG, str(fx.state), 30, merge_sha=fx.a, repo=REPO)
+
+    assert result.outcome == "expired"
+    assert result.detail.endswith(f"({NEWER})")
+    fx.assert_last_good_untouched()
+    if case == "missing-commit-fetch-fails":
+        assert [args for args in calls if args[0] == "fetch"] == [("fetch", "--quiet", "origin")], "fetched once"
+    if case == "hub-missing":
+        assert calls == [] and not nohub.exists(), "no git ran and no hub directory was left behind"

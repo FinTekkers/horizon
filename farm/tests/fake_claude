@@ -33,10 +33,10 @@ if os.environ.get("FAKE_CLAUDE_ENVELOPE"):
     print(json.dumps(envelope))
     sys.exit(1 if envelope.get("is_error") else 0)
 
-# WhatsApp concierge role: map trigger phrases in the message to the
+# Project agent role (concierge.md): map trigger phrases in the message to the
 # concierge JSON contract (including a disallowed action, for the
 # gate-bypass drop test).
-if "WhatsApp concierge" in sys_prompt:
+if "You are the project agent for Horizon" in sys_prompt:
     import re
 
     m = re.search(r'WhatsApp message from [^:]*: "(.*?)"', prompt, re.S)

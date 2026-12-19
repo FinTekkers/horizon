@@ -86,6 +86,12 @@ def step_agent_git_bytes(ws: Path, *args: str, check: bool = True, input: bytes 
     return result.stdout
 
 
+def deploy_wait_git(hub: Path, *args: str, timeout: float) -> subprocess.CompletedProcess:
+    """HZ-1072: the Deploy step's ancestry check in the hub; the caller reads
+    the return code and fails closed on anything but 0."""
+    return subprocess.run(["git", "-C", str(hub), *args], capture_output=True, timeout=timeout, check=False)
+
+
 # ---- premerge ----
 
 

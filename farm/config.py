@@ -87,7 +87,7 @@ MAX_TURNS = int(os.environ.get("FARM_MAX_TURNS", "8"))
 
 # Stripped at the tmux seam (farm/tmux_mgr.py). An agent has no use for the
 # farm's own agent-concurrency cap.
-AGENT_NEVER_NEEDS = frozenset({"FARM_MAX_EPHEMERAL", "FARM_EXPRESS_SLOTS"})
+AGENT_NEVER_NEEDS = frozenset({"FARM_MAX_EPHEMERAL", "FARM_EXPRESS_SLOTS", "FARM_PM_LANE_CAP"})
 
 # Stripped one layer deeper, at the subprocess that runs the checked repo's
 # tests (farm/checks.py). FARM_MAX_CONCURRENT_CHECKS deliberately is NOT in
@@ -98,6 +98,7 @@ CHECK_SUBPROCESS_SCRUB = frozenset(
     {
         "FARM_MAX_EPHEMERAL",
         "FARM_EXPRESS_SLOTS",  # HZ-477: farmd's express slot count
+        "FARM_PM_LANE_CAP",  # HZ-1049: farmd's PM-lane cap
         "FARM_MAX_CONCURRENT_CHECKS",
         # HZ-249: the dependency cache's settings, for the same reason — the
         # checked repo's own suite asserts their defaults.
@@ -257,6 +258,18 @@ def default_provider():
 # the streaming tests point this at farm/tests/fake_muse, which plays a
 # scripted JSONL event stream (HZ-489).
 FARM_MUSE_BIN = os.environ.get("FARM_MUSE_BIN", "muse")
+
+
+# HZ-1047: where the Muse CLI writes its per-session logs, which hold each
+# model call's token usage (docs/providers/muse-code.md, "session usage log").
+# Read at call time like knowledge_dir(), so tests can point it at a temp dir.
+# The farm only ever reads these logs.
+def muse_sessions_dir() -> Path:
+    override = os.environ.get("FARM_MUSE_SESSIONS_DIR")
+    if override:
+        return Path(override)
+    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(data_home) / "muse" / "sessions"
 
 # ---- Project agent (HZ-1053) ----
 # farmd launches and supervises the project agent (the farm-concierge-_shared
