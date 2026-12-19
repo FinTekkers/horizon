@@ -25,12 +25,11 @@ const store = await import('../src/store.js')
 const orchestrator = await import('../src/orchestrator.js')
 const { snapshot } = await import('../src/app.js')
 const deployDrain = await import('../src/deployDrain.js')
-const { DEPLOY_STEP_INDEX, IMPLEMENT_STEP_INDEX, STEPS } = await import('../../domain/js/lifecycle.js')
+const { DEPLOY_STEP_INDEX, IMPLEMENT_STEP_INDEX, stepIndexOf } = await import('../../domain/js/lifecycle.js')
 // HZ-1075: `farm` steps (implement, review) survive the restart, so the drain
 // waits only for PM-lane steps among these.
-const pmStep = (label) => STEPS.findIndex((s) => s.runsIn === 'pm' && s.label === label)
-const OUTCOME_STEP_INDEX = pmStep('Define the outcome')
-const SUMMARIZE_STEP_INDEX = pmStep('Summarize reviews & recommend')
+const OUTCOME_STEP_INDEX = stepIndexOf('change.define-outcome')
+const SUMMARIZE_STEP_INDEX = stepIndexOf('change.summarize-reviews')
 const { sqlTime } = await import('../src/sqlTime.js')
 
 store.purgeDemoItems()
