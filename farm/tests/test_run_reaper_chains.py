@@ -68,7 +68,9 @@ def test_a_check_past_its_time_limit_leaves_no_worker_browser_or_server(procs, c
     port = free_port()
     out = tmp_path / "leak.json"
     monkeypatch.setenv("FARM_CHECK_CMD", f"{sys.executable} {LEAKY_CHECK} {out} {procs.app} {port} {WORKER}")
-    monkeypatch.setenv("FARM_CHECK_TIMEOUT_S", "25")
+    # HZ-1073: 6 s, not 25. The fixture writes its pids as soon as the
+    # worker's Chromium is up (a second or two); the rest is the hang.
+    monkeypatch.setenv("FARM_CHECK_TIMEOUT_S", "6")
 
     with pytest.raises(CheckFailure) as failure:
         checks.run_checks(procs.app, log=lambda _: None)

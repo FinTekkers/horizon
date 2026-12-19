@@ -68,15 +68,17 @@ chmod +x "$STUBS"/*
 #   hang-interrupt  like `one`, but the interrupt request never answers
 #   echo500         every request gets a 500 whose body echoes the headers
 # HZ-321, agent steps (no gate runs; HZ-T3's implement step):
-#   step-clears          HZ-T3 is listed for about 1s after begin, then not
+#   step-clears          HZ-T3 is listed for about 0.3s after begin, then not
 #   step-forever         HZ-T3 is listed forever; its interrupt saves a checkpoint
 #   step-ckpt-failed     like step-forever, but the checkpoint reports failed
 #   step-hang-interrupt  like step-forever, but the interrupt never answers
 # HZ-469, a surviving step (US-225, FinTekkers, survives: true, listed forever)
 # next to one that is lost (HZ-T4, Horizon):
-#   step-mixed           HZ-T4 (survives: false) is listed for about 2s, then not
+#   step-mixed           HZ-T4 (survives: false) is listed for about 0.6s, then not
 #   step-mixed-forever   HZ-T4 (survives: false) is listed forever
-#   step-nofield         HZ-T4 has no `survives` field, listed for about 2s
+#   step-nofield         HZ-T4 has no `survives` field, listed for about 0.6s
+# HZ-1073: hold times and the waits below are short (well under a second)
+# so the suite spends no time sleeping; each still spans several 0.2s polls.
 cat >"$WORK/stub-drain.mjs" <<'EOF'
 import http from 'node:http'
 import { appendFileSync, writeFileSync } from 'node:fs'
@@ -95,9 +97,9 @@ const listedSteps = () => {
   if (!stepScenario) return undefined
   if (mixedScenario) {
     const b = scenario === 'step-nofield' ? BNoField : B
-    return scenario !== 'step-mixed-forever' && Date.now() - beganAt >= 2000 ? [A] : [A, b]
+    return scenario !== 'step-mixed-forever' && Date.now() - beganAt >= 600 ? [A] : [A, b]
   }
-  if (scenario === 'step-clears') return Date.now() - beganAt < 1000 ? [T3] : []
+  if (scenario === 'step-clears') return Date.now() - beganAt < 300 ? [T3] : []
   return [T3]
 }
 let polls = 0
@@ -212,7 +214,7 @@ restart_ts() { awk '$2 == "restart" && $3 == "horizon-server-test" { print $1; e
   base="$(mktemp -d -p "$WORK")"
   setup_repo "$base"
   start_stub clears "$base/drain.log" s3cret
-  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=1 HORIZON_DEPLOY_DRAIN_TIMEOUT_S=30
+  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.3 HORIZON_DEPLOY_DRAIN_TIMEOUT_S=30
   code=$?
   last_listed="$(awk '$2 == "GET" && /running=1/ { t = $1 } END { print t }' "$base/drain.log")"
   cleared="$(awk '$2 == "GET" && /running=0/ { print $1; exit }' "$base/drain.log")"
@@ -221,7 +223,7 @@ restart_ts() { awk '$2 == "restart" && $3 == "horizon-server-test" { print $1; e
   expect "M1: the run was listed for 2 polls, then cleared" [ "$(grep -c 'GET .*running=1' "$base/drain.log")" -eq 2 ]
   expect "M1: no restart while the run was listed" lt "$last_listed" "$restarted"
   expect "M1: restart only after the run cleared" lt "$cleared" "$restarted"
-  expect "M1: restart within 1 poll + 1s of the run clearing ($cleared -> $restarted)" lt "$restarted" "$(awk -v c="$cleared" 'BEGIN { printf "%.3f", c + 2 }')"
+  expect "M1: restart within 1 poll + 1s of the run clearing ($cleared -> $restarted)" lt "$restarted" "$(awk -v c="$cleared" 'BEGIN { printf "%.3f", c + 0.3 + 1 }')"
   expect "M1: the drain authenticated with the farm secret" bash -c "! grep -q 'auth=bad' '$base/drain.log'"
   expect "M1: nothing was interrupted" bash -c "! grep -q '/interrupt' '$base/drain.log'"
 }
@@ -231,11 +233,11 @@ restart_ts() { awk '$2 == "restart" && $3 == "horizon-server-test" { print $1; e
   base="$(mktemp -d -p "$WORK")"
   setup_repo "$base"
   start_stub mixed "$base/drain.log" s3cret
-  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.5 HORIZON_DEPLOY_DRAIN_TIMEOUT_S=2
+  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_TIMEOUT_S=1
   code=$?
   log="$base/state/self-deploy.log"
   expect "M2: deploy succeeds after a timed-out drain" [ "$code" -eq 0 ]
-  expect "M2: log names both runs waited for" grep -q 'DRAIN waiting up to 2s for 2 run(s): HZ-T1 premerge, HZ-T2 resolve' "$log"
+  expect "M2: log names both runs waited for" grep -q 'DRAIN waiting up to 1s for 2 run(s): HZ-T1 premerge, HZ-T2 resolve' "$log"
   expect "M2: log says HZ-T1 finished" grep -q 'DRAIN finished: HZ-T1 premerge$' "$log"
   expect "M2: log says HZ-T2 timed out and was interrupted" grep -q 'DRAIN timed out: HZ-T2 resolve — interrupted (server restarted for deploy)$' "$log"
   expect "M3: only the run still going was sent to interrupt" grep -q '/interrupt auth=ok {"runs":\[{"itemId":"HZ-T2","kind":"resolve"}\]}' "$base/drain.log"
@@ -270,8 +272,8 @@ for scenario in hang hang-interrupt down; do
     start_stub "$scenario" "$base/drain.log" s3cret
   fi
   started=$SECONDS
-  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_TIMEOUT_S=1 \
-    HORIZON_DEPLOY_DRAIN_REQUEST_TIMEOUT_S=1 HORIZON_DEPLOY_DRAIN_INTERRUPT_TIMEOUT_S=1
+  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_TIMEOUT_S=0.5 \
+    HORIZON_DEPLOY_DRAIN_REQUEST_TIMEOUT_S=0.5 HORIZON_DEPLOY_DRAIN_INTERRUPT_TIMEOUT_S=0.5
   code=$?
   took=$((SECONDS - started))
   expect "G2 $scenario: deploy succeeds" [ "$code" -eq 0 ]
@@ -279,8 +281,8 @@ for scenario in hang hang-interrupt down; do
   expect "G2 $scenario: restart still runs" [ -n "$(restart_ts "$base")" ]
   expect "G2 $scenario: bounded by the wait plus the request timeouts (took ${took}s)" [ "$took" -lt 20 ]
   case "$scenario" in
-    hang) reason='could not reach the server (no response within 1s)' ;;
-    hang-interrupt) reason='interrupt failed (no response within 1s)' ;;
+    hang) reason='could not reach the server (no response within 0.5s)' ;;
+    hang-interrupt) reason='interrupt failed (no response within 0.5s)' ;;
     down) reason='could not reach the server (ECONNREFUSED)' ;;
   esac
   expect "G2 $scenario: the skip says why: $reason" grep -qF "DRAIN skipped: $reason" "$base/state/self-deploy.log"
@@ -304,7 +306,7 @@ for scenario in echo500 mixed; do
   base="$(mktemp -d -p "$WORK")"
   setup_repo "$base"
   start_stub "$scenario" "$base/drain.log" sekrit-farm-HZ250
-  run_deploy "$base" "$url" HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_TIMEOUT_S=1 \
+  run_deploy "$base" "$url" HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_TIMEOUT_S=0.5 \
     FARM_SHARED_SECRET=sekrit-farm-HZ250 GITHUB_TOKEN=ghp-SENTINEL-HZ250 GITHUB_WEBHOOK_SECRET=whsec-SENTINEL-HZ250
   log="$base/state/self-deploy.log"
   expect "G10 $scenario: the drain ran" grep -q 'DRAIN ' "$log"
@@ -352,7 +354,7 @@ done
   base="$(mktemp -d -p "$WORK")"
   setup_repo "$base"
   start_stub step-forever "$base/drain.log" sekrit-farm-HZ321
-  run_deploy "$base" "$url" HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_STEP_TIMEOUT_S=1 \
+  run_deploy "$base" "$url" HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_STEP_TIMEOUT_S=0.5 \
     HORIZON_DEPLOY_DRAIN_REQUEST_TIMEOUT_S=1 HORIZON_DEPLOY_DRAIN_INTERRUPT_TIMEOUT_S=1 \
     FARM_SHARED_SECRET=sekrit-farm-HZ321 GITHUB_TOKEN=ghp-SENTINEL-HZ321
   code=$?
@@ -360,8 +362,8 @@ done
   began="$(awk '$2 == "POST" && $3 !~ /interrupt/ { print $1; exit }' "$base/drain.log")"
   interrupt_at="$(awk '/\/interrupt/ { print $1; exit }' "$base/drain.log")"
   restarted="$(restart_ts "$base")"
-  # The wait (1s) + one status request (1s) + the step interrupt (1s), plus 1s of slack for the script.
-  bound="$(awk -v b="$began" 'BEGIN { printf "%.3f", b + 1 + 1 + 1 + 1 }')"
+  # The wait (0.5s) + one status request (1s) + the step interrupt (1s), plus 1s of slack for the script.
+  bound="$(awk -v b="$began" 'BEGIN { printf "%.3f", b + 0.5 + 1 + 1 + 1 }')"
   expect "S2: deploy succeeds after a timed-out step drain" [ "$code" -eq 0 ]
   expect "S2: exactly one interrupt call, for the step only" \
     [ "$(grep -c '/interrupt auth=ok {"runs":\[\],"steps":\[{"runId":77}\]}' "$base/drain.log")" -eq 1 ]
@@ -396,14 +398,14 @@ for scenario in step-ckpt-failed step-hang-interrupt; do
   setup_repo "$base"
   start_stub "$scenario" "$base/drain.log" s3cret
   started=$SECONDS
-  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_STEP_TIMEOUT_S=1 \
-    HORIZON_DEPLOY_DRAIN_REQUEST_TIMEOUT_S=1 HORIZON_DEPLOY_DRAIN_INTERRUPT_TIMEOUT_S=1
+  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_STEP_TIMEOUT_S=0.5 \
+    HORIZON_DEPLOY_DRAIN_REQUEST_TIMEOUT_S=1 HORIZON_DEPLOY_DRAIN_INTERRUPT_TIMEOUT_S=0.5
   code=$?
   took=$((SECONDS - started))
   log="$base/state/self-deploy.log"
   case "$scenario" in
     step-ckpt-failed) why='failed' ;;
-    step-hang-interrupt) why='no response within 1s' ;;
+    step-hang-interrupt) why='no response within 0.5s' ;;
   esac
   expect "S4 $scenario: deploy succeeds" [ "$code" -eq 0 ]
   expect "S4 $scenario: logs DRAIN timed out for the step" grep -q 'DRAIN timed out: HZ-T3 implement' "$log"
@@ -444,7 +446,7 @@ done
   base="$(mktemp -d -p "$WORK")"
   setup_repo "$base"
   start_stub step-mixed-forever "$base/drain.log" s3cret
-  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_STEP_TIMEOUT_S=1 \
+  run_deploy "$base" "$url" FARM_SHARED_SECRET=s3cret HORIZON_DEPLOY_DRAIN_POLL_S=0.2 HORIZON_DEPLOY_DRAIN_STEP_TIMEOUT_S=0.5 \
     HORIZON_DEPLOY_DRAIN_REQUEST_TIMEOUT_S=1 HORIZON_DEPLOY_DRAIN_INTERRUPT_TIMEOUT_S=1
   code=$?
   log="$base/state/self-deploy.log"
