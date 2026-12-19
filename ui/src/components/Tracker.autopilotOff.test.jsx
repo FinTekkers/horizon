@@ -246,25 +246,64 @@ for (const mode of ['shadow', 'off']) {
 }
 
 // HO-900: the repo's backend comes from the per-repo setting the projects carry
-// (GET /api/projects' repos[].backend), never from the item.
+// (GET /api/projects' repos[].backend). HZ-1049: the item's own `backend`
+// (work_item.backend) wins when the view carries it, so a Task-backed item
+// keeps its box while the projects' links are still loading.
 const projectsWith = (repo, backend) => [{ id: 1, name: 'FinTekkers', repos: [{ repo, backend }] }]
 const SL_REASON = /not available on sl items/
 const noBox = (view, item) => view.queryByRole('checkbox', { name: `Turn off Autopilot for ${item.id}` })
+const offNote = (view) => view.container.querySelector('.autopilot-off-note:not(.autopilot-off-note--on)')
 
-test('an open sl item with no issue in an Autopilot-on project says why, shows no box, and sends nothing', () => {
-  const route = stubRoute(() => reply({ ok: true }))
-  const item = atAccept({ issue: null, repo: 'Org/local' })
+test('a Task-backed item in an Autopilot-on project shows the box; ticking posts to the route, with no sl reason', async () => {
+  const item = atAccept({ issue: null, repo: 'Org/local', backend: 'sl' })
   const view = open(item, projectsWith('Org/local', 'sl'))
-  expect(view.getByText(SL_REASON)).toBeTruthy()
-  expect(noBox(view, item)).toBeNull()
-  expect(route).not.toHaveBeenCalled()
+  expect(view.queryByText(SL_REASON)).toBeNull()
+  expect(box(view, item).checked).toBe(false)
+  const route = stubRoute(() => reply({ ok: true, autopilotOff: true, item: answered(item, true) }))
+
+  await click(box(view, item))
+
+  expect(route).toHaveBeenCalledTimes(1)
+  const [url, init] = route.mock.calls[0]
+  expect(url).toMatch(new RegExp(`/items/${item.id}/autopilot-off$`))
+  expect(JSON.parse(init.body)).toEqual({ off: true })
+  expect(init.headers['x-human-key']).toBeUndefined()
+  expect(box(view, item).checked).toBe(true)
+  expect(view.queryByText(SL_REASON)).toBeNull()
 })
 
-test('an sl item never shows a live box, even when it carries an issue number', () => {
-  const item = atAccept({ issue: 364, repo: 'Org/local' })
+test('a Task-backed item\'s off note has no GitHub label wording', () => {
+  const item = atAccept({ issue: null, repo: 'Org/local', backend: 'sl', autopilotOff: true })
   const view = open(item, projectsWith('Org/local', 'sl'))
+  const note = offNote(view).textContent
+  expect(note).toContain('Autopilot is off for this item.')
+  expect(note).toContain('Unticking it hands the gates back to Autopilot and needs your gate PIN.')
+  expect(note).not.toMatch(/label|GitHub|issue/i)
+})
+
+test('a GitHub item\'s off note keeps the label wording', () => {
+  const item = atAccept({ autopilotOff: true, backend: 'github' })
+  const view = open(item, projectsWith('FinTekkers/ledger-models', 'github'))
+  expect(offNote(view).textContent).toContain('autopilot-off label on the GitHub issue')
+})
+
+test('backend === null (projects not loaded): the item\'s own sl backend still shows the box', () => {
+  const item = atAccept({ issue: null, repo: 'Org/local', backend: 'sl' })
+  const view = open(item)
+  expect(box(view, item).checked).toBe(false)
+})
+
+test('backend === null and a view with no backend of its own: no issue means no box', () => {
+  const item = atAccept({ issue: null, repo: 'Org/local' })
+  const view = open(item)
   expect(noBox(view, item)).toBeNull()
-  expect(view.getByText(SL_REASON)).toBeTruthy()
+  expect(view.queryByText(SL_REASON)).toBeNull()
+})
+
+test('a view with no backend of its own falls back to the repo\'s sl setting', () => {
+  const item = atAccept({ issue: null, repo: 'Org/local' })
+  const view = open(item, projectsWith('Org/local', 'sl'))
+  expect(box(view, item).checked).toBe(false)
 })
 
 test('a github repo keeps the unticked box and shows no sl reason', () => {
