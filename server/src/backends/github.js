@@ -79,6 +79,7 @@ import {
   setAutopilotOffLabel,
   setBlobsForTest,
   setCompareForTest,
+  setIssueTitle,
   setMainHeadListener,
   setPrMergedListener,
   setPrStateForTest,
@@ -129,6 +130,8 @@ export const githubAdapters = Object.freeze({
     getSyncState,
     // HZ-921: the item's one Effort & cost stats comment.
     upsertStatsComment,
+    // HZ-1066: `<id>: <title>` on the issue Horizon filed.
+    setIssueTitle,
   }),
   // Pull requests.
   review: Object.freeze({

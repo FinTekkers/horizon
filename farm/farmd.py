@@ -3704,7 +3704,7 @@ async def images_pull(request: Request):
 
 # ---- HO-875: the sl backend's Tasks ----
 # Served by farmd, not by the Node server: the server's own /api/farm/* routes
-# are farmd's way IN to the server, while these four are the server's sl
+# are farmd's way IN to the server, while these five are the server's sl
 # Tracker adapter (server/src/backends/slTracker.js) calling OUT to farmd. The
 # request and response shapes are pinned by
 # farm/tests/fixtures/farm_tasks_contract.json, which the server's tests serve
@@ -3821,6 +3821,26 @@ async def tasks_close(number: int, request: Request):
         return JSONResponse({"error": "task_not_found"}, status_code=404)
     print(f"farmd: Task {number} on {repo} {'was already closed' if already else f'closed ({reason})'}", flush=True)
     return {"number": task["number"], "state": task["state"], "reason": reason, "already_closed": already}
+
+
+@app.post("/api/farm/tasks/{number}/title")
+async def tasks_retitle(number: int, request: Request):
+    """HZ-1066: set a Task's title, and only its title."""
+    refused = _tasks_refusal(request)
+    if refused:
+        return refused
+    body = await _tasks_body(request)
+    repo, title = body.get("repo"), body.get("title")
+    if not _task_repo(repo):
+        return JSONResponse({"error": "repo_required"}, status_code=400)
+    if not _task_text(title, required=True) or len(title) > 1000:
+        return JSONResponse({"error": "title_required"}, status_code=400)
+    try:
+        task = await asyncio.to_thread(TASK_DRIVER.retitle, repo, number, title)
+    except task_driver.TaskNotFound:
+        return JSONResponse({"error": "task_not_found"}, status_code=404)
+    print(f"farmd: Task {number} on {repo} retitled", flush=True)
+    return task
 
 
 @app.post("/internal/steps/checks")

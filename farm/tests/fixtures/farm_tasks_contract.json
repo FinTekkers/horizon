@@ -57,6 +57,37 @@
       "response": { "status": 404, "body": { "error": "task_not_found" } }
     },
     {
+      "name": "retitle changes the title only",
+      "request": { "method": "POST", "path": "/api/farm/tasks/1/title", "body": { "repo": "acme/sl-app", "title": "SL-1: Fixture task" } },
+      "response": { "status": 200, "body": { "number": 1, "url": "stub://acme/sl-app/tasks/1", "title": "SL-1: Fixture task", "body": "## Outcome\nIt works.", "labels": ["priority: medium"], "state": "closed" } }
+    },
+    {
+      "name": "retitle needs a title",
+      "request": { "method": "POST", "path": "/api/farm/tasks/1/title", "body": { "repo": "acme/sl-app", "title": "  " } },
+      "response": { "status": 400, "body": { "error": "title_required" } }
+    },
+    {
+      "name": "retitle needs a repo",
+      "request": { "method": "POST", "path": "/api/farm/tasks/1/title", "body": { "title": "SL-1: Fixture task" } },
+      "response": { "status": 400, "body": { "error": "repo_required" } }
+    },
+    {
+      "name": "retitle an unknown Task",
+      "request": { "method": "POST", "path": "/api/farm/tasks/99/title", "body": { "repo": "acme/sl-app", "title": "SL-99: Nope" } },
+      "response": { "status": 404, "body": { "error": "task_not_found" } }
+    },
+    {
+      "name": "retitle a Task in another repo",
+      "request": { "method": "POST", "path": "/api/farm/tasks/1/title", "body": { "repo": "acme/other", "title": "Nope" } },
+      "response": { "status": 404, "body": { "error": "task_not_found" } }
+    },
+    {
+      "name": "retitle with no secret",
+      "secret": false,
+      "request": { "method": "POST", "path": "/api/farm/tasks/1/title", "body": { "repo": "acme/sl-app", "title": "Sneaky" } },
+      "response": { "status": 401, "body": { "error": "unauthorized" } }
+    },
+    {
       "name": "no secret",
       "secret": false,
       "request": { "method": "POST", "path": "/api/farm/tasks", "body": { "repo": "acme/sl-app", "title": "Sneaky", "body": "", "labels": [], "idempotency_key": "item:sneaky" } },
