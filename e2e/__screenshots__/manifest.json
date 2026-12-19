@@ -1,0 +1,1023 @@
+{
+  "version": 1,
+  "runner": "farm/screenshot_runner.py@schema-1",
+  "shots": [
+    {
+      "screen": "layout-board",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1218,
+      "png": "layout-board--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "layout-board",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1136,
+      "png": "layout-board--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "layout-board",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 942,
+      "png": "layout-board--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "layout-board",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1006,
+      "png": "layout-board--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "layout-item-activity",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1026,
+      "png": "layout-item-activity--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "layout-item-badge",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1010,
+      "png": "layout-item-badge--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "layout-admin-tokens",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 868,
+      "png": "layout-admin-tokens--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "admin-sections",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 898,
+      "png": "admin-sections--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "admin-sections",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 889,
+      "png": "admin-sections--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "autopilot-off-card",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1176,
+      "png": "autopilot-off-card--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "autopilot-off-card",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1126,
+      "png": "autopilot-off-card--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "autopilot-off-item",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1033,
+      "png": "autopilot-off-item--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "autopilot-off-item",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1062,
+      "png": "autopilot-off-item--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "autopilot-off-approvals",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1154,
+      "png": "autopilot-off-approvals--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "autopilot-off-approvals",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1143,
+      "png": "autopilot-off-approvals--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-mock-agents",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1021,
+      "png": "journey-mock-agents--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-full-lifecycle",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1088,
+      "png": "journey-full-lifecycle--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-gates",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 985,
+      "png": "journey-gates--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-gate-key",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1026,
+      "png": "journey-gate-key--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-merge-conflict",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 945,
+      "png": "journey-merge-conflict--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-merge-resolved",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1008,
+      "png": "journey-merge-resolved--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-abandon",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 949,
+      "png": "journey-abandon--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-artifact-history",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 642,
+      "png": "journey-artifact-history--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-login-error",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 781,
+      "png": "journey-login-error--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-queued-work",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 954,
+      "png": "journey-queued-work--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-markdown",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1031,
+      "png": "journey-markdown--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-persona-picker",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 956,
+      "png": "journey-persona-picker--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-premerge-red",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 944,
+      "png": "journey-premerge-red--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-gate-blocked",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 976,
+      "png": "journey-gate-blocked--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-gate-running",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1150,
+      "png": "journey-gate-running--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-admin-projects",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 872,
+      "png": "journey-admin-projects--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-definitions",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 920,
+      "png": "journey-definitions--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-verify-fail",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 957,
+      "png": "journey-verify-fail--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-ran-ahead",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1063,
+      "png": "journey-ran-ahead--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-ran-ahead",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 976,
+      "png": "journey-ran-ahead--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-dependencies",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1006,
+      "png": "journey-dependencies--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-trivial-lane",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1010,
+      "png": "journey-trivial-lane--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-pause-reason",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1042,
+      "png": "journey-pause-reason--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-task-spawned",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 979,
+      "png": "journey-task-spawned--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-task-first",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 934,
+      "png": "journey-task-first--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-task-planning",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 967,
+      "png": "journey-task-planning--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-plan-items",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1059,
+      "png": "journey-plan-items--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-plan-items",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 952,
+      "png": "journey-plan-items--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-plan-filed",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1072,
+      "png": "journey-plan-filed--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-usage-limit",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1029,
+      "png": "journey-usage-limit--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-step-provider",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1023,
+      "png": "journey-step-provider--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-live-feed",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 947,
+      "png": "journey-live-feed--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-plan-pill",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 965,
+      "png": "journey-plan-pill--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-plan-pill",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 910,
+      "png": "journey-plan-pill--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-plan-board",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "timeout",
+      "durationMs": 30030,
+      "png": null,
+      "clipped": false
+    },
+    {
+      "screen": "journey-plan-board",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "timeout",
+      "durationMs": 30029,
+      "png": null,
+      "clipped": false
+    },
+    {
+      "screen": "asks-item-banner",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1225,
+      "png": "asks-item-banner--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-item-banner",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1123,
+      "png": "asks-item-banner--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-item-banner",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1027,
+      "png": "asks-item-banner--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-item-banner",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1033,
+      "png": "asks-item-banner--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-approvals",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1189,
+      "png": "asks-approvals--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-approvals",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1226,
+      "png": "asks-approvals--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-approvals",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1078,
+      "png": "asks-approvals--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-approvals",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 994,
+      "png": "asks-approvals--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-follow-ups",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 875,
+      "png": "asks-follow-ups--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-follow-ups",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 865,
+      "png": "asks-follow-ups--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-follow-ups",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 839,
+      "png": "asks-follow-ups--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "asks-follow-ups",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 849,
+      "png": "asks-follow-ups--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "design-gate",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1051,
+      "png": "design-gate--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "design-gate",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1036,
+      "png": "design-gate--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "design-gate",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 996,
+      "png": "design-gate--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "design-gate",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 992,
+      "png": "design-gate--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "design-gate-skipped",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1053,
+      "png": "design-gate-skipped--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "design-gate-skipped",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1074,
+      "png": "design-gate-skipped--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "design-gate-skipped",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1045,
+      "png": "design-gate-skipped--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "design-gate-skipped",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 997,
+      "png": "design-gate-skipped--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-final",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1216,
+      "png": "effort-cost-final--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-final",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1198,
+      "png": "effort-cost-final--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-final",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1175,
+      "png": "effort-cost-final--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-final",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1097,
+      "png": "effort-cost-final--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-closed",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1016,
+      "png": "effort-cost-closed--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-closed",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 972,
+      "png": "effort-cost-closed--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-closed",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 995,
+      "png": "effort-cost-closed--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-closed",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 914,
+      "png": "effort-cost-closed--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-unpriced",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1032,
+      "png": "effort-cost-unpriced--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-unpriced",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1042,
+      "png": "effort-cost-unpriced--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-unpriced",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1006,
+      "png": "effort-cost-unpriced--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "effort-cost-unpriced",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 999,
+      "png": "effort-cost-unpriced--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "attempts-timeline",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1048,
+      "png": "attempts-timeline--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "attempts-timeline",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1091,
+      "png": "attempts-timeline--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "attempts-timeline",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1048,
+      "png": "attempts-timeline--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "attempts-timeline",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1082,
+      "png": "attempts-timeline--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-farm-health",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1251,
+      "png": "journey-farm-health--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "journey-farm-health",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1145,
+      "png": "journey-farm-health--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "farm-health-design",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1183,
+      "png": "farm-health-design--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "farm-health-design",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1181,
+      "png": "farm-health-design--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "farm-health-design",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 1145,
+      "png": "farm-health-design--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "farm-health-design",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 1137,
+      "png": "farm-health-design--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-empty",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 838,
+      "png": "agent-empty--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-empty",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 849,
+      "png": "agent-empty--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-empty",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 857,
+      "png": "agent-empty--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-empty",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 863,
+      "png": "agent-empty--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-drafting",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 853,
+      "png": "agent-drafting--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-drafting",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 864,
+      "png": "agent-drafting--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-drafting",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 856,
+      "png": "agent-drafting--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-drafting",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 855,
+      "png": "agent-drafting--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-plan-created",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 938,
+      "png": "agent-plan-created--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-plan-created",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 920,
+      "png": "agent-plan-created--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-plan-created",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 849,
+      "png": "agent-plan-created--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-plan-created",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 840,
+      "png": "agent-plan-created--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-file-subset",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 918,
+      "png": "agent-file-subset--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-file-subset",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 909,
+      "png": "agent-file-subset--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-file-subset",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 827,
+      "png": "agent-file-subset--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-file-subset",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 888,
+      "png": "agent-file-subset--phone--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-change-set",
+      "viewport": "desktop",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 919,
+      "png": "agent-change-set--desktop--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-change-set",
+      "viewport": "desktop",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 932,
+      "png": "agent-change-set--desktop--dark.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-change-set",
+      "viewport": "phone",
+      "theme": "light",
+      "status": "ok",
+      "durationMs": 895,
+      "png": "agent-change-set--phone--light.png",
+      "clipped": false
+    },
+    {
+      "screen": "agent-change-set",
+      "viewport": "phone",
+      "theme": "dark",
+      "status": "ok",
+      "durationMs": 833,
+      "png": "agent-change-set--phone--dark.png",
+      "clipped": false
+    }
+  ]
+}
