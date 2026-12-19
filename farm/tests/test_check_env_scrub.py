@@ -142,6 +142,22 @@ def test_the_check_subprocess_sees_neither_capacity_variable(tmp_path, monkeypat
     assert "FARM_HOME" in names
 
 
+def test_the_check_subprocess_never_sees_the_pm_lane_cap(tmp_path, monkeypatch):
+    """HZ-1049: farmd's PM-lane cap is host tuning; the checked repo's own
+    suite asserts the unset default."""
+    monkeypatch.setenv("FARM_HOME", str(tmp_path))
+    monkeypatch.setenv("FARM_PM_LANE_CAP", "3")
+    assert "FARM_PM_LANE_CAP" not in checks._check_env()
+    out = tmp_path / "env.txt"
+    monkeypatch.setenv("FARM_CHECK_CMD", f"env > {out}")
+
+    checks.run_checks(tmp_path, log=lambda *_: None)
+
+    names = {line.split("=", 1)[0] for line in out.read_text().splitlines() if "=" in line}
+    assert "FARM_PM_LANE_CAP" not in names
+    assert "FARM_HOME" in names
+
+
 # ---- the deadlock this suite would otherwise cause ----
 
 NESTED = """

@@ -160,24 +160,23 @@ test('rearmFarmRuns arms the REMAINING execution budget, not a fresh grant, on r
   assert.equal(stepRun(runId).status, 'cancelled', 'still alive at 230ms — looks like a fresh grant, not the remaining budget')
 })
 
-test('rearmFarmRuns falls back to started_at (dispatch time) for a pre-migration row with no agent_started_at', async () => {
-  insertItem.run('T-6', 'Pre-migration active row', 'Medium', 4)
-  // Simulates a row that was already active before agent_started_at existed:
-  // NULL agent_started_at, but an old dispatch-time started_at. Must be
-  // treated as "possibly already executing" (execution budget from
-  // started_at), never as "never picked up" (the much longer queue budget).
-  const startedAt = new Date(Date.now() - 150).toISOString()
+test('rearmFarmRuns gives a still-queued row (no agent_started_at) what is left of the QUEUE budget, and fails it as never picked up', async () => {
+  insertItem.run('T-6', 'Queued across a restart', 'Medium', 4)
+  // Dispatched 400ms ago and never started: past the 300ms execution budget,
+  // inside the 600ms queue budget. The old fallback armed the execution
+  // budget from dispatch and failed it at once as "step timed out" (19 Dec:
+  // a deploy restart did that to 20 queued items).
+  const startedAt = new Date(Date.now() - 400).toISOString()
   const runId = activeStepRunRow('T-6', { stepIndex: 4, agentStartedAt: null, startedAt })
 
   orchestrator.rearmFarmRuns()
   await wait(80)
-  assert.equal(stepRun(runId).status, 'active', 'died far too early for a ~150ms remaining budget')
-  await wait(150) // 230ms after rearm: the 600ms queue budget would still be alive here — proving the bug is fixed
-  assert.equal(
-    stepRun(runId).status,
-    'cancelled',
-    'still alive at 230ms — treated the pre-migration row as freshly queued instead of already executing',
-  )
+  assert.equal(stepRun(runId).status, 'active', 'a queued row must keep its remaining queue budget (~200ms), not be timed out')
+  await wait(250) // ~330ms after rearm: past the ~200ms of queue budget left
+  const run = stepRun(runId)
+  assert.equal(run.status, 'cancelled', 'still alive past the remaining queue budget')
+  assert.match(run.output, /^FAILED: step was never picked up by the farm/)
+  orchestrator.cancel('T-6') // clear the auto-retried run's own queue watchdog so the process can exit
 })
 
 // ---- implement-step allowance stays distinct from the queue watchdog ----

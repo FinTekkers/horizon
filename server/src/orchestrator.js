@@ -2789,13 +2789,14 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
 
   // HZ-358: a repo marked 'no deploy' with no target has nothing to ship. No
   // release, no farm run: step 14 completes here as "not deployed". A tag
-  // left by an earlier attempt is cleared so gate 15 shows none.
+  // left by an earlier attempt is cleared so gate 15 shows none. HZ-1047: no
+  // agent ran, so its usage is zero, labelled non-agent.
   const skip = stepIndex === DEPLOY_STEP_INDEX ? deploySkipReason(item) : null
   if (skip) {
     clearReleaseFields(id)
     return completeFarmRun(runId, {
       summary: skip,
-      artifacts: { artifact_md: deploySkipArtifact(item), verdict: { verdict: 'pass' } },
+      artifacts: { artifact_md: deploySkipArtifact(item), verdict: { verdict: 'pass' }, usage: { agent_run: false } },
     })
   }
 
@@ -2837,7 +2838,7 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
     // HZ-333: a deploy queue batch already published and deployed this
     // item's release; the wait bound counts from that deploy's start.
     releaseFields = { release_tag: shipped.tag, release_url: shipped.release_url }
-    deployWait = deployWaitFor(item.repo, { startedAt: shipped.startedAtMs, tag: shipped.tag })
+    deployWait = deployWaitFor(item.repo, { startedAt: shipped.startedAtMs, tag: shipped.tag, mergeSha: shipped.merge_sha })
   } else if (stepIndex === DEPLOY_STEP_INDEX && hasGithubIssue(item)) {
     try {
       const release = await forRepo(item.repo).vcs.createDeployRelease(item)
@@ -3536,6 +3537,20 @@ function remainingExecutionMs(run, budget, checksMs = run.checks_ms || 0) {
 // opened at checksStartedAt.
 function remainingChecksPauseMs(checksStartedAt) {
   return Math.max(0, FARM_CHECKS_PAUSE_MAX_MS - (Date.now() - new Date(checksStartedAt).getTime()))
+}
+
+// What is left of the queue watchdog for a run still waiting to be picked
+// up, counted from dispatch (started_at).
+function remainingQueueMs(run) {
+  return Math.max(0, FARM_QUEUE_TIMEOUT_MS - (Date.now() - new Date(run.started_at).getTime()))
+}
+
+function armQueueTimer(runId, ms) {
+  // HZ-378: unref'd like every other run watchdog.
+  timers[runId] = setTimeout(
+    () => failFarmRun(runId, 'step was never picked up by the farm', REASON.NEVER_PICKED_UP),
+    ms,
+  ).unref()
 }
 
 function armStepTimer(runId, ms) {
@@ -5888,20 +5903,20 @@ export function rearmFarmRuns() {
     // restarts horizon-server directly) must not reset a long implement
     // step's ceiling back to full duration every time it happens (HZ-57).
     //
-    // agent_started_at NULL: either genuinely still queued, or an active row
-    // from before this column existed — a step already executing when this
-    // fix deploys never gets a (now unreachable) late /started call, so it
-    // would look indistinguishable from "never picked up". Fall back to
-    // started_at (dispatch time) with the full execution budget rather than
-    // the shorter queue budget: the pre-migration case must not be killed
-    // right after the very deploy meant to stop premature cancellation. The
-    // cost is a genuinely-still-queued step gets a more generous — but still
-    // bounded — window than usual on a restart.
+    // agent_started_at NULL: still queued; the farm never confirmed a launch
+    // (POST .../started). Arm what is left of the QUEUE budget, counted from
+    // dispatch, with the queue watchdog's own failure. Arming the execution
+    // budget from dispatch instead (the HZ-57 fallback for rows active
+    // before agent_started_at existed) failed every step queued longer than
+    // it as "step timed out" the moment a deploy restarted the server: 20
+    // queued items on 19 Dec.
     //
     // HZ-458: time spent in the farm's checks (checks_ms) is not counted, and
     // a run restarted mid-check stays paused: only the backstop is armed.
     const budget = executionBudgetFor(run.step_index)
-    if (budget != null) {
+    if (budget != null && !run.agent_started_at) {
+      armQueueTimer(run.id, remainingQueueMs(run))
+    } else if (budget != null) {
       armStepTimer(run.id, run.checks_started_at ? remainingChecksPauseMs(run.checks_started_at) : remainingExecutionMs(run, budget))
     }
     // Re-key removed the free busy-mutex side effect timers[item_id] used to

@@ -455,6 +455,7 @@ def test_farmd_side_claim_overhead_over_20_pm_dispatches(farm, fake_tmux, capsys
 
 def test_farm_status_counts_the_pm_lane_separately(farm, fake_tmux, monkeypatch, tmp_path):
     monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
+    monkeypatch.setattr(farmd, "PM_LANE_CAP", 1)
     fake_tmux.sessions.update({"farm-run-hz-1-s9-a1", "farm-run-hz-2-s4-a1", "farm-run-hz-3-s4-a1"})
 
     body = client.get("/farm/status").json()
@@ -464,6 +465,15 @@ def test_farm_status_counts_the_pm_lane_separately(farm, fake_tmux, monkeypatch,
     assert body["agents"] == {"limit": farmd.MAX_EPHEMERAL, "busy": 2}
     assert body["pm_agents"] == {"limit": 1, "busy": 1}
     assert body["express"] == {"limit": farmd.FARM_EXPRESS_SLOTS, "busy": 0}
+
+
+def test_farm_status_reports_the_configured_pm_lane_cap(farm, fake_tmux, monkeypatch, tmp_path):
+    """HZ-1049: pm_agents.limit is FARM_PM_LANE_CAP, not a fixed 1."""
+    monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
+    monkeypatch.setattr(farmd, "PM_LANE_CAP", 3)
+    fake_tmux.sessions.update({"farm-run-hz-1-s9-a1", "farm-run-hz-2-s1-a1"})
+
+    assert client.get("/farm/status").json()["pm_agents"] == {"limit": 3, "busy": 2}
 
 
 # ---- guardrail: rejected PM inputs at the farmd boundary (QA R4) ----
@@ -509,6 +519,37 @@ def test_unusable_pm_files_are_never_launched_and_are_reported_once_past_the_gra
 
 
 # ---- guardrail: the PM lane keeps its limit of 1 ----
+
+
+# ---- HZ-1049: FARM_PM_LANE_CAP ----
+
+
+@pytest.mark.parametrize("raw", [None, "", "0", "-2", "abc"])
+def test_pm_lane_cap_falls_back_to_one(raw, capsys):
+    assert farmd._pm_lane_cap(raw) == 1
+    lines = capsys.readouterr().err.splitlines()
+    if raw is None:
+        assert lines == []
+    else:
+        assert lines == [f"farmd: FARM_PM_LANE_CAP={raw!r} is not a positive integer; using 1"]
+
+
+def test_pm_lane_cap_uses_a_positive_integer(capsys):
+    assert farmd._pm_lane_cap("3") == 3
+    assert capsys.readouterr().err == ""
+
+
+def test_a_cap_of_three_launches_three_continuations_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(farmd, "PM_LANE_CAP", 3)
+    paths = []
+    for i, step_index in enumerate([0, 0, 9, 0, 1]):  # two continuations, three first steps
+        path = write_json(tmp_path / f"{i}.json", make_task(i, item_id=f"hz-{i}", step_index=step_index, label="x"))
+        os.utime(path, (1000 + i, 1000 + i))
+        paths.append(path)
+
+    assert farmd._select_pm_dispatchable(paths, []) == ([paths[2], paths[4], paths[0]], [])
+    live = ["farm-run-hz-8-s9-a1", "farm-run-hz-9-s2-a1", "farm-run-hz-7-s11-a1"]
+    assert farmd._select_pm_dispatchable(paths, live) == ([paths[2]], [])
 
 
 def test_lane_busy_splits_live_sessions_by_lane():

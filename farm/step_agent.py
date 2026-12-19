@@ -83,6 +83,7 @@ from . import (
     task_job,
     verify_evidence,
     visual_page,
+    workspaces,
 )
 from .checks import HEADLINE_PREFIX, CheckFailure, redact, run_checks, scrub, secret_values
 from .config import FARM_PORT, ITEM_LOCK_WAIT_S, MAX_TURNS, STEP_TIMEOUT_S, WEB_GUIDANCE_DIR
@@ -93,6 +94,7 @@ from .personas import compose_role, persona_agent, project_overlay, provider_for
 from .read_only_guard import ReadOnlyViolation
 from .rules import render_rules_section
 from .vcs.git import step_agent_git as git
+from .vcs.git import deploy_wait_git
 from .vcs.git import step_agent_git_bytes as git_bytes
 from .workspaces import ItemBusy, checkout_detached, default_branch, ensure_item_worktree, ensure_tenant_hub, hub_lock, item_lock, tenant_task_clone_path
 
@@ -596,7 +598,9 @@ def _login_env_line(path) -> str:
     return f"  test login: checks and the smoke check get these variables from a host file: {shown}. You never see the values."
 
 
-def build_prompt(task: dict) -> str:
+def build_prompt(task: dict, *, live: str | None = None) -> str:
+    """`live` (HZ-1072): the newer live release that contains the item's
+    merge, when it is not the item's own release."""
     item, step = task["item"], task["step"]
     lines = [
         f"Work item {item['id']}: {item['title']}",
@@ -618,6 +622,8 @@ def build_prompt(task: dict) -> str:
         )
     if item.get("release_tag"):
         lines.append(f"  release: {item['release_tag']}  ({item.get('release_url') or 'no url'}) — already published")
+    if live:
+        lines.append(f"  live: {live} — the version to check")
     login_line = _login_env_line(task.get("test_env_file"))
     if login_line:
         lines.append(login_line)
@@ -2813,6 +2819,12 @@ def run_grpc_health_check(health_url: str) -> tuple[str, str]:
 # fails with the deploy log's tail if the log records DEPLOY FAILED for it or
 # the wait runs out. Read-only: it never runs a deploy script or writes the
 # state dir.
+#
+# HZ-1072: a newer release can go live right after the item's own and move
+# last-good-tag on (18 Dec: a manual release one second after HZ-1054's). When
+# the server sends the item's merge commit, the release also counts as live
+# once last-good-tag's commit has that merge as a git ancestor in the hub.
+# Anything that cannot be checked counts as not contained.
 
 DEFAULT_DEPLOY_WAIT_S = 1200
 # A hard cap, so no payload can make the wait unbounded.
@@ -2824,11 +2836,16 @@ DEPLOY_LOG_TAIL_LINES = 20
 DEPLOY_LOG_LINE_MAX_CHARS = 160
 # Fits inside ERROR_MAX_CHARS with the reason in front of it.
 DEPLOY_LOG_TAIL_MAX_CHARS = 1500
+DEPLOY_GIT_TIMEOUT_S = 30
+DEPLOY_FETCH_TIMEOUT_S = 60
+# A commit name, never an option: anything else is not checked.
+_COMMIT_SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 
 
 class ReleaseWait(NamedTuple):
     outcome: str  # "live", "failed" or "expired"
     detail: str
+    live_tag: str | None = None  # the tag last-good-tag names, when live
 
 
 class DeployNotLiveError(RuntimeError):
@@ -2847,16 +2864,52 @@ def deploy_wait_bound(value) -> float:
     return min(seconds, DEPLOY_WAIT_MAX_S)
 
 
-def _release_is_live(tag: str, state_dir: Path) -> bool:
-    """last-good-tag reads `refs/tags/<tag>:<commit>`. Exact match only — a
-    missing, unreadable or empty file, origin/main, or a neighbouring tag
-    (deploy-hz-10, deploy-hz-1-2 for deploy-hz-1) is not live."""
+def _last_good(state_dir: Path) -> tuple[str, str] | None:
+    """last-good-tag reads `refs/tags/<tag>:<commit>`: (tag, commit), the
+    commit "" when the line has none. None when the file is missing,
+    unreadable or empty."""
     try:
         content = (state_dir / "last-good-tag").read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
+        return None
+    ref, _, commit = content.partition(":")
+    live_tag = ref.strip().removeprefix("refs/tags/")
+    return (live_tag, commit.strip()) if live_tag else None
+
+
+def _merge_in_live_commit(repo: str | None, merge_sha: str, live_commit: str, fetched: set[str]) -> bool:
+    """HZ-1072: True only when `git merge-base --is-ancestor <merge> <live>`
+    exits 0 in the repo's hub. A missing commit is fetched once per live
+    commit; a missing hub, a commit still missing, a git error or a timeout
+    is False. Never tag order or time."""
+    if not repo or not _COMMIT_SHA.fullmatch(merge_sha) or not _COMMIT_SHA.fullmatch(live_commit):
         return False
-    ref = content.split(":", 1)[0].strip()
-    return ref.removeprefix("refs/tags/") == tag
+    hub = workspaces.hub_path(repo)
+    # Before hub_lock, whose mkdir would leave a bogus hub behind.
+    if not (hub / ".git").exists():
+        return False
+
+    def present() -> bool:
+        return all(
+            deploy_wait_git(hub, "cat-file", "-e", f"{sha}^{{commit}}", timeout=DEPLOY_GIT_TIMEOUT_S).returncode == 0
+            for sha in (merge_sha, live_commit)
+        )
+
+    try:
+        if not present():
+            if live_commit in fetched:
+                return False
+            fetched.add(live_commit)
+            with hub_lock(repo):
+                deploy_wait_git(hub, "fetch", "--quiet", "origin", timeout=DEPLOY_FETCH_TIMEOUT_S)
+            if not present():
+                return False
+        return (
+            deploy_wait_git(hub, "merge-base", "--is-ancestor", merge_sha, live_commit, timeout=DEPLOY_GIT_TIMEOUT_S).returncode
+            == 0
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
 
 
 def _read_log_end(path: Path, offset: int = 0) -> tuple[bytes, int] | None:
@@ -2880,13 +2933,16 @@ def wait_for_release(
     state_dir: str,
     timeout_s: float = DEFAULT_DEPLOY_WAIT_S,
     *,
+    merge_sha: str | None = None,
+    repo: str | None = None,
     poll_s: float | None = None,
     clock=None,
     sleep=None,
 ) -> ReleaseWait:
     """Polls until `tag` is live, the log records DEPLOY FAILED for it, or
     `timeout_s` runs out (an explicit 0 checks once). Each poll reads only the
-    log bytes added since the last one."""
+    log bytes added since the last one. With `merge_sha` and `repo`, a newer
+    last-good-tag whose commit contains the merge is live too (HZ-1072)."""
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
     poll_s = DEPLOY_POLL_S if poll_s is None else poll_s
@@ -2896,10 +2952,17 @@ def wait_for_release(
     # Both log forms: `(tag=<TAG>)` before checkout, `(tag=refs/tags/<TAG> commit=...)` after.
     failed_line = re.compile(r"DEPLOY FAILED: .*\(tag=(?:refs/tags/)?" + re.escape(tag) + r"[) ]")
     offset = 0
+    fetched: set[str] = set()
     deadline = clock() + timeout_s
     while True:
-        if _release_is_live(tag, state):
-            return ReleaseWait("live", f"last-good-tag names {tag}")
+        last_good = _last_good(state)
+        # Exact match: origin/main or a neighbouring tag (deploy-hz-10,
+        # deploy-hz-1-2 for deploy-hz-1) is not this release.
+        if last_good is not None and last_good[0] == tag:
+            return ReleaseWait("live", f"last-good-tag names {tag}", tag)
+        if merge_sha and last_good is not None and _merge_in_live_commit(repo, merge_sha, last_good[1], fetched):
+            live_tag = last_good[0]
+            return ReleaseWait("live", f"last-good-tag names {live_tag}, which contains merge {merge_sha[:7]}", live_tag)
         read = _read_log_end(log_path, offset)
         if read is not None:
             chunk, size = read
@@ -2911,7 +2974,8 @@ def wait_for_release(
                     return ReleaseWait("failed", "the deploy log records DEPLOY FAILED for this tag")
         remaining = deadline - clock()
         if remaining <= 0:
-            return ReleaseWait("expired", f"the {timeout_s:g}s wait ran out with last-good-tag still on another version")
+            on = f" ({last_good[0]})" if last_good is not None else ""
+            return ReleaseWait("expired", f"the {timeout_s:g}s wait ran out with last-good-tag still on another version{on}")
         sleep(min(poll_s, remaining))
 
 
@@ -3008,15 +3072,24 @@ def deploy_log_tail(state_dir: str) -> str:
     return f"--- self-deploy.log (last {len(lines)} lines, redacted) ---\n" + "\n".join(lines)
 
 
-def wait_until_release_live(task: dict) -> None:
-    """Returns once the item's release is live; raises DeployNotLiveError
+def deploy_wait_merge_sha(task: dict) -> str | None:
+    """HZ-1072: the item's merge commit from the payload; anything but a
+    non-empty string means exact tag match only."""
+    wait = task.get("deploy_wait")
+    merge_sha = wait.get("merge_sha") if isinstance(wait, dict) else None
+    return merge_sha if isinstance(merge_sha, str) and merge_sha else None
+
+
+def wait_until_release_live(task: dict) -> str | None:
+    """Returns the live tag once the item's release is live — its own tag, or
+    a newer one containing its merge (HZ-1072); raises DeployNotLiveError
     otherwise. An item with no release_tag had no release published (the
     server fails the run itself when publishing fails), so there is nothing
-    to wait for."""
+    to wait for: None."""
     item = task["item"]
     tag = item.get("release_tag")
     if not tag:
-        return
+        return None
     wait = task.get("deploy_wait")
     state_dir = wait.get("state_dir") if isinstance(wait, dict) else None
     if not isinstance(state_dir, str) or not state_dir:
@@ -3030,13 +3103,15 @@ def wait_until_release_live(task: dict) -> None:
         # server user's state dir; the server confirmed the release live
         # before dispatching it (server/src/deployWait.js).
         log(f"release {tag} is live: confirmed by the server")
-        return
+        return tag
     bound = deploy_wait_bound(wait.get("timeout_s"))
     log(f"waiting up to {bound:g}s for release {tag} to go live ({state_dir})")
-    result = wait_for_release(tag, state_dir, bound)
+    # A tenant's hub belongs to its run user: tenants keep exact tag match.
+    repo = None if is_tenant_project(task.get("project")) else item.get("repo")
+    result = wait_for_release(tag, state_dir, bound, merge_sha=deploy_wait_merge_sha(task), repo=repo)
     if result.outcome == "live":
         log(f"release {tag} is live: {result.detail}")
-        return
+        return result.live_tag or tag
     raise DeployNotLiveError(f"release {tag} did not go live: {result.detail}\n{deploy_log_tail(state_dir)}")
 
 
@@ -4795,19 +4870,20 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
             }
 
         # HZ-275: never verify before this item's own release is live.
-        wait_until_release_live(task)
+        # HZ-1072: or a newer one that contains its merge; check that one.
+        live_tag = wait_until_release_live(task) or item.get("release_tag") or ""
+        merge_sha = deploy_wait_merge_sha(task)
+        live = f"{live_tag} (contains merge {merge_sha[:7]})" if merge_sha and live_tag != item.get("release_tag") else None
 
         wait = task.get("deploy_wait") if isinstance(task.get("deploy_wait"), dict) else {}
         if wait.get("health_check_type") == "registry-publish":
-            return registry_publish_result(item.get("release_tag") or "", str(wait.get("state_dir") or ""))
+            return registry_publish_result(live_tag, str(wait.get("state_dir") or ""))
         if wait.get("health_check_type") == "deploy-log":
-            return deploy_log_result(
-                item.get("release_tag") or "", str(wait.get("state_dir") or ""), wait.get("deploy_ok_line")
-            )
+            return deploy_log_result(live_tag, str(wait.get("state_dir") or ""), wait.get("deploy_ok_line"))
         grpc_url = wait.get("health_url") if wait.get("health_check_type") == "grpc-health" else None
 
         prompt = (
-            build_prompt(task)
+            build_prompt(task, live=live)
             + "\n\nRespond with ONLY the JSON object described in your role instructions. Your "
             '"url" and "expected_text" fields are what this script independently re-verifies '
             "with e2e/smoke/check.mjs — pick an expected_text that is actually visible on that "
@@ -4815,7 +4891,7 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
         )
         if grpc_url:
             prompt = (
-                build_prompt(task)
+                build_prompt(task, live=live)
                 + "\n\nRespond with ONLY the JSON object described in your role instructions. This "
                 f"service is gRPC-only at {grpc_url}: this script gates the deploy on its gRPC health "
                 "check, so 'url' and 'expected_text' are not used and may be omitted."

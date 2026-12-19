@@ -1283,6 +1283,45 @@ def test_max_ephemeral_stays_env_overridable(monkeypatch, private_tmux_env):
     assert proc.stdout.strip().splitlines()[-1] == "1"
 
 
+def _import_farmd_caps(env: dict) -> tuple[dict, str]:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json; from farm import farmd; "
+            "print(json.dumps([farmd.PM_LANE_CAP, farmd.MAX_EPHEMERAL, farmd.FARM_EXPRESS_SLOTS]))",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    # The last line: farmd's boot may first list legacy PM files (HZ-212).
+    pm, ephemeral, express = json.loads(proc.stdout.strip().splitlines()[-1])
+    return {"pm": pm, "ephemeral": ephemeral, "express": express}, proc.stderr
+
+
+def test_pm_lane_cap_is_import_safe_and_leaves_the_other_caps_alone(private_tmux_env, tmp_path):
+    """HZ-1049 guardrail 3: a bad FARM_PM_LANE_CAP never stops farmd from
+    importing (it warns once and runs 1), and setting it changes neither
+    FARM_MAX_EPHEMERAL nor FARM_EXPRESS_SLOTS. FARM_HOME is a throwaway, never
+    the real farm's."""
+    base = {k: v for k, v in private_tmux_env.items() if k != "FARM_PM_LANE_CAP"}
+    base["FARM_HOME"] = str(tmp_path / "farm-home")
+    unset, unset_err = _import_farmd_caps(base)
+    bad, bad_err = _import_farmd_caps({**base, "FARM_PM_LANE_CAP": "abc"})
+    three, three_err = _import_farmd_caps({**base, "FARM_PM_LANE_CAP": "3"})
+
+    assert unset["pm"] == 1 and "FARM_PM_LANE_CAP" not in unset_err
+    assert bad == unset
+    assert [line for line in bad_err.splitlines() if "FARM_PM_LANE_CAP" in line] == [
+        "farmd: FARM_PM_LANE_CAP='abc' is not a positive integer; using 1"
+    ]
+    assert three == {**unset, "pm": 3} and "FARM_PM_LANE_CAP" not in three_err
+
+
 def test_item_worktree_busy_matches_only_s11_and_s12_sessions_for_that_item():
     sessions = ["farm-run-hz-3-s11-a1", "farm-run-hz-9-s4-a1", "farm-run-hz-3-s12-a2"]
     assert farmd._item_worktree_busy("hz-3", sessions) is True
