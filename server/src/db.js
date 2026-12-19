@@ -502,6 +502,11 @@ db.exec(`
 // a sync that does not see it yet never clears an agent's flag. All default
 // to "not UI work", so existing rows need no backfill.
 //
+// HZ-1066: title_code_pending is 1 while an issue or Task Horizon filed still
+// waits for its item code in front of its title (trackerTitles.js). Only
+// store.recordFiled sets it; it defaults to 0 with no backfill, so an issue
+// filed earlier or opened by hand is never renamed.
+//
 // HZ-446: the kind constraint, built from ITEM_KINDS like PRIORITY_CHECK is
 // from PRIORITIES. Interpolating is safe because every kind is checked against
 // /^[a-z]+$/ first — a kind that fails it stops the boot, never reaches SQL.
@@ -509,13 +514,15 @@ for (const kind of ITEM_KINDS) {
   if (!/^[a-z]+$/.test(kind)) throw new Error(`db: item kind ${JSON.stringify(kind)} is not lowercase letters only`)
 }
 const KIND_CHECK = `CHECK (kind IN (${ITEM_KINDS.map((kind) => `'${kind}'`).join(',')}))`
-for (const column of ['pr INTEGER', 'pr_url TEXT', 'pr_mergeable INTEGER', 'release_tag TEXT', 'release_url TEXT', 'repo TEXT', 'project_id INTEGER', 'persona TEXT', 'personas_json TEXT', 'review_cycle_count INTEGER NOT NULL DEFAULT 0', 'abandoned_at TEXT', 'abandoned_reason TEXT', 'abandoned_by TEXT', 'notified_step INTEGER', 'last_reviewed_sha TEXT', 'fix_pass INTEGER NOT NULL DEFAULT 0', 'fix_findings_json TEXT', 'forwarded_review_run_id INTEGER', 'forwarded_by TEXT', 'forwarded_sha TEXT', 'rule_block_json TEXT', 'provider_choices_json TEXT', `kind TEXT NOT NULL DEFAULT 'change' ${KIND_CHECK}`, 'approved_plan_hash TEXT', 'lane TEXT', 'paused_at TEXT', 'scope_repos_json TEXT', 'approved_runner TEXT', 'autopilot_off INTEGER NOT NULL DEFAULT 0', 'substeps_json TEXT', 'substep_cursor INTEGER', 'approved_command_hashes_json TEXT', 'approved_frame_hash TEXT', 'command_patch_json TEXT', 'substep_pending_json TEXT', 'ui INTEGER NOT NULL DEFAULT 0', "ui_source TEXT CHECK (ui_source IS NULL OR ui_source IN ('intake','agent','owner','github'))", 'ui_reason TEXT', 'ui_label_seen INTEGER NOT NULL DEFAULT 0']) {
+for (const column of ['pr INTEGER', 'pr_url TEXT', 'pr_mergeable INTEGER', 'release_tag TEXT', 'release_url TEXT', 'repo TEXT', 'project_id INTEGER', 'persona TEXT', 'personas_json TEXT', 'review_cycle_count INTEGER NOT NULL DEFAULT 0', 'abandoned_at TEXT', 'abandoned_reason TEXT', 'abandoned_by TEXT', 'notified_step INTEGER', 'last_reviewed_sha TEXT', 'fix_pass INTEGER NOT NULL DEFAULT 0', 'fix_findings_json TEXT', 'forwarded_review_run_id INTEGER', 'forwarded_by TEXT', 'forwarded_sha TEXT', 'rule_block_json TEXT', 'provider_choices_json TEXT', `kind TEXT NOT NULL DEFAULT 'change' ${KIND_CHECK}`, 'approved_plan_hash TEXT', 'lane TEXT', 'paused_at TEXT', 'scope_repos_json TEXT', 'approved_runner TEXT', 'autopilot_off INTEGER NOT NULL DEFAULT 0', 'substeps_json TEXT', 'substep_cursor INTEGER', 'approved_command_hashes_json TEXT', 'approved_frame_hash TEXT', 'command_patch_json TEXT', 'substep_pending_json TEXT', 'ui INTEGER NOT NULL DEFAULT 0', "ui_source TEXT CHECK (ui_source IS NULL OR ui_source IN ('intake','agent','owner','github'))", 'ui_reason TEXT', 'ui_label_seen INTEGER NOT NULL DEFAULT 0', 'title_code_pending INTEGER NOT NULL DEFAULT 0']) {
   try {
     db.exec(`ALTER TABLE work_item ADD COLUMN ${column}`)
   } catch {
     // column already exists
   }
 }
+// HZ-1066: each poll reads its repo's pending rows (trackerTitles.js).
+db.exec('CREATE INDEX IF NOT EXISTS idx_work_item_title_code_pending ON work_item(repo) WHERE title_code_pending = 1')
 // HZ-446: SQLite cannot widen a CHECK in place, so a work_item whose stored
 // kind CHECK is not KIND_CHECK (a database from before the plan kind) is
 // rebuilt once, by SQLite's 12-step procedure: the new table's DDL is the

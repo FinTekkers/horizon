@@ -1041,6 +1041,15 @@ nothing.
   unknown to its repo, so keep the file across restarts. Close reasons map to
   `--outcome`: `completed` → `resolved`, `not_planned` → `unresolved`. The
   close summary is the `--outcome-comment`.
+- **Item codes in titles (HZ-1066).** Right after filing, the server renames
+  each issue or Task it filed to `<id>: <title>`: a title-only `PATCH` on
+  GitHub, and `POST /api/farm/tasks/{n}/title` on Tasks, which the Meta driver
+  runs as `meta tasks.task edit --task=T<n> --title=…`. That verb was not
+  checked against a live `meta` CLI; if it is refused, the Task keeps its plain
+  title and the server retries it at most every 30 minutes. Only records filed
+  after this change are renamed (`work_item.title_code_pending`). On a rollback,
+  renamed issues keep their code, and the old server syncs it into the item's
+  title, so its new PR titles read `<id>: <id>: …` until the issues are renamed back.
 - **No farm, no `sl` items.** With `FARM_URL` unset, creating an item on an
   `sl` repo answers **400** `backend_unsupported`, and nothing is sent.
 - **Do not switch a real repo to `sl` yet.** The `sl` PR, land and release

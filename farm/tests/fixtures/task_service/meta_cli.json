@@ -28,6 +28,9 @@
   },
   "task_close": {
     "provenance": "hand-written: meta tasks.task close --task=T… --outcome=… --outcome-comment=… -o json",
-    "output": { "number": "T100000001", "completed": true }
+    "output": { "number": "T100000001", "completed": true }  },
+  "task_edit": {
+    "provenance": "hand-written (HZ-1066): meta tasks.task edit --task=T… --title=… -o json. The verb was not checked against the live CLI: no `meta` binary on the build host",
+    "output": { "number": "T100000001", "title": "Example title" }
   }
 }
