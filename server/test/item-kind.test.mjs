@@ -8,7 +8,7 @@
 // endIndex — never typed — so this file cannot go stale on an insertion the
 // way a hardcoded cursor would.
 
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,6 +18,9 @@ process.env.HORIZON_DB = join(mkdtempSync(join(tmpdir(), 'horizon-item-kind-')),
 
 const { db } = await import('../src/db.js')
 const store = await import('../src/store.js')
+// HZ-1066: a test's "no GitHub call" never sees the previous filing's rename.
+const { titleTestHooks } = await import('../src/trackerTitles.js')
+beforeEach(() => titleTestHooks.settled())
 const {
   STEPS,
   isClosed,
