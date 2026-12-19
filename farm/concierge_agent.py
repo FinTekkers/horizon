@@ -43,16 +43,26 @@ project's own repo worktrees (tool_fence). Its one write is
 propose_change_set, which only stores a change set for the owner to apply
 with a PIN (HZ-990); a piece for another project is stored held and handed
 to that project's session through project_agent_inbox. The inbox also
-carries the owner's Agent-screen messages, drained after WhatsApp on every
-poll tick.
+carries the owner's Agent-screen messages.
+
+HZ-1062: inbox turns are served apart from the WhatsApp poll. A dispatcher
+thread drains the inbox every DISPATCH_TICK_S into one lane per project
+(ProjectLanes): one turn at a time per project, in queue order, on a small
+worker pool. A WhatsApp burst or a slow turn in one project never delays
+another project's turn, and every model call — WhatsApp or web — takes one
+of agent_cap() slots.
 """
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
+import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -113,6 +123,32 @@ LEGACY_STATE_FILES = (
     "concierge-wizard-{}.json",
     "concierge-choice-{}.json",
 )
+# HZ-1062: how often the dispatcher reads the inbox — apart from
+# config.FARM_WA_POLL_S, so a web turn starts within a second or so.
+DISPATCH_TICK_S = 0.5
+DISPATCH_THREAD = "farm-agent-dispatch"
+LANE_THREAD_PREFIX = "farm-agent-lane"
+
+
+def agent_cap() -> int:
+    """HZ-1062: the one reader of FARM_PROJECT_AGENT_CAP, at call time — the
+    most model calls this process runs at once. A bad value falls back to the
+    default; anything below 1 is 1."""
+    try:
+        cap = int(os.environ.get("FARM_PROJECT_AGENT_CAP", "") or config.PROJECT_AGENT_CAP_DEFAULT)
+    except ValueError:
+        cap = config.PROJECT_AGENT_CAP_DEFAULT
+    return max(1, cap)
+
+
+# Every run_agent call takes one slot (_ask_model). main() sizes it from
+# agent_cap(); tests resize it.
+_MODEL_SLOTS = threading.BoundedSemaphore(config.PROJECT_AGENT_CAP_DEFAULT)
+
+
+def configure_model_slots(cap: int) -> None:
+    global _MODEL_SLOTS
+    _MODEL_SLOTS = threading.BoundedSemaphore(max(1, int(cap)))
 
 
 def log(msg: str) -> None:
@@ -836,27 +872,10 @@ def _fail(msg: Inbound, transport: Transport, state: ConciergeState, exc: Except
 def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict):
     """One resumed model call in the project's session (the shared one for
     None), with one lossless retry. Returns ((reply, actions, notes,
-    gate_options), parse_notes); raises when no valid reply came back."""
-    reply_raw = run_agent(
-        prompt,
-        agent=CONCIERGE_MODEL_AGENT,
-        session_id=state.session_id(project_id),
-        append_system=ROLE_PROMPT,
-        cwd=fence.get("cwd"),
-        add_dirs=fence.get("add_dirs"),
-        allowed_tools=fence.get("allowed_tools"),
-        disallowed_tools=fence.get("disallowed_tools"),
-    )
-    state.save_session(reply_raw.get("session_id"), project_id)
-
-    # The session save stays inside the closure, where it was before the
-    # parse path moved into agent_runner — session continuity across the
-    # retry is unchanged. validate_reply is handed to the helper rather
-    # than called after it so a reply that parses but is missing 'reply'
-    # still takes the lossless retry, as it always has.
-    def retry_once(prompt: str) -> str:
-        log("invalid concierge reply; retrying once")
-        retry = run_agent(
+    gate_options), parse_notes); raises when no valid reply came back.
+    HZ-1062: each model call takes one of agent_cap() slots."""
+    with _MODEL_SLOTS:
+        reply_raw = run_agent(
             prompt,
             agent=CONCIERGE_MODEL_AGENT,
             session_id=state.session_id(project_id),
@@ -866,6 +885,26 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
             allowed_tools=fence.get("allowed_tools"),
             disallowed_tools=fence.get("disallowed_tools"),
         )
+    state.save_session(reply_raw.get("session_id"), project_id)
+
+    # The session save stays inside the closure, where it was before the
+    # parse path moved into agent_runner — session continuity across the
+    # retry is unchanged. validate_reply is handed to the helper rather
+    # than called after it so a reply that parses but is missing 'reply'
+    # still takes the lossless retry, as it always has.
+    def retry_once(prompt: str) -> str:
+        log("invalid concierge reply; retrying once")
+        with _MODEL_SLOTS:
+            retry = run_agent(
+                prompt,
+                agent=CONCIERGE_MODEL_AGENT,
+                session_id=state.session_id(project_id),
+                append_system=ROLE_PROMPT,
+                cwd=fence.get("cwd"),
+                add_dirs=fence.get("add_dirs"),
+                allowed_tools=fence.get("allowed_tools"),
+                disallowed_tools=fence.get("disallowed_tools"),
+            )
         state.save_session(retry.get("session_id"), project_id)
         return retry["result"]
 
@@ -881,7 +920,12 @@ def process_message(
     state: ConciergeState,
     base_url: str = HORIZON_URL,
     farmd_url: str = FARMD,
+    lanes: "ProjectLanes | None" = None,
 ) -> None:
+    """HZ-1062: with lanes, a message routed to a project takes that
+    project's lock for its model call, so it and the project's web turns
+    never write the project's session at once. The shared session is the
+    WhatsApp thread's alone."""
     try:
         fetched = fetch_snapshot(farmd_url)
         route = concierge_routing.plan(msg.text, fetched)
@@ -902,7 +946,11 @@ def process_message(
         extra, refusals = scoped_context(project_id, msg.text, fetched, farmd_url)
         # HZ-1015: detail goes into the snapshot the prompt reads, not `fetched`.
         prompt = build_prompt(msg, with_named_details(route.snapshot, msg.text, project_id, farmd_url), extra)
-        (reply, actions, notes, gate_options), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, fetched))
+        if lanes is not None and project_id is not None:
+            with lanes.project_lock(project_id):
+                (reply, actions, notes, gate_options), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, fetched))
+        else:
+            (reply, actions, notes, gate_options), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, fetched))
     except Exception as exc:
         _fail(msg, transport, state, exc)
         return
@@ -954,7 +1002,9 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
     """HZ-992: one inbox turn in its project's session. A web turn may only
     propose a change set — set_priority and feedback need a WhatsApp
     approver. A hand-off turn runs no action at all: it only puts the held
-    piece in the receiving session's history."""
+    piece in the receiving session's history. HZ-1062: the caller, a
+    ProjectLanes worker, has already claimed the turn and holds its
+    project's lock."""
     project_id, turn_id = turn["projectId"], turn["turnId"]
     try:
         snapshot = fetch_snapshot(farmd_url)
@@ -975,8 +1025,6 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
         project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
         return
-    # Claim before executing: a crash from here on can not replay actions.
-    project_agent_inbox.claim(project_id, turn_id)
     dropped: list[str] = []
     if turn["source"] == "handoff":
         dropped += [f"(dropped {a['type']} — a hand-off turn runs no action)" for a in actions]
@@ -991,13 +1039,172 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
     project_agent_inbox.finish(project_id, turn_id, reply, results + refusals + notes + dropped + outside + parse_notes, set_id)
 
 
-def poll_inbox_once(state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> int:
-    """Runs every pending inbox turn; returns how many."""
-    turns = project_agent_inbox.pending()
-    for turn in turns:
-        log(f"processing {turn['source']} turn {turn['turnId']} for project {turn['projectId']}")
-        process_turn(turn, state, base_url, farmd_url)
-    return len(turns)
+class _FifoLock:
+    """A ticket lock: waiters get it in arrival order. A plain Lock is not
+    fair — the WhatsApp thread could take a project's lock again ahead of a
+    web turn already waiting for it."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._next = 0
+        self._serving = 0
+
+    def __enter__(self):
+        with self._cond:
+            ticket = self._next
+            self._next += 1
+            self._cond.wait_for(lambda: self._serving == ticket)
+        return self
+
+    def __exit__(self, *exc):
+        with self._cond:
+            self._serving += 1
+            self._cond.notify_all()
+
+
+# HZ-1062: thread ownership.
+#  - ConciergeState's cursor, processed ids, wizard and choice stores and the
+#    shared session file: the WhatsApp (main) thread only.
+#  - concierge-session-_p<id>.txt: only under that project's _FifoLock, which
+#    lane workers and process_message both take.
+#  - Lock order is always project lock, then model slot (_ask_model), never
+#    the reverse, so the two cannot deadlock.
+#  - The pool has `cap` workers and the WhatsApp thread makes cap+1 threads
+#    for cap slots. A worker can wait on a project lock the WhatsApp thread
+#    holds; that costs one pool worker for one call at most.
+class ProjectLanes:
+    """One lane per project over the inbox: turns of one project run one at
+    a time in queuedAt order; turns of different projects run side by side,
+    at most `cap` at once. Every inbox turn runs through _run_next, which
+    claims it before the model call."""
+
+    def __init__(self, state: ConciergeState, cap: int, base_url: str = HORIZON_URL, farmd_url: str = FARMD):
+        self.state = state
+        self.base_url = base_url
+        self.farmd_url = farmd_url
+        self._pool = ThreadPoolExecutor(max_workers=max(1, int(cap)), thread_name_prefix=LANE_THREAD_PREFIX)
+        self._guard = threading.Condition()
+        self._queues: dict[int, deque] = {}
+        self._locks: dict[int, _FifoLock] = {}
+        self._active: set[int] = set()
+        self._queued: set[str] = set()
+        self._errors: list[Exception] = []
+        self._stopping = threading.Event()
+        self._dispatcher: threading.Thread | None = None
+
+    def project_lock(self, project_id: int) -> _FifoLock:
+        with self._guard:
+            return self._locks.setdefault(int(project_id), _FifoLock())
+
+    def dispatch_once(self) -> int:
+        """Queues each pending turn not already in a lane; starts the lane of
+        each project with work and no running turn. Returns how many turns it
+        queued."""
+        turns = project_agent_inbox.pending()
+        queued = 0
+        with self._guard:
+            for turn in turns:
+                if turn["turnId"] in self._queued:
+                    continue
+                self._queued.add(turn["turnId"])
+                lane = self._queues.setdefault(int(turn["projectId"]), deque())
+                lane.append(turn)
+                if len(lane) > 1 and float(lane[-2].get("queuedAt") or 0) > float(turn.get("queuedAt") or 0):
+                    self._queues[int(turn["projectId"])] = deque(sorted(lane, key=lambda t: float(t.get("queuedAt") or 0)))
+                queued += 1
+            starting = [pid for pid, lane in self._queues.items() if lane and pid not in self._active]
+            self._active.update(starting)
+        for pid in starting:
+            self._submit(pid)
+        return queued
+
+    def _submit(self, project_id: int) -> None:
+        try:
+            self._pool.submit(self._run_next, project_id)
+        except RuntimeError:  # the pool is shut down: stop() ran
+            with self._guard:
+                self._active.discard(project_id)
+                self._guard.notify_all()
+
+    def _run_next(self, project_id: int) -> None:
+        """Runs ONE turn of the project, then hands the lane back to the pool
+        — one turn per submit keeps the pool fair across projects. Whatever
+        happens, the lane moves on: an error is logged and kept for
+        poll_inbox_once, never left to stall the project."""
+        with self._guard:
+            lane = self._queues.get(project_id)
+            turn = lane.popleft() if lane else None
+        try:
+            if turn is not None and not self._stopping.is_set() and project_agent_inbox.claim(project_id, turn["turnId"]):
+                log(f"processing {turn['source']} turn {turn['turnId']} for project {project_id}")
+                with self.project_lock(project_id):
+                    process_turn(turn, self.state, self.base_url, self.farmd_url)
+        except Exception as exc:
+            log(f"turn {turn['turnId'] if turn else '?'} for project {project_id}: lane error — {exc!r}")
+            with self._guard:
+                self._errors.append(exc)
+        finally:
+            with self._guard:
+                if turn is not None:
+                    self._queued.discard(turn["turnId"])
+                more = bool(self._queues.get(project_id)) and not self._stopping.is_set()
+                if not more:
+                    self._active.discard(project_id)
+                    self._queues.pop(project_id, None)
+                self._guard.notify_all()
+            if more:
+                self._submit(project_id)
+
+    def wait_idle(self, wait_s: float | None = None) -> bool:
+        """True once no lane has a turn queued or running."""
+        with self._guard:
+            return self._guard.wait_for(lambda: not self._active, wait_s)
+
+    def take_error(self) -> Exception | None:
+        """The first error a lane hit since the last call, cleared."""
+        with self._guard:
+            errors, self._errors = self._errors, []
+        return errors[0] if errors else None
+
+    def start_dispatcher(self) -> threading.Thread:
+        def loop():
+            while not self._stopping.wait(DISPATCH_TICK_S):
+                try:
+                    self.dispatch_once()
+                except Exception as exc:
+                    log(f"project agent dispatcher error: {exc!r}")
+
+        self._dispatcher = threading.Thread(target=loop, name=DISPATCH_THREAD, daemon=True)
+        self._dispatcher.start()
+        return self._dispatcher
+
+    def stop(self, wait_s: float = 10) -> None:
+        """Ends the dispatcher and the pool. A running turn finishes; a queued
+        one stays unclaimed in the inbox for the next start."""
+        self._stopping.set()
+        if self._dispatcher is not None:
+            self._dispatcher.join(wait_s)
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+
+def poll_inbox_once(
+    state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD, lanes: ProjectLanes | None = None
+) -> int:
+    """Runs every pending inbox turn through the lanes and waits for them;
+    returns how many it queued. With no lanes passed it builds short-lived
+    ones. Re-raises the first error a lane hit, as the turns' own caller."""
+    own = lanes is None
+    lanes = lanes or ProjectLanes(state, agent_cap(), base_url, farmd_url)
+    try:
+        queued = lanes.dispatch_once()
+        lanes.wait_idle()
+        error = lanes.take_error()
+        if error is not None:
+            raise error
+        return queued
+    finally:
+        if own:
+            lanes.stop()
 
 
 def _send_safely(transport: Transport, chat_jid: str, text: str) -> None:
@@ -1010,9 +1217,15 @@ def _send_safely(transport: Transport, chat_jid: str, text: str) -> None:
 
 
 def poll_messages_once(
-    transport: Transport, state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD
+    transport: Transport,
+    state: ConciergeState,
+    base_url: str = HORIZON_URL,
+    farmd_url: str = FARMD,
+    lanes: ProjectLanes | None = None,
 ) -> int:
-    """One poll pass; returns how many messages went through the agent."""
+    """One WhatsApp poll pass; returns how many messages went through the
+    agent. HZ-1062: inbox turns are not drained here — the lanes serve them
+    (main()'s dispatcher, or poll_inbox_once)."""
     handled = 0
     for msg in transport.fetch_new(state.cursor):
         if state.is_processed(msg.msg_id):
@@ -1040,29 +1253,34 @@ def poll_messages_once(
             handled += 1
             continue
         log(f"processing {msg.msg_id} from {normalize_jid(msg.sender_jid)}: {msg.text[:80]!r}")
-        process_message(msg, transport, state, base_url, farmd_url)
+        process_message(msg, transport, state, base_url, farmd_url, lanes)
         handled += 1
-    return handled + poll_inbox_once(state, base_url, farmd_url)
+    return handled
 
 
-def poll_turns_once(transport: Transport | None, state: ConciergeState) -> None:
+def poll_turns_once(transport: Transport | None, state: ConciergeState, lanes: ProjectLanes | None = None) -> None:
     """One pass of the agent loop. HZ-1053: with WhatsApp off (no transport)
-    only the Agent screen's inbox is served; WhatsApp is never polled."""
+    only the Agent screen's inbox is served; WhatsApp is never polled.
+    HZ-1062: with lanes, the inbox is theirs (main()'s dispatcher, or
+    --once's own drain) and this pass polls WhatsApp only; with none, it
+    drains the inbox when WhatsApp is off or down, as before."""
     if transport is None:
-        try:
-            poll_inbox_once(state)
-        except Exception as exc:
-            log(f"project agent inbox error: {exc}")
+        if lanes is None:
+            try:
+                poll_inbox_once(state)
+            except Exception as exc:
+                log(f"project agent inbox error: {exc}")
         return
     try:
-        poll_messages_once(transport, state)
+        poll_messages_once(transport, state, lanes=lanes)
     except TransportError as exc:
         log(f"transport error (bridge down or re-pair needed?): {exc}")
         # HZ-992: the Agent screen's turns do not wait on the bridge.
-        try:
-            poll_inbox_once(state)
-        except Exception as inbox_exc:
-            log(f"project agent inbox error: {inbox_exc}")
+        if lanes is None:
+            try:
+                poll_inbox_once(state)
+            except Exception as inbox_exc:
+                log(f"project agent inbox error: {inbox_exc}")
     except Exception as exc:
         log(f"poll error: {exc}")
 
@@ -1116,15 +1334,29 @@ def main() -> None:
     if migrated:
         log(f"copied legacy concierge state from '{args.legacy_slug}': {', '.join(p.name for p in migrated)}")
     state = ConciergeState(CONCIERGE_KEY, transport)
+    cap = agent_cap()
+    configure_model_slots(cap)
+    # HZ-1062: one lane set for the process, so every turn of a project —
+    # web or WhatsApp — shares one project lock.
+    lanes = ProjectLanes(state, cap)
     log(
         f"concierge up for every enabled project (farm project '{args.project}', cursor {state.cursor}, "
-        f"poll every {config.FARM_WA_POLL_S}s)"
+        f"poll every {config.FARM_WA_POLL_S}s, at most {cap} model calls at once)"
     )
+    if args.once:
+        try:
+            poll_turns_once(transport, state, lanes)
+            try:
+                poll_inbox_once(state, lanes=lanes)
+            except Exception as exc:
+                log(f"project agent inbox error: {exc}")
+        finally:
+            lanes.stop()
+        return
 
+    lanes.start_dispatcher()
     while True:
-        poll_turns_once(transport, state)
-        if args.once:
-            return
+        poll_turns_once(transport, state, lanes)
         time.sleep(config.FARM_WA_POLL_S)
 
 

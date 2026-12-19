@@ -40,7 +40,7 @@ def clean_state(monkeypatch):
     ensure_dirs()
 
     def wipe():
-        for path in inbox.INBOX_DIR.glob("*/t_*.json"):
+        for path in [*inbox.INBOX_DIR.glob("*/t_*.json"), *inbox.INBOX_DIR.glob("*/t_*.claim")]:
             path.unlink()
         for path in STATE_DIR.glob("concierge-session-_p*.txt"):
             path.unlink()
@@ -97,7 +97,10 @@ def state_of(t=None):
 
 
 def poll(state, stub, t=None):
-    return ca.poll_messages_once(t or FakeTransport(), state, stub.url, farmd_url=stub.url)
+    """One WhatsApp pass, then the inbox — HZ-1062 took the inbox drain out
+    of poll_messages_once; poll_inbox_once re-raises a lane's error."""
+    handled = ca.poll_messages_once(t or FakeTransport(), state, stub.url, farmd_url=stub.url)
+    return handled + ca.poll_inbox_once(state, stub.url, farmd_url=stub.url)
 
 
 def web_turn(project_id, text):
@@ -593,7 +596,7 @@ def test_hz1053_whatsapp_on_with_no_allowlist_still_refuses_to_start(monkeypatch
 
 def test_hz1053_whatsapp_on_poll_once_polls_whatsapp_and_falls_back_to_the_inbox(monkeypatch):
     calls = []
-    monkeypatch.setattr(ca, "poll_messages_once", lambda t, s: calls.append("whatsapp"))
+    monkeypatch.setattr(ca, "poll_messages_once", lambda t, s, **k: calls.append("whatsapp"))
     monkeypatch.setattr(ca, "poll_inbox_once", lambda s: calls.append("inbox"))
     t = FakeTransport()
     ca.poll_turns_once(t, state_of(t))
@@ -601,7 +604,7 @@ def test_hz1053_whatsapp_on_poll_once_polls_whatsapp_and_falls_back_to_the_inbox
 
     calls.clear()
 
-    def bridge_down(t, s):
+    def bridge_down(t, s, **k):
         calls.append("whatsapp")
         raise ca.TransportError("bridge down")
 
