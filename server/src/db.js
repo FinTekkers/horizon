@@ -2250,6 +2250,29 @@ db.exec(`
     BEGIN SELECT RAISE(ABORT, 'project_agent_turn is append-only'); END;
 `)
 
+// HZ-1060: each "New conversation" the owner started in a project's thread
+// (server/src/projectAgent.js resetConversation). after_turn_row is the
+// newest project_agent_turn id when it was started: the project's turns with
+// a higher id are the new conversation, the only ones sent to the agent as
+// its history, and the thread shows the marker after the turns at or below
+// it. Append-only and purged with its project, as project_agent_turn.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS project_agent_reset (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id     INTEGER NOT NULL REFERENCES project(id),
+    channel        TEXT    NOT NULL CHECK (channel IN ('web','whatsapp')),
+    after_turn_row INTEGER NOT NULL,
+    created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_project_agent_reset_thread
+    ON project_agent_reset(project_id, channel, id);
+  CREATE TRIGGER IF NOT EXISTS project_agent_reset_no_update BEFORE UPDATE ON project_agent_reset
+    BEGIN SELECT RAISE(ABORT, 'project_agent_reset is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS project_agent_reset_no_delete BEFORE DELETE ON project_agent_reset
+    WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = 'project:' || OLD.project_id)
+    BEGIN SELECT RAISE(ABORT, 'project_agent_reset is append-only'); END;
+`)
+
 // HZ-990: the owner's one-PIN approval of a change set
 // (server/src/changeSetApproval.js) and the ledger of its apply
 // (server/src/changeSetApply.js). An approval binds the gate PIN to one set's

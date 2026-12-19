@@ -154,7 +154,8 @@ export function planDeletes(seeds, refs = references(), { label = 'account purge
 // run, so append-only rows under them (gate_exception) may go with them; the
 // list is emptied again before returning, inside the caller's transaction.
 // HZ-1061: each purged project is listed too, as 'project:<id>', for the
-// append-only rows keyed by project (project_agent_turn).
+// append-only rows keyed by project (project_agent_turn, and HZ-1060's
+// project_agent_reset).
 export function applyDeletes({ remove, clear, order }, { label = 'account purge' } = {}) {
   for (const { table, from, rowids } of clear) {
     db.prepare(`UPDATE ${quote(table)} SET ${quote(from)} = NULL WHERE rowid ${IN_JSON}`).run(JSON.stringify(rowids))

@@ -31,7 +31,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 # tags this daemon relays are the ones the server classifies, by construction.
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
-from . import design_backend, project_agent_inbox, task_driver
+from . import design_backend, project_agent_inbox, project_agent_session, task_driver
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -3524,6 +3524,20 @@ def agent_project_turn(project_id: int, turn_id: str, request: Request):
     if turn is None:
         return JSONResponse({"error": "turn_not_found"}, status_code=404)
     return turn
+
+
+# HZ-1060: the Agent screen's "New conversation". It forgets only this
+# project's web session file and size sidecar, and records when, so a turn
+# already in flight does not save the old session back. WhatsApp's session,
+# other projects' sessions and every turn file are left alone. No running
+# agent is needed — deleting a file is enough — so it is never refused 503.
+@app.post("/agent/projects/{project_id}/conversations")
+def agent_project_conversation(project_id: int, request: Request):
+    if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    reset_at = project_agent_inbox.record_reset(project_id)
+    project_agent_session.reset_web_session(project_id)
+    return {"projectId": project_id, "resetAt": reset_at}
 
 
 def _notify_checks(run_id, phase: str) -> None:

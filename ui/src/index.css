@@ -1401,6 +1401,14 @@ button { font-family: var(--font-sans); }
   border-radius: 10px; padding: 9px 16px; font: 700 13px var(--font-sans);
 }
 .btn-outline:hover { border-color: var(--hover-border); }
+.btn-outline:disabled { opacity: 0.5; cursor: default; }
+.btn-outline:disabled:hover { border-color: var(--border-strong); }
+.btn-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer;
+  width: 44px; height: 44px; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--deep); border-radius: 10px;
+}
+.btn-icon:disabled { opacity: 0.5; cursor: default; }
+.btn-icon svg { width: 18px; height: 18px; }
 
 .pause-banner {
   margin-top: 14px; padding: 12px 15px;
@@ -2752,7 +2760,12 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .agent__tabpanel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .agent__tabpanel > * { flex: 1; min-height: 0; }
 .agent__chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.agent__chat-head { display: flex; align-items: baseline; gap: 10px; padding: 18px 28px 10px; min-width: 0; }
+.agent__chat-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 18px 28px 10px; min-width: 0; }
+/* HZ-1060: New conversation sits at the head's right; on a phone it is a
+   44px icon button and the head never wraps. */
+.agent__head-spacer { flex: 1; }
+.agent__chat-head--compact { padding: 12px 14px 8px; flex-wrap: nowrap; }
+.agent__chat-head--compact .agent__h { font-size: 18px; }
 .agent__h { font: 700 22px var(--font-sans); letter-spacing: -0.4px; margin: 0; flex: none; }
 .agent__meta { font: 500 13px var(--font-sans); color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .agent__thread { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 28px 12px; display: flex; flex-direction: column; gap: 12px; }
@@ -2852,6 +2865,31 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .banner { border-radius: 10px; padding: 9px 12px; font: 600 12px/1.45 var(--font-sans); }
 .banner--error { background: var(--danger-bg-soft); border: 1px solid var(--danger-border-soft); color: var(--danger-ink); }
 .banner--ok { background: var(--success-bg); color: var(--success-ink); }
+/* HZ-1060: a banner with one action (Retry) at its end. */
+.banner--action { display: flex; align-items: flex-start; gap: 10px; }
+.banner--action > span { flex: 1; min-width: 0; }
+.banner__action { flex: none; border: 0; background: none; padding: 0; color: inherit; font: 700 12px var(--font-sans); text-decoration: underline; cursor: pointer; }
+.banner__action:disabled { opacity: 0.5; cursor: default; }
+/* HZ-1060: earlier turns stay readable but are visibly out of the agent's
+   memory; a marker shows where each conversation began. */
+.thread-earlier { display: flex; flex-direction: column; gap: 12px; opacity: 0.62; }
+.convo-mark { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.convo-mark::before, .convo-mark::after { content: ''; flex: 1; min-width: 12px; height: 1px; background: var(--border-strong); }
+.convo-mark__pill {
+  display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: center; max-width: 80%;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 999px; padding: 5px 12px;
+  font: 600 12px var(--font-sans); color: var(--deep); text-align: center;
+}
+.convo-mark__pill svg { width: 14px; height: 14px; flex: none; color: var(--primary-ink); }
+.convo-mark__time { font: 500 12px var(--font-sans); color: var(--muted); }
+.convo-mark--rollover .convo-mark__pill { background: var(--accent-bg); border-color: var(--accent); }
+.convo-mark--rollover .convo-mark__pill svg { color: var(--agent-human-ink); }
+.convo-mark__detail { font: 500 12px var(--font-sans); color: var(--muted); text-align: center; margin: -4px auto 2px; max-width: 520px; }
+.keep-list { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.keep-list li { display: flex; gap: 9px; align-items: flex-start; font: 500 13px/1.45 var(--font-sans); color: var(--text-secondary); }
+.keep-list svg { width: 16px; height: 16px; flex: none; margin-top: 1px; color: var(--success-ink); }
+.keep-list .keep-list__reset svg { color: var(--primary-ink); }
+.keep-list b { color: var(--deep); font-weight: 700; }
 .tab-count { display: inline-flex; min-width: 18px; height: 18px; border-radius: 18px; padding: 0 5px; align-items: center; justify-content: center; font: 700 10px var(--font-sans); background: var(--primary); color: #fff; margin-left: 6px; }
 
 /* The PIN sheet is the composer dialog; on a phone it docks to the bottom. */

@@ -1823,7 +1823,33 @@ export function buildApp({
       const { channel } = request.query
       if (projectAgent.projectBlock(id) === 'project_not_found') return reply.code(404).send({ error: 'project_not_found' })
       if (FARM_URL) await projectAgent.backfillOutcomes(id, channel).catch(() => {})
-      return { projectId: id, channel, limit: projectAgent.HISTORY_LIMIT, turns: projectAgent.readHistory(id, channel) }
+      const turns = projectAgent.readHistory(id, channel)
+      return { projectId: id, channel, limit: projectAgent.HISTORY_LIMIT, turns, resets: projectAgent.readResets(id, channel, turns) }
+    },
+  )
+  // HZ-1060: "New conversation" — the project's next Agent-screen turn runs
+  // in a fresh model session, given only the turns after it. The farm's web
+  // session file is forgotten and a marker row is added to the thread: no
+  // Plan, change set, item or earlier turn is touched, nor another project's
+  // or WhatsApp's session.
+  fastify.post(
+    '/api/project-agents/:id/conversations',
+    {
+      config: { scope: 'owner:strict' },
+      schema: {
+        params: agentParams,
+        body: { type: 'object', additionalProperties: false, properties: {} },
+        response: { 200: OK_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 503: ERROR_OBJECT },
+        security: SESSION_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!requireSession(request, reply)) return
+      if (sameOrigin(request) !== 'ok') return reply.code(403).send({ error: 'cross_site_refused' })
+      const blocked = projectAgent.projectBlock(request.params.id)
+      if (blocked) return reply.code(AGENT_STATUS[blocked]).send({ error: blocked })
+      return relayTurn(reply, () => projectAgent.resetConversation(request.params.id))
     },
   )
 

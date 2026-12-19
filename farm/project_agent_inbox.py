@@ -161,8 +161,12 @@ def claim(project_id: int, turn_id: str) -> None:
     _update(project_id, turn_id, status="claimed", claimedAt=time.time())
 
 
-def finish(project_id: int, turn_id: str, reply: str, notes: list[str], change_set_id: int | None) -> None:
-    _update(project_id, turn_id, status="done", reply=reply, notes=list(notes), changeSetId=change_set_id)
+def finish(
+    project_id: int, turn_id: str, reply: str, notes: list[str], change_set_id: int | None, rolled_over_at: float | None = None
+) -> None:
+    """rolled_over_at (HZ-1060): when the turn's session was rolled over to a
+    fresh one before it ran, else None."""
+    _update(project_id, turn_id, status="done", reply=reply, notes=list(notes), changeSetId=change_set_id, rolledOverAt=rolled_over_at)
 
 
 def fail(project_id: int, turn_id: str, error: str) -> None:
@@ -188,4 +192,41 @@ def status(project_id: int, turn_id: str) -> dict | None:
         "notes": turn.get("notes") or [],
         "changeSetId": turn.get("changeSetId"),
         "error": error,
+        "rolledOverAt": turn.get("rolledOverAt"),
     }
+
+
+# ---- HZ-1060: "New conversation" ----
+#
+# The owner's reset is recorded as STATE_DIR/project-agent/<pid>/reset.json.
+# pending() and _prune() read t_*.json only, so it is never taken for a turn.
+
+
+def _reset_path(project_id: int) -> Path:
+    return _dir(project_id) / "reset.json"
+
+
+def record_reset(project_id: int) -> float:
+    """Records that the owner started a new conversation; returns when."""
+    _dir(project_id).mkdir(parents=True, exist_ok=True)
+    reset_at = time.time()
+    _write(_reset_path(project_id), {"projectId": int(project_id), "resetAt": reset_at})
+    return reset_at
+
+
+def last_reset_at(project_id: int) -> float:
+    """When the owner last started a new conversation; 0.0 if never."""
+    record = _read(_reset_path(project_id))
+    value = record.get("resetAt") if record else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def recent_done(project_id: int, since: float, limit: int = 3) -> list[dict]:
+    """The last `limit` answered web turns queued after `since`, oldest first."""
+    turns = []
+    for path in _dir(project_id).glob("t_*.json"):
+        turn = _read(path)
+        if turn and turn.get("source") == "web" and turn.get("status") == "done" and float(turn.get("queuedAt") or 0) > since:
+            turns.append(turn)
+    turns.sort(key=lambda t: float(t.get("queuedAt") or 0))
+    return turns[-limit:] if limit > 0 else []

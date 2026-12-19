@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { createAgentPlan, getAgentHistory, getAgentTurn, sendAgentMessage } from '../api'
+import { createAgentPlan, getAgentHistory, getAgentTurn, sendAgentMessage, startNewAgentConversation } from '../api'
 import { STEPS, gateStepIndexes } from '../../../domain/js/lifecycle.js'
 import { ChangeSetDialog } from './ChangeSetDialog'
 import { ChatIcon } from './icons'
@@ -21,6 +21,14 @@ import { ChatIcon } from './icons'
 //     not PIN-verified.
 //   - the Plan's change set while it waits (HZ-989/HZ-990), and Apply change
 //     set…, which opens the existing one-PIN approval dialog.
+//
+// HZ-1060: New conversation, in the chat head, asks the farm to start the
+// project's next turn in a fresh model session. Only that session changes.
+// The thread keeps every earlier entry, faded above a marker that Horizon
+// stores with the thread (the history's `resets`), so it is still there
+// after a reload, on every tab; the agent gets only the turns after it. A turn the farm ran
+// in a rolled-over session (it neared the context limit) gets a lighter
+// marker before it.
 //
 // HZ-1059: a message holds at most MESSAGE_LIMIT characters, the server's
 // stated limit (server/src/projectAgent.js MESSAGE_TEXT_MAX). The composer's
@@ -68,6 +76,12 @@ function sendError(err) {
     err.status >= 400 && err.status < 500 && typeof reason === 'string' && reason.length > 0 && reason.length <= REASON_MAX && !/^HTTP \d+$/.test(reason) && !/[\r\n]|Error:|\bat \S+:\d+/.test(reason)
   return stated ? { text: `${NOT_SENT} The server said:`, reason } : { text: NOT_SENT }
 }
+const RESET_ERRORS = {
+  owner_required: 'Only the owner can start a new conversation.',
+  project_disabled: 'This project is disabled, so its agent is not running.',
+  'farm unavailable': 'The project agent is not running right now.',
+  network: 'The server did not answer.',
+}
 const CREATE_ERRORS = {
   pin_needed: 'Enter your gate PIN to create the Plan.',
   human_gate_key_required: 'The gate PIN was not accepted.',
@@ -87,11 +101,68 @@ function removeLegacyThreads() {
   }
 }
 
+// HZ-1060: the stored thread as entries — each turn, with each stored New
+// conversation marker after the turn it followed (before every turn when it
+// follows none). A marker's `at` is the server's UTC "YYYY-MM-DD HH:MM:SS".
+function storedEntries(stored, resets) {
+  const mark = (r) => ({ kind: 'reset', at: Date.parse(`${String(r.at).replace(' ', 'T')}Z`) || null })
+  const after = new Map()
+  for (const r of resets) if (r.afterTurnId != null) after.set(r.afterTurnId, [...(after.get(r.afterTurnId) ?? []), mark(r)])
+  return [
+    ...resets.filter((r) => r.afterTurnId == null).map(mark),
+    ...stored.flatMap(({ turnId, text }) => [{ kind: 'turn', turnId, text }, ...(after.get(turnId) ?? [])]),
+  ]
+}
+
 const paragraphs = (text) =>
   String(text ?? '')
     .split(/\n{2,}/)
     .map((p) => p.trim())
     .filter(Boolean)
+
+const when = (ms) => new Date(ms).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+function PlusIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M8 3v10M3 8h10" />
+    </svg>
+  )
+}
+
+function RolloverIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M3 8a5 5 0 1 0 1.5-3.5M3 3v2.5h2.5" />
+    </svg>
+  )
+}
+
+function ConversationMark({ at }) {
+  const label = `New conversation · started by you${at ? ` · ${when(at)}` : ''}`
+  return (
+    <div className="convo-mark" role="separator" aria-label={label}>
+      <span className="convo-mark__pill">
+        <PlusIcon />
+        New conversation <span className="convo-mark__time">· started by you{at ? ` · ${when(at)}` : ''}</span>
+      </span>
+    </div>
+  )
+}
+
+function RolloverMark({ at }) {
+  return (
+    <>
+      <div className="convo-mark convo-mark--rollover" role="separator" aria-label={`Conversation carried over · ${when(at)}`}>
+        <span className="convo-mark__pill">
+          <RolloverIcon />
+          Conversation carried over <span className="convo-mark__time">· {when(at)}</span>
+        </span>
+      </div>
+      <div className="convo-mark__detail">The session neared its size limit, so the agent continued in a fresh one with the last few turns of the conversation so far.</div>
+    </>
+  )
+}
 
 function OwnerText({ text }) {
   const [open, setOpen] = useState(false)
@@ -103,6 +174,70 @@ function OwnerText({ text }) {
         {open ? 'Show less' : `Show all · ${characters(text.length)}`}
       </button>
     </>
+  )
+}
+
+function NewConversationDialog({ projectName, busy, sheet, onConfirm, onCancel }) {
+  const panelRef = useRef(null)
+  useEffect(() => {
+    panelRef.current?.focus()
+  }, [])
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onCancel()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onCancel])
+  return (
+    <div className={`composer${sheet ? ' composer--sheet' : ''}`}>
+      <div className="composer__scrim" onClick={onCancel} />
+      <div className="composer__panel" role="dialog" aria-modal="true" aria-labelledby="new-conversation-title" ref={panelRef} tabIndex={-1}>
+        <div className="composer__title" id="new-conversation-title">
+          Start a new conversation?
+        </div>
+        <div className="composer__sub">The agent starts fresh for {projectName}. This thread stays on the page above a marker, but the agent no longer remembers it.</div>
+        <ul className="keep-list">
+          <li className="keep-list__reset">
+            <RolloverIcon />
+            <span>
+              <b>Resets:</b> {projectName}’s Agent-screen session.
+            </span>
+          </li>
+          <li>
+            <CheckIcon />
+            <span>
+              <b>Unchanged:</b> every Plan, change set and item.
+            </span>
+          </li>
+          <li>
+            <CheckIcon />
+            <span>
+              <b>Unchanged:</b> other projects’ conversations, and {projectName}’s WhatsApp conversation.
+            </span>
+          </li>
+        </ul>
+        <div className="composer__actions">
+          <button type="button" className="composer__cancel" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="composer__submit composer__submit--primary" onClick={onConfirm} disabled={busy}>
+            {busy ? 'Starting…' : 'Start new conversation'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function CheckIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 8.5l3 3 7-7" />
+    </svg>
   )
 }
 
@@ -254,6 +389,9 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
   const [createError, setCreateError] = useState(null)
   const [applying, setApplying] = useState(false)
   const [applyMessage, setApplyMessage] = useState(null)
+  const [confirmingReset, setConfirmingReset] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [resetError, setResetError] = useState(null)
   const threadRef = useRef(null)
 
   // Another project: its thread replaces this one before anything renders.
@@ -271,10 +409,10 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
   useEffect(() => {
     let live = true
     getAgentHistory(project.id).then(
-      ({ turns: stored = [] }) => {
+      ({ turns: stored = [], resets = [] }) => {
         if (!live) return
         const ids = new Set(stored.map((t) => t.turnId))
-        setEntries((cur) => [...stored.map(({ turnId, text }) => ({ kind: 'turn', turnId, text })), ...cur.filter((e) => !ids.has(e.turnId))])
+        setEntries((cur) => [...storedEntries(stored, resets), ...cur.filter((e) => !ids.has(e.turnId))])
         setTurns((cur) => ({
           ...Object.fromEntries(stored.map(({ turnId, status, reply, notes, changeSetId, error }) => [turnId, { status, reply, notes, changeSetId, error }])),
           ...cur,
@@ -315,7 +453,7 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
   useEffect(() => {
     const el = threadRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [entries.length, turns, drafting, pendingSet])
+  }, [entries.length, turns, drafting, pendingSet, resetError])
 
   const count = text.length
   const over = count > MESSAGE_LIMIT
@@ -358,28 +496,122 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
     }
   }
 
-  const lastOwnerText = [...entries].reverse().find((e) => e.kind === 'turn')?.text ?? ''
+  // The marker goes in only once the farm has reset the session: a failed
+  // reset leaves the thread as it was, with the reason and a Retry.
+  async function startNewConversation() {
+    setResetting(true)
+    setResetError(null)
+    try {
+      const { resetAt } = await startNewAgentConversation(project.id)
+      setEntries((cur) => [...cur, { kind: 'reset', at: typeof resetAt === 'number' ? Math.round(resetAt * 1000) : Date.now() }])
+    } catch (err) {
+      setResetError(Object.hasOwn(RESET_ERRORS, err.message) ? RESET_ERRORS[err.message] : 'The server refused it.')
+    } finally {
+      setResetting(false)
+      setConfirmingReset(false)
+    }
+  }
+
+  // Entries before the latest New conversation are out of the agent's memory.
+  const lastReset = entries.findLastIndex((e) => e.kind === 'reset')
+  const earlier = lastReset < 0 ? [] : entries.slice(0, lastReset)
+  const current = lastReset < 0 ? entries : entries.slice(lastReset + 1)
+  const resetAt = lastReset < 0 ? null : entries[lastReset].at
+  const inFlight = waiting.length > 0 || entries.some((e) => e.kind === 'turn' && !e.turnId && !e.error)
+  const justReset = lastReset >= 0 && current.length === 0
+  const resetTitle = inFlight ? 'Wait for the reply to finish' : justReset ? 'Already a new conversation' : 'Start a new conversation'
+
+  const lastOwnerText = [...current].reverse().find((e) => e.kind === 'turn')?.text ?? ''
   const startDraft = () => {
     if (!fields.outcome && lastOwnerText) onFieldsChange({ ...fields, outcome: lastOwnerText })
     onStartDraft()
   }
-  const empty = entries.length === 0 && !drafting && !pendingSet
-  const meta = plan ? `${plan.title} · ${plan.id}` : drafting ? 'Drafting a Plan' : 'New conversation'
+  const empty = current.length === 0 && !drafting && !pendingSet
+  const meta = plan
+    ? `${plan.title} · ${plan.id}`
+    : drafting
+      ? 'Drafting a Plan'
+      : resetAt
+        ? justReset
+          ? `${compact ? 'New' : 'New conversation'} · ${when(resetAt)}`
+          : `Conversation since ${when(resetAt)}`
+        : 'Conversation'
+
+  const renderEntry = (e, i) => {
+    if (e.kind === 'reset') return <ConversationMark key={`reset-${e.at ?? i}`} at={e.at} />
+    if (e.kind === 'created') {
+      return (
+        <div className="msg" key={`created-${e.id}`}>
+          <AgentWho />
+          <div className="msg__body">
+            <div className="propose propose--done">
+              <div className="propose__title">Proposed Plan</div>
+              <span className="propose__done" role="status">
+                Created as {e.id}
+                {e.revision ? ` · revision ${e.revision}` : ''}
+              </span>
+            </div>
+          </div>
+        </div>
+      )
+    }
+    const rolledOverAt = e.turnId ? turns[e.turnId]?.rolledOverAt : null
+    return (
+      <div key={e.local ?? e.turnId ?? i} className="msg-pair">
+        {typeof rolledOverAt === 'number' && <RolloverMark at={rolledOverAt * 1000} />}
+        <div className="msg msg--owner">
+          <OwnerText text={e.text} />
+          {e.error && (
+            <div className="banner banner--error" role="alert">
+              {e.error.text}
+              {e.error.reason && <span className="banner__reason">{e.error.reason}</span>}
+            </div>
+          )}
+        </div>
+        {e.turnId && (
+          <div className="msg">
+            <AgentWho />
+            <Reply turn={turns[e.turnId]} />
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <section className="agent__chat" aria-label="Conversation">
-      {!compact && (
-        <div className="agent__chat-head">
-          <h2 className="agent__h">Agent</h2>
-          <span className="agent__meta">{meta}</span>
-        </div>
-      )}
+      <div className={`agent__chat-head${compact ? ' agent__chat-head--compact' : ''}`}>
+        <h2 className="agent__h">Agent</h2>
+        <span className="agent__meta">{meta}</span>
+        {isOwner && (
+          <>
+            <span className="agent__head-spacer" />
+            <button
+              type="button"
+              className={compact ? 'btn-icon' : 'btn-outline'}
+              aria-label={compact ? 'New conversation' : undefined}
+              title={resetTitle}
+              disabled={inFlight || justReset || resetting}
+              onClick={() => setConfirmingReset(true)}
+            >
+              <PlusIcon />
+              {!compact && 'New conversation'}
+            </button>
+          </>
+        )}
+      </div>
       <div className="agent__thread" ref={threadRef}>
         {historyError && (
           <div className="banner banner--error" role="alert">
             {HISTORY_ERROR}
           </div>
         )}
+        {earlier.length > 0 && (
+          <div className="thread-earlier" aria-label="Earlier conversation, no longer in the agent’s memory">
+            {earlier.map(renderEntry)}
+          </div>
+        )}
+        {resetAt != null && <ConversationMark at={resetAt} />}
         {empty && (
           <div className="empty">
             <div className="empty__icon" aria-hidden="true">
@@ -389,7 +621,9 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
             <div className="empty__text">
               {plan
                 ? 'It proposes changes to this Plan as a change set. You apply them with your PIN.'
-                : 'Ask the project’s agent about its work, or draft a Plan here and create it when it looks right.'}
+                : resetAt
+                  ? 'The agent starts from the current project snapshot, with no memory of the turns above.'
+                  : 'Ask the project’s agent about its work, or draft a Plan here and create it when it looks right.'}
             </div>
             <div className="suggest">
               {!plan && (
@@ -403,39 +637,16 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
             </div>
           </div>
         )}
-        {entries.map((e, i) =>
-          e.kind === 'created' ? (
-            <div className="msg" key={`created-${e.id}`}>
-              <AgentWho />
-              <div className="msg__body">
-                <div className="propose propose--done">
-                  <div className="propose__title">Proposed Plan</div>
-                  <span className="propose__done" role="status">
-                    Created as {e.id}
-                    {e.revision ? ` · revision ${e.revision}` : ''}
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div key={e.local ?? e.turnId ?? i} className="msg-pair">
-              <div className="msg msg--owner">
-                <OwnerText text={e.text} />
-                {e.error && (
-                  <div className="banner banner--error" role="alert">
-                    {e.error.text}
-                    {e.error.reason && <span className="banner__reason">{e.error.reason}</span>}
-                  </div>
-                )}
-              </div>
-              {e.turnId && (
-                <div className="msg">
-                  <AgentWho />
-                  <Reply turn={turns[e.turnId]} />
-                </div>
-              )}
-            </div>
-          ),
+        {current.map(renderEntry)}
+        {resetError && (
+          <div className="banner banner--error banner--action" role="alert">
+            <span>
+              <b>The conversation was not reset.</b> {resetError} The current conversation is kept and nothing else was changed.
+            </span>
+            <button type="button" className="btn-link banner__action" disabled={resetting || inFlight} onClick={startNewConversation}>
+              Retry
+            </button>
+          </div>
         )}
         {!plan && !empty && !drafting && (
           <div className="suggest suggest--start">
@@ -492,13 +703,20 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
           ) : near ? (
             <div className="compose__hint">{LIMIT_COPY.left(count)}</div>
           ) : (
-            !compact && <div className="compose__hint">{isOwner ? 'Enter to send · Shift+Enter for a new line' : 'Only the owner talks to the project agent.'}</div>
+            !compact && (
+              <div className="compose__hint">
+                {!isOwner ? 'Only the owner talks to the project agent.' : inFlight ? 'New conversation is available once this reply arrives.' : 'Enter to send · Shift+Enter for a new line'}
+              </div>
+            )
           )}
           <div className={`compose__count${over ? ' compose__count--over' : near ? ' compose__count--near' : ''}`} aria-live="polite">
             {fmt(count)} / {fmt(MESSAGE_LIMIT)}
           </div>
         </div>
       </form>
+      {confirmingReset && (
+        <NewConversationDialog projectName={project.name} busy={resetting} sheet={compact} onConfirm={startNewConversation} onCancel={() => setConfirmingReset(false)} />
+      )}
       {applying && pendingSet && (
         <ChangeSetDialog
           planId={plan.id}
