@@ -86,13 +86,13 @@ async function dispatchWaiting(itemId, stepIndex = RUNS_STEP) {
 // Another item's run in `stepIndex`'s lane that the farm just started: the
 // row POST .../started leaves behind. Finished, so no re-arm picks it up.
 let progressItems = 0
-function laneStart(stepIndex = RUNS_STEP, atMs = Date.now()) {
+function laneStart(stepIndex = RUNS_STEP, atMs = Date.now(), substepId = null) {
   const itemId = `QP-START-${++progressItems}`
   insertItem.run(itemId, 'A lane start', 'Medium', stepIndex)
   db.prepare(
-    `INSERT INTO step_run (item_id, step_index, attempt, agent, status, started_at, agent_started_at, ended_at)
-     VALUES (?, ?, 1, ?, 'done', ?, ?, datetime('now'))`,
-  ).run(itemId, stepIndex, STEPS[stepIndex].agent, new Date(atMs).toISOString(), new Date(atMs).toISOString())
+    `INSERT INTO step_run (item_id, step_index, attempt, agent, status, started_at, agent_started_at, ended_at, substep_id)
+     VALUES (?, ?, 1, ?, 'done', ?, ?, datetime('now'), ?)`,
+  ).run(itemId, stepIndex, STEPS[stepIndex].agent, new Date(atMs).toISOString(), new Date(atMs).toISOString(), substepId)
 }
 
 // The farm's reply for one waiting run; every other id reads running.
@@ -254,6 +254,19 @@ test('lane isolation: a PM-lane start never extends a runs-lane wait', async () 
   assert.ok(ms != null && ms <= QUEUE_MS + 300, `failed at ${ms} ms`)
   assertNeverPickedUp('QP-8', runId)
   orchestrator.cancel('QP-8')
+})
+
+test('lane isolation: a PM step\'s sub-step run starts in the runs lane (HZ-1064), so it never extends a PM-lane wait', async () => {
+  const { runId, at } = await dispatchWaiting('QP-11', PM_STEP)
+  statusReply = queuedReply(runId, { lane: 'pm', position: 0 })
+  await wait(200)
+  laneStart(PM_STEP, Date.now(), 'design')
+  await wait(200)
+  laneStart(PM_STEP, Date.now(), 'design')
+  const ms = await failedWithin(runId, at, QUEUE_MS + 300)
+  assert.ok(ms != null && ms <= QUEUE_MS + 300, `failed at ${ms} ms`)
+  assertNeverPickedUp('QP-11', runId)
+  orchestrator.cancel('QP-11')
 })
 
 test('an HTTP 5xx from /runs/status fails the run at its next fire — the stale cached `queued` never re-arms it', async () => {

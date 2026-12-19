@@ -3623,15 +3623,19 @@ const LANE_STEP_INDEXES = { pm: [], runs: [] }
 STEPS.forEach((_, i) => LANE_STEP_INDEXES[farmLaneOf(i)]?.push(i))
 
 // The newest agent start in a farm lane, in ms, or null when none ever
-// started. julianday() reads both stored time forms as UTC.
+// started. julianday() reads both stored time forms as UTC. HZ-1064: a
+// sub-step run of a PM-lane step runs in the runs lane (farmd's
+// lane_for_task), so it is runs-lane progress, not PM-lane progress.
 function lastLaneStartMs(lane) {
-  const indexes = LANE_STEP_INDEXES[lane]
+  const pm = LANE_STEP_INDEXES.pm.map(() => '?').join(', ')
+  const inLane =
+    lane === 'pm'
+      ? `step_index IN (${pm}) AND substep_id IS NULL`
+      : `(step_index IN (${LANE_STEP_INDEXES.runs.map(() => '?').join(', ')}) OR (step_index IN (${pm}) AND substep_id IS NOT NULL))`
+  const params = lane === 'pm' ? LANE_STEP_INDEXES.pm : [...LANE_STEP_INDEXES.runs, ...LANE_STEP_INDEXES.pm]
   const row = db
-    .prepare(
-      `SELECT MAX(julianday(agent_started_at)) AS jd FROM step_run
-       WHERE agent_started_at IS NOT NULL AND step_index IN (${indexes.map(() => '?').join(', ')})`,
-    )
-    .get(...indexes)
+    .prepare(`SELECT MAX(julianday(agent_started_at)) AS jd FROM step_run WHERE agent_started_at IS NOT NULL AND ${inLane}`)
+    .get(...params)
   return row?.jd == null ? null : Math.round((row.jd - 2440587.5) * 86_400_000)
 }
 
