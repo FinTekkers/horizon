@@ -70,6 +70,7 @@ from . import concierge_routing
 from . import config
 from . import credentials
 from . import project_agent_inbox
+from . import project_agent_session
 from . import wizard
 from . import workspaces
 from .agent_runner import REPAIR_NOTES, AgentError, enforces_deny_rules, parse_agent_reply, run_agent
@@ -119,6 +120,11 @@ LEGACY_STATE_FILES = (
     "concierge-wizard-{}.json",
     "concierge-choice-{}.json",
 )
+# HZ-1054: line 1 of every turn prompt names its channel, so the role file
+# can branch on it. Only the builder that runs picks it — never message text.
+# HZ-1060: the channel also picks a project's session file.
+CHANNEL_WHATSAPP = "whatsapp"
+CHANNEL_WEB = "web"
 
 
 def log(msg: str) -> None:
@@ -154,13 +160,10 @@ class ConciergeState:
     unwritten, so a later first WhatsApp start still baselines.
     """
 
-    def __init__(self, slug: str, transport: Transport | None, *, session_prefix: str = "concierge"):
+    def __init__(self, slug: str, transport: Transport | None):
         self.cursor_path = STATE_DIR / f"concierge-cursor-{slug}.txt"
         self.processed_path = STATE_DIR / f"concierge-processed-{slug}.json"
         self.session_path = STATE_DIR / f"concierge-session-{slug}.txt"
-        # HZ-1055: the web project agent keeps its own per-project model
-        # sessions ("agent"), so it never resumes one the concierge is using.
-        self.session_prefix = session_prefix
         # Per-(chat,sender) state for the item wizard and gate-choice
         # resolver (HZ-15) — same slug-scoped file family as the state above.
         self.wizard_store = wizard.WizardStore(slug)
@@ -190,18 +193,24 @@ class ConciergeState:
         self.cursor = max(self.cursor, msg.cursor)
         self.cursor_path.write_text(str(self.cursor))
 
-    def project_session_path(self, project_id: int | None) -> Path:
+    def project_session_path(self, project_id: int | None, channel: str = CHANNEL_WHATSAPP) -> Path:
         """HZ-992: a project's own session file; None is the shared one. A
-        leading "_" keeps `_p<id>` clear of every project slug."""
-        return self.session_path if project_id is None else STATE_DIR / f"{self.session_prefix}-session-_p{int(project_id)}.txt"
+        leading "_" keeps `_p<id>` clear of every project slug. HZ-1060: the
+        web channel (Agent screen and hand-offs) has its own file, so its
+        "New conversation" and rollover never reset WhatsApp's session."""
+        if project_id is None:
+            return self.session_path
+        if channel == CHANNEL_WEB:
+            return project_agent_session.web_session_path(project_id)
+        return STATE_DIR / f"concierge-session-_p{int(project_id)}.txt"
 
-    def session_id(self, project_id: int | None = None) -> str | None:
-        path = self.project_session_path(project_id)
+    def session_id(self, project_id: int | None = None, channel: str = CHANNEL_WHATSAPP) -> str | None:
+        path = self.project_session_path(project_id, channel)
         return path.read_text().strip() if path.exists() else None
 
-    def save_session(self, session_id: str | None, project_id: int | None = None) -> None:
+    def save_session(self, session_id: str | None, project_id: int | None = None, channel: str = CHANNEL_WHATSAPP) -> None:
         if session_id:
-            self.project_session_path(project_id).write_text(session_id)
+            self.project_session_path(project_id, channel).write_text(session_id)
 
 
 def migrate_legacy_state(legacy_slug: str | None) -> list[Path]:
@@ -347,16 +356,40 @@ def build_turn_prompt(turn: dict, project: dict, snapshot: dict, extra: list[str
         header = f"Hand-off for project {name} from another project's agent (acknowledge it; no action runs this turn): {turn['text']}"
     else:
         header = f'Message from the owner on the Agent screen for project {name}: "{turn["text"]}"'
+    if turn.get("history") is not None:
+        extra = history_lines(turn["history"], turn.get("historyOmitted", 0)) + (extra or [])
     return _prompt(header, turn["text"], snapshot, extra, channel=CHANNEL_WEB)
 
 
-# HZ-1054: line 1 of every turn prompt names its channel, so the role file
-# can branch on it. Only the builder that runs picks it — never message text.
-CHANNEL_WHATSAPP = "whatsapp"
-CHANNEL_WEB = "web"
+NO_REPLY_YET = "(no reply yet)"
+
+
+def history_lines(history: list[dict], omitted: int = 0) -> list[str]:
+    """HZ-1061: the Agent-screen thread so far, as Horizon stores it, oldest
+    first — every entry, in order. A web turn that carries it runs in a fresh
+    session, so this is the agent's whole memory of the conversation.
+    HZ-1060: the thread starts at the owner's latest "New conversation";
+    `omitted` oldest turns were left out to keep under the rollover size."""
+    if not history and not omitted:
+        return ["Conversation so far on the Agent screen: (none; this is the first message)"]
+    lines = [f"Conversation so far on the Agent screen ({len(history)} earlier turns, oldest first):"]
+    if omitted:
+        lines.append(f"({omitted} older turns were left out: the conversation passed its size limit.)")
+    for n, entry in enumerate(history, start=1):
+        if entry.get("status") == "done":
+            answer = entry.get("reply") or ""
+        elif entry.get("status") == "failed":
+            answer = f"(no reply: {entry.get('error') or 'the agent did not answer'})"
+        else:
+            answer = NO_REPLY_YET
+        lines.append(f"{n}. Owner: " + str(entry.get("text", "")).replace("\n", "\n   "))
+        lines.append("   Agent: " + answer.replace("\n", "\n   "))
+    return lines
 
 
 def _prompt(header: str, text: str, snapshot: dict, extra: list[str] | None, *, channel: str) -> str:
+    """HZ-1060: the item list is the light snapshot's own lines (HZ-1015,
+    scope=agent) plus any item the text names — never another title."""
     if channel not in (CHANNEL_WHATSAPP, CHANNEL_WEB):
         raise ValueError(f"unknown channel {channel!r}")
     items = snapshot.get("items") or []
@@ -909,21 +942,55 @@ def _fail(msg: Inbound, transport: Transport, state: ConciergeState, exc: Except
     _send_safely(transport, msg.chat_jid, "Sorry — I hit an error handling that message. Nothing was changed; please try again.")
 
 
-def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict):
-    """One resumed model call in the project's session (the shared one for
-    None), with one lossless retry. Returns ((reply, actions, notes,
-    gate_options), parse_notes); raises when no valid reply came back."""
+def _keep_session(state: ConciergeState, project_id: int | None, channel: str, started_at: float | None, prompt: str, raw: dict) -> None:
+    """Saves the call's session id and, on the web channel, its size
+    (HZ-1060). A web turn that started before the owner's latest "New
+    conversation" saves neither, so a turn in flight never brings the old
+    session back."""
+    if channel != CHANNEL_WEB or project_id is None:
+        state.save_session(raw.get("session_id"), project_id, channel)
+        return
+    if started_at is not None and project_agent_inbox.last_reset_at(project_id) > started_at:
+        log(f"project {project_id}: a new conversation started during this turn; its session is not kept")
+        return
+    state.save_session(raw.get("session_id"), project_id, channel)
+    project_agent_session.record_call(project_id, raw.get("usage"), raw.get("num_turns"), prompt, str(raw.get("result") or ""))
+
+
+def _ask_model(
+    prompt: str,
+    state: ConciergeState,
+    project_id: int | None,
+    fence: dict,
+    channel: str = CHANNEL_WHATSAPP,
+    started_at: float | None = None,
+    fresh: bool = False,
+):
+    """One resumed model call in the project's session on `channel` (the
+    shared one for None), with one lossless retry. Returns ((reply, actions,
+    notes, gate_options), parse_notes); raises when no valid reply came back.
+
+    HZ-1061: `fresh` (a web turn carrying Horizon's stored thread) resumes
+    no session and saves none, so the project's session file is untouched."""
+
+    def session_id():
+        return None if fresh else state.session_id(project_id, channel)
+
+    def save(raw: dict) -> None:
+        if not fresh:
+            _keep_session(state, project_id, channel, started_at, prompt, raw)
+
     reply_raw = run_agent(
         prompt,
         agent=CONCIERGE_MODEL_AGENT,
-        session_id=state.session_id(project_id),
+        session_id=session_id(),
         append_system=ROLE_PROMPT,
         cwd=fence.get("cwd"),
         add_dirs=fence.get("add_dirs"),
         allowed_tools=fence.get("allowed_tools"),
         disallowed_tools=fence.get("disallowed_tools"),
     )
-    state.save_session(reply_raw.get("session_id"), project_id)
+    save(reply_raw)
 
     # The session save stays inside the closure, where it was before the
     # parse path moved into agent_runner — session continuity across the
@@ -935,14 +1002,14 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
         retry = run_agent(
             prompt,
             agent=CONCIERGE_MODEL_AGENT,
-            session_id=state.session_id(project_id),
+            session_id=session_id(),
             append_system=ROLE_PROMPT,
             cwd=fence.get("cwd"),
             add_dirs=fence.get("add_dirs"),
             allowed_tools=fence.get("allowed_tools"),
             disallowed_tools=fence.get("disallowed_tools"),
         )
-        state.save_session(retry.get("session_id"), project_id)
+        save(retry)
         return retry["result"]
 
     (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
@@ -1036,6 +1103,8 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
     for the owner's PIN. A hand-off turn runs and proposes nothing: it only
     puts the held piece in the receiving session's history."""
     project_id, turn_id = turn["projectId"], turn["turnId"]
+    started_at = time.time()
+    rolled_over_at = None
     try:
         snapshot = fetch_snapshot(farmd_url)
         project = next((p for p in concierge_routing.enabled_projects(snapshot) if p.get("id") == project_id), None)
@@ -1049,8 +1118,28 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         # HZ-1015: a named closed item joins `scoped`, so it is listed and may
         # be acted on, as when the snapshot carried closed items.
         scoped = with_named_details(scoped, turn["text"], project_id, farmd_url)
+        # HZ-1061: a web turn with Horizon's stored thread runs fresh; one
+        # without (an older server) and every hand-off resume the session.
+        fresh = turn["source"] == "web" and turn.get("history") is not None
+        if fresh:
+            # HZ-1060: the thread is this turn's whole context, so past the
+            # rollover size its oldest turns are left out (compacted).
+            kept, omitted = project_agent_session.fit_history(turn["history"])
+            if omitted:
+                log(f"turn {turn_id}: compacted project {project_id}'s thread, {omitted} oldest turns left out")
+                rolled_over_at = time.time()
+                turn = {**turn, "history": kept, "historyOmitted": omitted}
+        elif project_agent_session.needs_rollover(project_id):
+            # HZ-1060: the session is near the context limit, so this turn
+            # starts a fresh one, given the last few turns as text.
+            log(f"turn {turn_id}: rolled over project {project_id} at {project_agent_session.context_tokens(project_id)} tokens")
+            project_agent_session.reset_web_session(project_id)
+            rolled_over_at = time.time()
+            extra = [*carry_over(project_id), *extra]
         prompt = build_turn_prompt(turn, project, scoped, extra)
-        (reply, actions, notes, gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot))
+        (reply, actions, notes, gates), parse_notes = _ask_model(
+            prompt, state, project_id, tool_fence(project_id, snapshot), CHANNEL_WEB, started_at, fresh=fresh
+        )
     except Exception as exc:
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
         project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
@@ -1073,8 +1162,27 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         )
         results += lines
     project_agent_inbox.finish(
-        project_id, turn_id, reply, results + refusals + notes + dropped + outside + unproposed + parse_notes, set_id, proposals
+        project_id, turn_id, reply, results + refusals + notes + dropped + outside + unproposed + parse_notes, set_id, rolled_over_at, proposals
     )
+
+
+def carry_over(project_id: int) -> list[str]:
+    """HZ-1060: what a rolled-over session is told of the conversation so
+    far — the last 3 answered web turns since the owner's latest "New
+    conversation", as text, at most config.FARM_AGENT_CARRYOVER_CHARS. Not a
+    model summary: the script writes it. Empty when there is nothing to carry."""
+    lines: list[str] = []
+    budget = config.FARM_AGENT_CARRYOVER_CHARS
+    for turn in project_agent_inbox.recent_done(project_id, project_agent_inbox.last_reset_at(project_id)):
+        for who, text in (("Owner", turn.get("text")), ("Agent", turn.get("reply"))):
+            lines.append(f"{who}: {' '.join(str(text or '').split())}")
+    text = "\n".join(lines)
+    if not text:
+        return []
+    if len(text) > budget:
+        # Keep the latest turns: cut from the front.
+        text = "…" + text[-(budget - 1) :]
+    return ["Earlier in this conversation (carried over from a session that reached its size limit):", *text.split("\n")]
 
 
 def poll_inbox_once(state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> int:

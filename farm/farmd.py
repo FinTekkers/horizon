@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 # tags this daemon relays are the ones the server classifies, by construction.
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
-from . import design_backend, project_agent_inbox, task_driver
+from . import design_backend, project_agent_inbox, project_agent_session, task_driver
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -95,11 +95,26 @@ MAX_EPHEMERAL = int(__import__("os").environ.get("FARM_MAX_EPHEMERAL", "4"))
 # stage order). Read once at import, like MAX_EPHEMERAL.
 FARM_EXPRESS_SLOTS = max(0, int(__import__("os").environ.get("FARM_EXPRESS_SLOTS", "1")))
 
-# HZ-212: PM steps (0/1/2/9) run as their own farm-run-* sessions now, but
-# keep the PM lane's limit — one at a time, as when a single long-lived
-# farm-pm-<project> session ran them serially. They do not use MAX_EPHEMERAL
-# slots, so a PM step never waits behind implement backlog or vice versa.
-PM_LANE_CAP = 1
+# HZ-212: PM steps (0/1/2/9) run as their own farm-run-* sessions, in a lane
+# of their own. They do not use MAX_EPHEMERAL slots, so a PM step never waits
+# behind implement backlog or vice versa. HZ-1049: FARM_PM_LANE_CAP sets how
+# many run at once (unset ⇒ 1, the old serial behaviour). Read once at import,
+# like MAX_EPHEMERAL, but a bad value never stops farmd: it warns on one line
+# and falls back to 1.
+def _pm_lane_cap(raw: str | None) -> int:
+    if raw is None:
+        return 1
+    try:
+        cap = int(raw.strip())
+    except ValueError:
+        cap = 0
+    if cap >= 1:
+        return cap
+    print(f"farmd: FARM_PM_LANE_CAP={raw[:40]!r} is not a positive integer; using 1", file=sys.stderr)
+    return 1
+
+
+PM_LANE_CAP = _pm_lane_cap(os.environ.get("FARM_PM_LANE_CAP"))
 
 # The retired long-lived PM session (HZ-212). farmd kills any it finds at
 # boot; it never launches one.
@@ -224,7 +239,7 @@ def _adopt_existing() -> None:
     for task_path in (QUEUE_DIR / "runs" / "active").glob("*.json"):
         try:
             task = json.loads(task_path.read_text())
-            name = f"farm-run-{task['item']['id'].lower()}-s{task['step']['index']}-a{task.get('attempt', 1)}"
+            name = _run_session_name(task)
             if tmux_mgr.session_exists(name):
                 RUN_SESSIONS[str(task["run_id"])] = name
         except (json.JSONDecodeError, KeyError):
@@ -321,10 +336,18 @@ def _ephemeral_sessions() -> list[str]:
     return [s for s in tmux_mgr.list_farm_sessions() if s.startswith("farm-run-")]
 
 
+# HZ-1064: a sub-step run's session name ends with this, so lane accounting
+# (_session_lane) sees it as a runs-lane run. A suffix, not a "-sub" infix:
+# _session_step_index splits on the last "-s", and backfill_check_metrics'
+# ITEM_RE needs "-s<n>-a<n>" unbroken.
+SUBSTEP_SESSION_SUFFIX = "-round"
+
+
 def _run_session_name(task: dict) -> str:
     """One place derives the tmux session name for an ephemeral run — the
-    dispatcher creates it, /steps/cancel kills it."""
-    return f"farm-run-{task['item']['id'].lower()}-s{task['step']['index']}-a{task.get('attempt', 1)}"
+    dispatcher creates it, /steps/cancel kills it, _adopt_existing re-adopts it."""
+    name = f"farm-run-{task['item']['id'].lower()}-s{task['step']['index']}-a{task.get('attempt', 1)}"
+    return name + SUBSTEP_SESSION_SUFFIX if task.get("substep") else name
 
 
 def _session_step_index(name: str) -> int | None:
@@ -337,13 +360,21 @@ def _session_step_index(name: str) -> int | None:
     return int(index) if index.isdigit() else None
 
 
+def _session_lane(name: str) -> str:
+    """The lane a live farm-run-* session counts against: "runs" for a
+    sub-step run (HZ-1064) or an unparseable name, else its step's lane."""
+    if name.endswith(SUBSTEP_SESSION_SUFFIX):
+        return "runs"
+    index = _session_step_index(name)
+    return "pm" if index is not None and lane_for_index(LANE_ROWS, index) == "pm" else "runs"
+
+
 def _lane_busy(sessions: list[str]) -> dict[str, int]:
     """Live farm-run-* sessions per lane. An unparseable name counts as
     "runs", so it can only ever hold back implement-lane work, never PM."""
     busy = {"pm": 0, "runs": 0}
     for name in sessions:
-        index = _session_step_index(name)
-        busy["pm" if index is not None and lane_for_index(LANE_ROWS, index) == "pm" else "runs"] += 1
+        busy[_session_lane(name)] += 1
     return busy
 
 
@@ -355,11 +386,10 @@ def _runs_lane_slots(sessions: list[str]) -> tuple[int, int]:
     one. Reads both caps at call time, so a test can patch them."""
     runs = long_runs = 0
     for name in sessions:
-        index = _session_step_index(name)
-        if index is not None and lane_for_index(LANE_ROWS, index) == "pm":
+        if _session_lane(name) == "pm":
             continue
         runs += 1
-        long_runs += index not in SHORT_STEPS
+        long_runs += _session_step_index(name) not in SHORT_STEPS
     return MAX_EPHEMERAL + FARM_EXPRESS_SLOTS - runs, MAX_EPHEMERAL - long_runs
 
 
@@ -411,6 +441,14 @@ def lane_for_index(step_table: list[dict], index, default: str = "runs") -> str:
     if entry["runsIn"] == "job":
         return "job"
     return default
+
+
+def lane_for_task(step_table: list[dict], task: dict) -> str:
+    """HZ-1064: a task's lane. A sub-step run (a design round, golden cases)
+    of a PM-lane step goes to the runs lane, so its minutes-long round never
+    holds the PM lane's single slot; every other task keeps its step's lane."""
+    lane = lane_for_index(step_table, task["step"].get("index", 99))
+    return "runs" if lane == "pm" and task.get("substep") else lane
 
 
 # HZ-413: every kind's farm rows, for lane accounting by a session's step
@@ -544,6 +582,11 @@ def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long
         item_id = task.get("item", {}).get("id") or ""
         if step_idx in WORKSPACE_MUTATING_STEPS and _item_worktree_busy(item_id, busy):
             continue
+        # HZ-1064: two rounds of one item's step and attempt share a session
+        # name, and tmux_mgr.new_session kills a live one of that name. The
+        # PM lane's single slot kept them apart; here the second waits.
+        if task.get("substep") and _run_session_name(task) in busy:
+            continue
         if _provisioning(task.get("item", {}).get("repo")):
             continue  # HZ-207: its hub is still cloning; stays queued
         is_long = step_idx not in SHORT_STEPS
@@ -551,7 +594,7 @@ def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long
             continue  # HZ-477: general slots full; only a short step may start
         selected.append(task_path)
         long_selected += is_long
-        if step_idx in WORKSPACE_MUTATING_STEPS:
+        if step_idx in WORKSPACE_MUTATING_STEPS or task.get("substep"):
             busy.append(_run_session_name(task))
     return selected
 
@@ -640,7 +683,7 @@ def _forward_result(body: dict) -> int | None:
             print(f"farmd: forwarded run {run_id} {path} -> {res.status_code}", flush=True)
         except Exception as exc:
             print(f"farmd: forward attempt {attempt} for run {run_id} failed: {exc}", flush=True)
-            time.sleep(2)
+            time.sleep(farm_config.TEST_FORWARD_RETRY_S)
             continue
         if not 200 <= res.status_code < 300:
             print(f"farmd: server REJECTED run {run_id} {path} ({res.status_code}): {res.text[:300]}", flush=True)
@@ -1004,7 +1047,9 @@ def _sweep_runs() -> None:
 
     HZ-963: then the same kinds left untagged, or whose lease is gone, in an
     item or pre-merge workspace no run holds (workspace_sweep.sweep_check_orphans).
-    Either pass failing never stops the other."""
+
+    HZ-1091: then the check runs' own temp dirs whose run is over
+    (run_reaper.sweep_run_tmp). No pass failing ever stops another."""
     def log(line: str) -> None:
         print(f"farmd: {line}", flush=True)
 
@@ -1016,6 +1061,10 @@ def _sweep_runs() -> None:
         workspace_sweep.sweep_check_orphans(log=log)
     except Exception as exc:
         print(f"farmd: orphan sweep error: {type(exc).__name__}: {exc}", flush=True)
+    try:
+        run_reaper.sweep_run_tmp(log=log)
+    except Exception as exc:
+        print(f"farmd: run temp sweep error: {type(exc).__name__}: {exc}", flush=True)
 
 
 def _run_sweep_loop(stop: threading.Event | None = None) -> None:
@@ -1816,7 +1865,7 @@ def _ephemeral_dispatcher() -> None:
     other step at most MAX_EPHEMERAL at once, plus FARM_EXPRESS_SLOTS more
     for short steps only (HZ-477), furthest-along stage first."""
     while True:
-        time.sleep(3)
+        time.sleep(farm_config.TEST_DISPATCH_INTERVAL_S)
         if state["status"] != "running":
             continue
         _dispatch_tick()
@@ -1918,7 +1967,7 @@ def _watchdog() -> None:
     farm-run-* session is reconcile's job. Finished jobs are forwarded here
     too (HZ-378) — no third loop thread."""
     while True:
-        time.sleep(15)
+        time.sleep(farm_config.TEST_WATCHDOG_INTERVAL_S)
         with _lock:
             if state["status"] != "running" or not state["project"]:
                 continue
@@ -1975,12 +2024,13 @@ def _provision_hub(repo: str) -> bool:
 
 
 def _clone_hub(repo: str) -> None:
+    # HZ-1103: clone-only — an existing hub is never fetched or reset here.
     token = _hub_token()
     try:
-        workspaces.ensure(repo, token)
+        workspaces.ensure_hub(repo, token=token)
         print(f"farmd: workspace ready for {repo}", flush=True)
     except Exception as exc:
-        detail = str(exc)
+        detail = scrub(str(exc))
         if token:
             detail = detail.replace(token, "***")
         print(f"farmd: WARNING workspace for {repo} failed: {detail}", flush=True)
@@ -2115,6 +2165,61 @@ async def farm_start(request: Request):
         _hub_auth["token"] = body.get("token")
     threading.Thread(target=_start_async, args=(project, repos, body.get("token")), daemon=True).start()
     return {"ok": True, "starting": True}
+
+
+# HZ-1103: owner/name, as plan_bundle reads a scope repo.
+_HUB_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _hub_sync_repos(body) -> tuple[list[str], int] | str:
+    """(every internal project's repos, in order, deduped; how many tenant
+    projects were skipped), or the 400 error text. Validated whole before any
+    clone starts."""
+    projects = body.get("projects") if isinstance(body, dict) else None
+    if not isinstance(projects, list) or not all(isinstance(entry, dict) for entry in projects):
+        return "projects must be a list"
+    repos, skipped_tenant = [], 0
+    for entry in projects:
+        listed = entry.get("repos")
+        if not isinstance(listed, list):
+            return "repos must be a list"
+        names = [r.get("repo") if isinstance(r, dict) else None for r in listed]
+        if not all(isinstance(name, str) and _HUB_REPO.match(name) for name in names):
+            return "invalid repo"
+        # HZ-758: a tenant project's hubs are its run user's own.
+        if credentials.is_tenant_project(entry.get("project")):
+            skipped_tenant += 1
+            continue
+        repos += names
+    return list(dict.fromkeys(repos)), skipped_tenant
+
+
+@app.post("/farm/hubs/sync")
+async def farm_hubs_sync(request: Request):
+    """HZ-1103: the server's project sync. Starts a background clone for each
+    internal project repo with no hub and returns at once. Clone-only: it
+    never restarts farmd, stops a run, or touches an existing hub."""
+    if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    wanted = _hub_sync_repos(body)
+    if isinstance(wanted, str):
+        return JSONResponse({"error": wanted}, status_code=400)
+    repos, skipped_tenant = wanted
+    started, in_flight, present = [], [], 0
+    for repo in repos:
+        if workspaces.hub_ready(repo):
+            present += 1
+        elif _provision_hub(repo):
+            started.append(repo)
+        else:
+            in_flight.append(repo)
+    if started:
+        print(f"farmd: hub sync cloning {', '.join(started)}", flush=True)
+    return {"ok": True, "started": started, "in_flight": in_flight, "present": present, "skipped_tenant": skipped_tenant}
 
 
 @app.post("/farm/stop")
@@ -2283,12 +2388,14 @@ async def steps_run(request: Request):
     if step_kind_mismatch(body["item"], body["step"]):
         return JSONResponse({"error": "step kind mismatch"}, status_code=400)
     # HZ-758: never for a tenant task — its run user clones its own hub.
-    if not _is_tenant(body) and not (workspaces.hub_path(item_repo) / ".git").exists():
+    if not _is_tenant(body) and not workspaces.hub_ready(item_repo):
         _provision_hub(item_repo)
     # Plan/review-summary steps go to the PM lane (one at a time); everything
     # else to the ephemeral lane (bounded by FARM_MAX_EPHEMERAL). Both launch
     # farm.step_agent (HZ-371). The dispatcher launches both (HZ-212). HZ-117: which is which
     # comes from steps.STEPS's runsIn field, not a hardcoded index tuple.
+    # HZ-1064: a sub-step run of a PM step goes to the ephemeral lane
+    # (lane_for_task).
     #
     # Project/repo rules are stamped into the task at enqueue (HZ-9) as a
     # list of unrendered parts — render_rules_section() (farm/rules.py) does
@@ -2300,7 +2407,7 @@ async def steps_run(request: Request):
     body["rules"] = rules.resolve_rules(project["name"], item_repo, body.get("rules_override"))
     # HZ-383: in the item kind's own rows — checked above, so the kind is known.
     view = steps.FARM_VIEWS[body["item"].get("kind") or "change"]
-    queue = lane_for_index(view, body["step"].get("index", 99))
+    queue = lane_for_task(view, body)
     if queue == "job":
         if not _jobs_enabled():
             return JSONResponse({"error": "jobs_disabled"}, status_code=409)
@@ -3515,10 +3622,21 @@ async def agent_project_message(project_id: int, request: Request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     if not _agent_expected():
         return JSONResponse({"error": "agent_unavailable"}, status_code=503)
-    text = (await _tasks_body(request)).get("text")
-    if not _non_empty_str(text) or len(text) > project_agent_inbox.TEXT_MAX:
+    body = await _tasks_body(request)
+    text = body.get("text")
+    if not _non_empty_str(text):
         return JSONResponse({"error": "invalid_body"}, status_code=400)
-    turn_id = project_agent_inbox.enqueue(project_id, text, "web")
+    if len(text) > project_agent_inbox.TEXT_MAX:
+        return JSONResponse({"error": "message_too_long", "limit": project_agent_inbox.TEXT_MAX}, status_code=400)
+    # HZ-1061: the server's stored thread so far, the agent's whole history
+    # for this turn. Absent (an older server) keeps the resumed session. A
+    # malformed one is refused; the refusal logs no text of the body.
+    history = body.get("history")
+    if history is not None:
+        history = project_agent_inbox.clean_history(history)
+        if history is None:
+            return JSONResponse({"error": "invalid_body"}, status_code=400)
+    turn_id = project_agent_inbox.enqueue(project_id, text, "web", history=history)
     return JSONResponse({"turnId": turn_id, "projectId": project_id, "status": "pending"}, status_code=202)
 
 
@@ -3530,6 +3648,20 @@ def agent_project_turn(project_id: int, turn_id: str, request: Request):
     if turn is None:
         return JSONResponse({"error": "turn_not_found"}, status_code=404)
     return turn
+
+
+# HZ-1060: the Agent screen's "New conversation". It forgets only this
+# project's web session file and size sidecar, and records when, so a turn
+# already in flight does not save the old session back. WhatsApp's session,
+# other projects' sessions and every turn file are left alone. No running
+# agent is needed — deleting a file is enough — so it is never refused 503.
+@app.post("/agent/projects/{project_id}/conversations")
+def agent_project_conversation(project_id: int, request: Request):
+    if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    reset_at = project_agent_inbox.record_reset(project_id)
+    project_agent_session.reset_web_session(project_id)
+    return {"projectId": project_id, "resetAt": reset_at}
 
 
 def _notify_checks(run_id, phase: str) -> None:
@@ -3755,7 +3887,7 @@ async def images_pull(request: Request):
 
 # ---- HO-875: the sl backend's Tasks ----
 # Served by farmd, not by the Node server: the server's own /api/farm/* routes
-# are farmd's way IN to the server, while these four are the server's sl
+# are farmd's way IN to the server, while these five are the server's sl
 # Tracker adapter (server/src/backends/slTracker.js) calling OUT to farmd. The
 # request and response shapes are pinned by
 # farm/tests/fixtures/farm_tasks_contract.json, which the server's tests serve
@@ -3874,6 +4006,26 @@ async def tasks_close(number: int, request: Request):
     return {"number": task["number"], "state": task["state"], "reason": reason, "already_closed": already}
 
 
+@app.post("/api/farm/tasks/{number}/title")
+async def tasks_retitle(number: int, request: Request):
+    """HZ-1066: set a Task's title, and only its title."""
+    refused = _tasks_refusal(request)
+    if refused:
+        return refused
+    body = await _tasks_body(request)
+    repo, title = body.get("repo"), body.get("title")
+    if not _task_repo(repo):
+        return JSONResponse({"error": "repo_required"}, status_code=400)
+    if not _task_text(title, required=True) or len(title) > 1000:
+        return JSONResponse({"error": "title_required"}, status_code=400)
+    try:
+        task = await asyncio.to_thread(TASK_DRIVER.retitle, repo, number, title)
+    except task_driver.TaskNotFound:
+        return JSONResponse({"error": "task_not_found"}, status_code=404)
+    print(f"farmd: Task {number} on {repo} retitled", flush=True)
+    return task
+
+
 @app.post("/internal/steps/checks")
 async def steps_checks(request: Request):
     """The implement step reports its checks starting and ending here; we
@@ -3921,6 +4073,10 @@ _reconcile_claimed_runs()
 # HZ-569: a check this farmd ran before a restart left its processes with no
 # owner; they go now, not on the first tick.
 _sweep_runs()
+# HZ-1073: a test-only limit on a real host would shorten real waits and budgets.
+_test_limits = farm_config.set_test_limits()
+if _test_limits:
+    print(f"farmd: WARNING test-only time limits set: {', '.join(_test_limits)} — hosts must not set these", flush=True)
 threading.Thread(target=_watchdog, daemon=True).start()
 threading.Thread(target=_ephemeral_dispatcher, daemon=True).start()
 threading.Thread(target=_reconcile_loop, daemon=True).start()

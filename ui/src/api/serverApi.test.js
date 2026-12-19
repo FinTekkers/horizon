@@ -1191,3 +1191,20 @@ test('activeProjectId and repoUrl follow the stream: null clears them, a missing
   expect(serverApi.getProjects()).toEqual([])
   expect(serverApi.issueUrl(issue)).toBeNull()
 })
+
+// HZ-1059 metric 4: a refused Agent message rejects with the server's code and
+// the limit it states, so the composer can name it.
+test('sendAgentMessage rejects with the refusal code and its limit; limit is undefined when the body has none', async () => {
+  const serverApi = await import('./serverApi')
+  const refusal = (body) => ({ ok: false, status: 400, json: async () => body })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValueOnce(refusal({ error: 'message_too_long', limit: 20000 })).mockResolvedValueOnce(refusal({ error: 'invalid_body' })),
+  )
+  const tooLong = await serverApi.sendAgentMessage(7, 'x').catch((err) => err)
+  expect([tooLong.message, tooLong.status, tooLong.limit]).toEqual(['message_too_long', 400, 20000])
+  const invalid = await serverApi.sendAgentMessage(7, 'x').catch((err) => err)
+  expect([invalid.message, invalid.status, invalid.limit]).toEqual(['invalid_body', 400, undefined])
+  expect(fetch.mock.calls[0][0]).toMatch(/\/project-agents\/7\/messages$/)
+  expect(fetch.mock.calls[0][1].headers['x-horizon-csrf']).toBe('1')
+})

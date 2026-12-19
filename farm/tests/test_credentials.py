@@ -31,6 +31,18 @@ FARM_VALUE = "super-secret-farm-value"
 APPROVAL_VALUE = "super-secret-approval-value"
 
 
+@pytest.fixture(autouse=True)
+def restore_credential_names(monkeypatch):
+    """Tests here run the real drop_from_process_environ(). Record each name
+    first, so the drop never outlives the test: farmd mints FARM_AGENT_SECRET
+    into os.environ at import (HZ-1055), and later files rely on it."""
+    for name in credentials.GATE_APPROVING:
+        if name in os.environ:
+            monkeypatch.setenv(name, os.environ[name])
+        else:
+            monkeypatch.delenv(name, raising=False)
+
+
 # ---- the name list is shared, not copied ----
 
 

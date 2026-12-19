@@ -60,7 +60,7 @@ const IMPLEMENT = stepIndexOf('change.implement')
 const CLOSE_GATE = endIndex('change') - 1
 
 let issueSeq = 100
-function seedItem(id, { cursor = CLOSE_GATE, turns = 12 } = {}) {
+function seedItem(id, { cursor = CLOSE_GATE, turns = 12, cost = 3.456 } = {}) {
   const issue = ++issueSeq
   db.prepare(
     "INSERT INTO work_item (id, title, priority, cursor, repo, issue, project_id, kind, created_at) VALUES (?, ?, 'Medium', ?, ?, ?, ?, 'change', '2026-11-10 09:00:00')",
@@ -68,8 +68,8 @@ function seedItem(id, { cursor = CLOSE_GATE, turns = 12 } = {}) {
   db.prepare(
     `INSERT INTO step_run (item_id, step_index, attempt, agent, status, started_at, ended_at, agent_run, input_tokens, output_tokens,
        cache_read_tokens, cache_write_tokens, cost_usd, num_turns, model, provider)
-     VALUES (?, ?, 1, 'Eng', 'done', '2026-11-10 10:00:00', '2026-11-10 11:00:00', 1, 120000, 30000, 900000, 5000, 3.456, ?, 'claude-opus-5-5', 'claude')`,
-  ).run(id, IMPLEMENT, turns)
+     VALUES (?, ?, 1, 'Eng', 'done', '2026-11-10 10:00:00', '2026-11-10 11:00:00', 1, 120000, 30000, 900000, 5000, ?, ?, 'claude-opus-5-5', 'claude')`,
+  ).run(id, IMPLEMENT, cost, turns)
   return { id, issue }
 }
 
@@ -166,6 +166,21 @@ test('closing posts one comment: one summary line above one horizon-stats v1 jso
     assert.ok(line.includes(`elapsed ${formatDuration(block.time.elapsed_ms)}`), line)
     assert.ok(line.includes(formatClarification(block.clarification)), line)
     assert.ok(line.includes('$3.46') && line.includes('150.0K tokens') && line.includes('12 turns'), line)
+  })
+})
+
+test('HZ-1047: an item with an unpriced run posts "Cost unknown", and its block holds a null cost', async () => {
+  const { id, issue } = seedItem('SC-U', { cost: null })
+  await withGithub({}, async (gh) => {
+    const res = await approveFinal(id)
+    assert.equal(res.statusCode, 200, res.body)
+    await settleStatsPosts()
+    const [comment] = gh.statsComments(issue)
+    const [line, block] = partsOf(comment.body)
+    assert.equal(block.totals.cost_usd, null)
+    assert.equal(block.totals.tokens, 150000)
+    assert.ok(line.includes('Cost unknown · implement 150.0K tokens, 12 turns'), line)
+    assert.ok(!line.includes('$') && !line.includes('cost not recorded'), line)
   })
 })
 

@@ -14,6 +14,7 @@ Session naming:
                            Agent screen's turns. Always runs on a farm with a
                            project, relaunched at every farmd boot (HZ-1055)
   farm-run-<...>           per-step agents, PM steps included (HZ-212)
+                           (-round suffix: a sub-step run, HZ-1064)
   farm-job-<item>          detached shell-command jobs (HZ-378, no pipe-pane)
 """
 

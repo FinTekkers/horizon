@@ -119,8 +119,8 @@ def test_an_empty_environment_still_unsets_the_credentials(monkeypatch):
     HZ-144 added FARM_MAX_EPHEMERAL to the same `env -u` list for a
     non-credential reason (the tmux server is usually started by farmd, the
     one process that holds it), so the exact list grew, as it did again for
-    HZ-477's FARM_EXPRESS_SLOTS — the property under
-    test is unchanged. The two sets stay separate; see
+    HZ-477's FARM_EXPRESS_SLOTS and HZ-1049's FARM_PM_LANE_CAP — the property
+    under test is unchanged. The two sets stay separate; see
     farm/tests/test_check_env_scrub.py. HZ-1055 added the web agent's
     FARM_AGENT_SECRET to the credentials.
     """
@@ -134,10 +134,21 @@ def test_an_empty_environment_still_unsets_the_credentials(monkeypatch):
         "-u",
         "FARM_MAX_EPHEMERAL",
         "-u",
+        "FARM_PM_LANE_CAP",
+        "-u",
         "FARM_SHARED_SECRET",
         "-u",
         "WA_APPROVAL_SECRET",
     ]
+
+
+def test_the_pm_lane_cap_never_reaches_an_agent_session(monkeypatch):
+    """HZ-1049: FARM_PM_LANE_CAP is farmd's tuning, like FARM_MAX_EPHEMERAL.
+    It is neither forwarded nor left for the pane to inherit from tmux."""
+    source = dict(FULL_ENV, FARM_PM_LANE_CAP="3")
+    assert "FARM_PM_LANE_CAP" not in tmux_mgr.agent_env(STEP_SESSION, source)
+    monkeypatch.setattr(tmux_mgr.os, "environ", source)
+    assert "-u FARM_PM_LANE_CAP" in " ".join(shlex.split(tmux_mgr._env_prefix(STEP_SESSION)))
 
 
 def test_the_prefix_unsets_what_it_refuses_to_forward(monkeypatch):
@@ -208,7 +219,9 @@ def test_farm_model_override_is_forwarded_to_a_step_session():
 
 # Generated on origin/main (445c194) before HZ-663 changed new_session, from
 # FULL_ENV above and the same name, command, cwd and log file. Never copy it
-# from the new code: it is the "before" side of the comparison.
+# from the new code: it is the "before" side of the comparison. The one edit
+# since are HZ-1049's `-u FARM_PM_LANE_CAP`, a new name in AGENT_NEVER_NEEDS,
+# and HZ-1055's `-u FARM_AGENT_SECRET`, a new credential.
 INTERNAL_LAUNCH_BEFORE_HZ663 = [
     ("has-session", "-t", "=farm-run-hz-1-s10-a1"),
     (
@@ -218,7 +231,7 @@ INTERNAL_LAUNCH_BEFORE_HZ663 = [
         "farm-run-hz-1-s10-a1",
         "-c",
         "/repo",
-        "env -u FARM_AGENT_SECRET -u FARM_EXPRESS_SLOTS -u FARM_MAX_EPHEMERAL -u FARM_SHARED_SECRET -u WA_APPROVAL_SECRET "
+        "env -u FARM_AGENT_SECRET -u FARM_EXPRESS_SLOTS -u FARM_MAX_EPHEMERAL -u FARM_PM_LANE_CAP -u FARM_SHARED_SECRET -u WA_APPROVAL_SECRET "
         "FARM_HOME=/home/farm/.horizon-farm FARM_PROVIDER=claude WA_BRIDGE_URL=http://localhost:8080 "
         "CLAUDE_CODE_OAUTH_TOKEN=claude-cli-own-auth HORIZON_URL=http://localhost:3001 "
         "/venv/bin/python -m farm.step_agent --task /q/runs/active/1.json",

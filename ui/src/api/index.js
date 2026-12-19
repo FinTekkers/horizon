@@ -73,6 +73,8 @@ export const {
   createAgentPlan,
   sendAgentMessage,
   getAgentTurn,
+  startNewAgentConversation,
+  getAgentHistory,
   setItemPriority,
   sendItemFeedback,
   pinSessionLikelyVerified,

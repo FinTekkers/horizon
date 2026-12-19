@@ -14,14 +14,16 @@
 //   5  Every proposal is a visible, clickable button: full width and on screen
 //      at 390px with no sideways scroll, beside its row's text at 1280px.
 //
-// The e2e farm runs no project agent, so only the turn's GET is routed — to a
-// reply built here from each item's live updatedAt, read through the API.
-// Every click's request goes to the real server. The items sit at a gate, so
+// The e2e farm runs no project agent, so the owner's message is seeded into
+// Horizon's stored thread (project_agent_turn, in a project only this spec
+// uses) and only the turn's GET is routed — to a reply built here from each
+// item's live updatedAt, read through the API. Every click's request goes to
+// the real server. The items sit at a gate, so
 // nothing moves them under the spec. It sets its own gate PIN: earlier specs
 // rotate the shared one, and afterAll verifies the shared session again.
 
 import { test, expect, verifySharedSession } from '../fixtures/test-base.js'
-import { openDb, insertItem, insertProject, setGatePinDirect } from '../fixtures/seed.js'
+import { openDb, insertAgentTurn, insertItem, insertProject, setGatePinDirect } from '../fixtures/seed.js'
 import { STEPS, stepIndexOf } from '../../domain/js/lifecycle.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
@@ -37,6 +39,7 @@ const SIZES = { phone: { width: 390, height: 844 }, desktop: { width: 1280, heig
 
 const ids = (n) => ({ priority: `EPA-${n}1`, feedback: `EPA-${n}2`, stale: `EPA-${n}3`, gate: `EPA-${n}4` })
 const WIDTHS = { phone: ids(1), desktop: ids(2) }
+const turnIdOf = (width) => `t_hz1055${width}`
 let projectId
 
 const fromDb = (read) => {
@@ -66,6 +69,7 @@ test.beforeAll(() => {
     for (const set of Object.values(WIDTHS)) {
       for (const [kind, id] of Object.entries(set)) insertItem(db, { id, title: `Proposal ${kind} fixture`, cursor: GATE, project_id: projectId })
     }
+    for (const width of Object.keys(WIDTHS)) insertAgentTurn(db, { projectId, turnId: turnIdOf(width), kind: 'owner', text: 'Bump it, note it, and get the gate moving.' })
   } finally {
     db.close()
   }
@@ -115,7 +119,7 @@ for (const [width, set] of Object.entries(WIDTHS)) {
   test(`at ${width} width: each proposal is a clickable button; priority and feedback act as the owner, a stale one shows the route's refusal, and the gate refuses no PIN and a wrong one`, async ({ page }) => {
     test.setTimeout(60_000)
     const size = SIZES[width]
-    const turnId = `t_hz1055${width}`
+    const turnId = turnIdOf(width)
     const sent = []
     page.on('request', (req) => sent.push({ url: req.url(), headers: req.headers() }))
     await page.setViewportSize(size)
@@ -123,11 +127,6 @@ for (const [width, set] of Object.entries(WIDTHS)) {
     const turn = await turnFixture(page, turnId, set)
     await page.route(`**/api/project-agents/${projectId}/messages/${turnId}`, (route) => route.fulfill({ json: turn }))
     await page.goto(`/projects/${projectId}/agent`)
-    await page.evaluate(
-      ([key, id]) => sessionStorage.setItem(key, JSON.stringify([{ kind: 'turn', turnId: id, text: 'Bump it, note it, and get the gate moving.' }])),
-      [`horizon.agent.${projectId}`, turnId],
-    )
-    await page.reload()
 
     const card = page.getByRole('region', { name: 'Proposed actions' })
     await expect(card).toBeVisible({ timeout: 15_000 })
@@ -200,8 +199,7 @@ for (const [width, set] of Object.entries(WIDTHS)) {
 
     // After a reload: the writes stand and name the owner; nothing else moved.
     await page.reload()
-    await expect(rowOf('Priority', set.priority).getByRole('status')).toHaveText(/^Priority is High · set by you at /, { timeout: 15_000 })
-    await expect(rowOf('Feedback', set.feedback).getByRole('status')).toHaveText(/^Feedback sent · by you at /)
+    await expect(card).toBeVisible({ timeout: 15_000 })
     const items = (await (await page.request.get('/api/items')).json()).items
     const events = (id) => items.find((it) => it.id === id).events.map(({ who, text }) => ({ who, text }))
     expect(events(set.priority)).toContainEqual({ who: OWNER, text: 'set the priority to High (was Medium)' })

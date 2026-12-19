@@ -50,7 +50,7 @@ def main() -> None:
         log("FARM_AGENT_SECRET is not set — change sets cannot be proposed (farmd mints it at boot)")
 
     ensure_dirs()
-    state = concierge_agent.ConciergeState(AGENT_KEY, None, session_prefix="agent")
+    state = concierge_agent.ConciergeState(AGENT_KEY, None)
     log(f"project agent up for the Agent screen (poll every {config.FARM_WA_POLL_S}s)")
     while True:
         try:

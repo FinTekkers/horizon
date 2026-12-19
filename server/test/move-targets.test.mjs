@@ -96,6 +96,13 @@ function assertTargetShape(targets, where) {
 
 test('metric 1 and 4: at every step of every kind, each listed stepKey moves a fresh item there with one item_move row', async () => {
   let walked = 0
+  // HZ-1073: each PIN check is a scrypt hash, and the walk makes hundreds of
+  // moves. The first move sends the PIN; the rest ride on the session it
+  // verified (HZ-704), as a browser's do. metric 3 and the parity test below
+  // still send the PIN on every move.
+  const pinHeaders = { cookie, 'x-human-key': pin }
+  const sessionHeaders = { cookie, 'x-horizon-csrf': '1' }
+  let firstWho = null
   for (const variant of VARIANTS) {
     const { name, ...opts } = variant
     for (const step of stepsFor(variant.kind)) {
@@ -104,8 +111,11 @@ test('metric 1 and 4: at every step of every kind, each listed stepKey moves a f
       assertTargetShape(targets, `${name} at ${step.key}`)
       for (const target of targets) {
         const id = seed(step.index, opts)
-        const res = await move(id, { stepKey: target.stepKey, from: step.key, note: `to ${target.stepKey}` })
+        const res = await move(id, { stepKey: target.stepKey, from: step.key, note: `to ${target.stepKey}` }, firstWho === null ? pinHeaders : sessionHeaders)
         assert.equal(res.statusCode, 200, `${name}: ${step.key} → ${target.stepKey}: ${res.body}`)
+        const { who } = db.prepare('SELECT who FROM item_move WHERE item_id = ?').get(id)
+        firstWho ??= who
+        assert.equal(who, firstWho, 'a session move records the same actor as the PIN move')
         const { stepKey, substepId } = decodeMoveKey(target.stepKey)
         assert.equal(moveKeyOf(row(id)), stepKey, `${name}: ${step.key} → ${target.stepKey}`)
         if (substepId) assert.equal(row(id).substep_cursor, substepId)

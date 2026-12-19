@@ -235,3 +235,9 @@ def test_r8_r13_every_flag_is_raised_by_one_of_the_ls210_reviews():
                 assert any(name.lower() in label.lower() or label.lower().startswith(name.lower()) for label in LS210_LABELS), name
     broken = LS210.replace("Raised by: Architecture review. **Decide", "Raised by: Security. **Decide")
     assert "flag 3 is raised by Security, which is no input artifact" in check(broken)
+
+
+@pytest.mark.parametrize("written", ["**PROCEED WITH CONDITIONS.**", "**PROCEED.**", "**SEND BACK:**"])
+def test_r7_a_bold_verdict_with_trailing_punctuation_passes(written):
+    """18 Dec: the PM writes `**PROCEED WITH CONDITIONS.**`; it still counts."""
+    assert check(LS210.replace("**PROCEED WITH CONDITIONS**", written, 1)) == []

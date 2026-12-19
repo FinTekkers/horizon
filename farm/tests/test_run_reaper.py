@@ -81,7 +81,15 @@ class KillGuard:
         self.violations: list[str] = []
 
     def allowed(self, pid: int) -> bool:
-        return pid > 1 and pid not in self.stale.entries and pid in self.procs.mine()
+        if pid <= 1 or pid in self.stale.entries:
+            return False
+        # A process this test started with Popen and has not reaped yet is
+        # its own even while dying: kill_all's SIGKILL can leave it a zombie
+        # (gone from mine()) before the killpg that follows. Unreaped, its
+        # pid can't have been reused.
+        if any(proc.pid == pid and proc.returncode is None for proc in self.procs.started):
+            return True
+        return pid in self.procs.mine()
 
     def refuse(self, what: str):
         self.violations.append(what)

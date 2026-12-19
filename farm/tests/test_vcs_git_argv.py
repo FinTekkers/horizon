@@ -19,7 +19,7 @@ import pytest
 
 from farm import conflict_resolver, premerge, step_agent, workspaces
 from farm.tests.conflict_fixtures import git, make_repo_hub, origin_branch_sha, push_new_branch
-from farm.tests.vcs_spy import GitRecorder
+from farm.tests.vcs_spy import CloningGitRecorder, GitRecorder
 
 REPO = "acme/demo"
 VCS_GIT = "farm.vcs.git"
@@ -185,7 +185,9 @@ def test_ensure_existing_hub_argv_unchanged(ws_root, monkeypatch):
     recorder, hub = _ensure_existing_hub(ws_root, monkeypatch)
     h = str(hub)
     # Every kwarg is pinned, so a call that gained cwd= or env= fails here.
+    # HZ-1103: the remote URL is read first; a bare one is left as it is.
     assert [(s.argv, s.kwargs) for s in recorder.spawns] == [
+        (["git", "-C", h, "config", "--get", "remote.origin.url"], dict(TEXT, timeout=300)),
         (["git", "-C", h, "fetch", "--all", "--prune"], dict(TEXT, timeout=300)),
         (["git", "-C", h, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], dict(TEXT, timeout=300)),
         (["git", "-C", h, "checkout", "-f", "main"], dict(TEXT, timeout=300)),
@@ -207,7 +209,7 @@ def _tenant_clone(tmp_path, monkeypatch):
     monkeypatch.setattr(workspaces, "FARM_HOME", farm_home)
     monkeypatch.setattr(workspaces, "WORKSPACES_DIR", farm_home / "workspaces")
     # Stubbed: the clone URL is the real github.com one.
-    recorder = GitRecorder(monkeypatch, stub=True)
+    recorder = CloningGitRecorder(monkeypatch)
     hub = workspaces.ensure_tenant_hub(REPO)
     return recorder, hub
 
@@ -215,14 +217,17 @@ def _tenant_clone(tmp_path, monkeypatch):
 def test_tenant_clone_argv_unchanged(tmp_path, monkeypatch):
     recorder, hub = _tenant_clone(tmp_path, monkeypatch)
     helper = workspaces.TENANT_CREDENTIAL_HELPER
+    # HZ-1103: cloned into a temp dir beside the hub, renamed into place.
+    tmp = str(hub.with_name(f".{hub.name}.cloning"))
     assert [s.argv for s in recorder.spawns] == [
         [
             "git", "-c", "credential.helper=", "-c", f"credential.helper={helper}",
-            "clone", f"https://github.com/{REPO}.git", str(hub),
+            "clone", f"https://github.com/{REPO}.git", tmp,
         ],
-        ["git", "-C", str(hub), "config", "--replace-all", "credential.helper", ""],
-        ["git", "-C", str(hub), "config", "--add", "credential.helper", helper],
+        ["git", "-C", tmp, "config", "--replace-all", "credential.helper", ""],
+        ["git", "-C", tmp, "config", "--add", "credential.helper", helper],
     ]
+    assert (hub / ".git" / "HEAD").is_file()
     clone, reset, add = (s.kwargs for s in recorder.spawns)
     env = clone.pop("env")
     assert env["GIT_TERMINAL_PROMPT"] == "0"

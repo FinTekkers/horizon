@@ -76,7 +76,7 @@ import { choiceValues } from '../../domain/js/providers.js'
 import { PERSONAS } from './personas.js'
 import { BACKENDS, DEFAULT_BACKEND } from './backends/names.js'
 import { repoLinks } from './links.js'
-import { hasGithubIssue, hasTrackerRef, trackerRefText } from './trackerRefs.js'
+import { hasGithubIssue, hasTrackerRef, isTaskBackedItem, trackerRefText } from './trackerRefs.js'
 import { backendOf, compareFiles, forItem, forKind, forRepo, githubTestHooks, screenshotPublisherFor } from './backends/index.js'
 import * as definitions from './definitions.js'
 import * as visualPages from './visualPages.js'
@@ -1751,17 +1751,34 @@ export function buildApp({
       return reply.code(503).send({ error: 'farm unavailable' })
     }
   }
+  // HZ-1059: a body that fails the schema is answered here, after the owner
+  // and same-origin checks, with a code and never the validator's words: text
+  // over MESSAGE_TEXT_MAX is 400 message_too_long with the limit, anything else
+  // 400 invalid_body. attachValidation is on this route only. ajv coerces a
+  // number to a string and drops an unknown key, so a body that is not exactly
+  // { text: <string> } is noted before it runs.
+  const malformedMessage = new WeakSet()
+  const isMessageBody = (body) => body != null && typeof body.text === 'string' && Object.keys(body).length === 1
+  function agentMessageRefusal(error) {
+    const tooLong = error.validationContext === 'body' && error.validation?.some((v) => v.keyword === 'maxLength' && v.instancePath === '/text')
+    return tooLong ? { error: 'message_too_long', limit: projectAgent.MESSAGE_TEXT_MAX } : { error: 'invalid_body' }
+  }
   fastify.post(
     '/api/project-agents/:id/messages',
     {
       config: { scope: 'owner:strict' },
+      attachValidation: true,
+      preValidation: (request, reply, done) => {
+        if (!isMessageBody(request.body)) malformedMessage.add(request)
+        done()
+      },
       schema: {
         params: agentParams,
         body: {
           type: 'object',
           required: ['text'],
           additionalProperties: false,
-          properties: { text: { type: 'string', minLength: 1, maxLength: 2000 } },
+          properties: { text: { type: 'string', minLength: 1, maxLength: projectAgent.MESSAGE_TEXT_MAX } },
         },
         response: { 202: OK_OBJECT, 400: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 503: ERROR_OBJECT },
         security: SESSION_SECURITY,
@@ -1771,10 +1788,12 @@ export function buildApp({
       if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
       if (!requireSession(request, reply)) return
       if (sameOrigin(request) !== 'ok') return reply.code(403).send({ error: 'cross_site_refused' })
+      if (request.validationError) return reply.code(400).send(agentMessageRefusal(request.validationError))
+      if (malformedMessage.has(request)) return reply.code(400).send({ error: 'invalid_body' })
       const blocked = projectAgent.projectBlock(request.params.id)
       if (blocked) return reply.code(AGENT_STATUS[blocked]).send({ error: blocked })
       if (!request.body.text.trim()) return reply.code(400).send({ error: 'invalid_body' })
-      return relayTurn(reply, () => projectAgent.forwardTurn(request.params.id, request.body.text))
+      return relayTurn(reply, () => projectAgent.sendTurn(request.params.id, request.body.text))
     },
   )
   fastify.get(
@@ -1794,7 +1813,63 @@ export function buildApp({
     async (request, reply) => {
       if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
       if (!requireSession(request, reply)) return
-      return relayTurn(reply, () => projectAgent.fetchTurn(request.params.id, request.params.turnId))
+      return relayTurn(reply, async () => {
+        const result = await projectAgent.fetchTurn(request.params.id, request.params.turnId)
+        if (result.status === 200) projectAgent.recordOutcome(request.params.id, 'web', request.params.turnId, result.data)
+        return result
+      })
+    },
+  )
+  // HZ-1061: the stored thread, per project and channel, oldest first — the
+  // turns the agent gets as history. Guarded as the turn read. A GET that
+  // may write: it first asks farmd for the newest open turns' outcomes and
+  // records the settled ones (idempotent, once per turn). A disabled project
+  // still reads its thread.
+  fastify.get(
+    '/api/project-agents/:id/history',
+    {
+      config: { scope: 'owner:strict' },
+      schema: {
+        params: agentParams,
+        querystring: { type: 'object', properties: { channel: { type: 'string', enum: projectAgent.CHANNELS, default: 'web' } } },
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT },
+        security: SESSION_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!requireSession(request, reply)) return
+      const { id } = request.params
+      const { channel } = request.query
+      if (projectAgent.projectBlock(id) === 'project_not_found') return reply.code(404).send({ error: 'project_not_found' })
+      if (FARM_URL) await projectAgent.backfillOutcomes(id, channel).catch(() => {})
+      const turns = projectAgent.readHistory(id, channel)
+      return { projectId: id, channel, limit: projectAgent.HISTORY_LIMIT, turns, resets: projectAgent.readResets(id, channel, turns) }
+    },
+  )
+  // HZ-1060: "New conversation" — the project's next Agent-screen turn runs
+  // in a fresh model session, given only the turns after it. The farm's web
+  // session file is forgotten and a marker row is added to the thread: no
+  // Plan, change set, item or earlier turn is touched, nor another project's
+  // or WhatsApp's session.
+  fastify.post(
+    '/api/project-agents/:id/conversations',
+    {
+      config: { scope: 'owner:strict' },
+      schema: {
+        params: agentParams,
+        body: { type: 'object', additionalProperties: false, properties: {} },
+        response: { 200: OK_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 503: ERROR_OBJECT },
+        security: SESSION_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!requireSession(request, reply)) return
+      if (sameOrigin(request) !== 'ok') return reply.code(403).send({ error: 'cross_site_refused' })
+      const blocked = projectAgent.projectBlock(request.params.id)
+      if (blocked) return reply.code(AGENT_STATUS[blocked]).send({ error: blocked })
+      return relayTurn(reply, () => projectAgent.resetConversation(request.params.id))
     },
   )
 
@@ -3871,11 +3946,13 @@ export function buildApp({
   }
 
   // HZ-544: turn Autopilot off (or back on) for one item in an Autopilot
-  // project, by adding or removing the `autopilot-off` label on its issue —
-  // the label is the only stored state, so the edit is awaited and synced back
-  // before answering, and a GitHub refusal changes nothing (502). Turning it
-  // off (every gate waits for a human) needs a browser session only; handing
-  // the gates back to Autopilot (`off: false`) needs the gate PIN.
+  // project. A GitHub item: by adding or removing the `autopilot-off` label on
+  // its issue — the label is the only stored state, so the edit is awaited and
+  // synced back before answering, and a GitHub refusal changes nothing (502).
+  // HZ-1049: a Task-backed (sl) item: its row is the state, written by
+  // store.setItemAutopilotOff with no farm or GitHub call. Turning it off
+  // (every gate waits for a human) needs a browser session only; handing the
+  // gates back to Autopilot (`off: false`) needs the gate PIN — on both paths.
   fastify.post(
     '/api/items/:id/autopilot-off',
     {
@@ -3901,6 +3978,12 @@ export function buildApp({
       }
       const item = store.getItem(request.params.id)
       if (!item) return reply.code(404).send({ error: 'not_found' })
+      if (isTaskBackedItem(item)) {
+        const result = store.setItemAutopilotOff(item.id, off)
+        if (result.error) return reply.code(404).send({ error: result.error })
+        const view = store.itemViewById(item.id)
+        return { ok: true, autopilotOff: !!view?.autopilotOff, item: view }
+      }
       if (!hasGithubIssue(item)) return reply.code(409).send({ error: 'no_github_issue' })
       let issue
       try {
@@ -5501,6 +5584,9 @@ export function buildApp({
       // HZ-244: set up the repo's GitHub webhook. Never fails the connect — the
       // outcome rides along as `webhook` for Admin to show.
       const webhook = await webhooks.ensure(canonical).catch(() => ({ status: 'error', lastResponseCode: null, reason: null }))
+      // HZ-1103: the farm clones the new repo's hub now, with no restart.
+      // Not awaited, and it never throws: the connect's reply is unchanged.
+      orchestrator.syncFarmHubs(request.log)
       setup.record('repo_connect', canonical)
       broadcast()
       return { ...result, defaultBranch: store.getDefaultBranch(canonical)?.branch ?? null, webhook }

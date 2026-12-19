@@ -1130,6 +1130,14 @@ export async function getAgentTurn() {
   throw Object.assign(new Error('turn_not_found'), { status: 404 })
 }
 
+export async function startNewAgentConversation() {
+  throw Object.assign(new Error('farm unavailable'), { status: 503 })
+}
+
+export async function getAgentHistory() {
+  return { turns: [], resets: [] }
+}
+
 // HZ-1055: mock mode has no turn, so no proposal is ever clicked.
 export async function setItemPriority() {
   throw new Error('Proposed actions are read-only in mock mode — run the server to act on one')

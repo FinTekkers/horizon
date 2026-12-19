@@ -457,3 +457,73 @@ def test_the_sdk_result_message_usage_and_cost_reach_the_reply(monkeypatch):
         reply_ = agent_runner.run_agent("p", agent="eng")
     assert reply_["usage"] == {k: v for k, v in STUB["usage"].items() if k not in ("agent_run", "num_turns")}
     assert meter.report() == {**STUB["usage"], "num_turns": 2}
+
+
+# ---- HZ-1047: tokens with no price (Muse) ----
+
+CLAUDE_CALL = {"input_tokens": 100, "output_tokens": 10, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.5}
+
+
+def test_a_claude_call_and_an_unpriced_muse_call_sum_tokens_with_cost_unknown():
+    from farm.tests.test_muse_usage import CMD_1_USAGE
+
+    with agent_runner.usage_meter() as meter:
+        agent_runner._meter_call("claude", STUB["model"], dict(CLAUDE_CALL), 2)
+        agent_runner._meter_call("muse", "muse-spark-1.3", dict(CMD_1_USAGE), 3)
+    assert meter.report() == {
+        "agent_run": True,
+        "input_tokens": 8100,
+        "output_tokens": 610,
+        "cache_read_tokens": 4000,
+        "cache_write_tokens": 0,
+        "cost_usd": None,
+        "num_turns": 5,
+    }
+
+
+def test_a_claude_call_alone_keeps_its_cost():
+    with agent_runner.usage_meter() as meter:
+        agent_runner._meter_call("claude", STUB["model"], dict(CLAUDE_CALL), 2)
+    assert meter.report()["cost_usd"] == 0.5
+
+
+def test_a_missing_cost_key_is_still_unknown_usage():
+    no_cost = {k: v for k, v in CLAUDE_CALL.items() if k != "cost_usd"}
+    with agent_runner.usage_meter() as meter:
+        agent_runner._meter_call("claude", STUB["model"], dict(CLAUDE_CALL), 2)
+        agent_runner._meter_call("muse", "muse-spark-1.3", no_cost, 3)
+    assert meter.report() == {"agent_run": True, **{key: None for key in FIGURES}, "num_turns": 5}
+
+
+@pytest.mark.parametrize("cost", ["0.5", True], ids=["text", "bool"])
+def test_a_cost_that_is_not_a_number_or_none_is_unknown_usage(cost):
+    with agent_runner.usage_meter() as meter:
+        agent_runner._meter_call("claude", STUB["model"], {**CLAUDE_CALL, "cost_usd": cost}, 2)
+    assert meter.report()["input_tokens"] is None
+
+
+def test_a_muse_step_posts_its_tokens_with_cost_none(tmp_path, monkeypatch):
+    """End to end: step_agent.main() runs a plan step on the real Muse
+    provider (its process stubbed at _stream). The stub writes the session
+    log as Muse would, and the posted usage carries its tokens and turns
+    with cost_usd None."""
+    from farm.providers import muse
+    from farm.tests.test_muse_usage import CMD_1_USAGE, SENTINEL, install_session_log
+
+    sessions = tmp_path / "muse-sessions"
+    monkeypatch.setenv("FARM_MUSE_SESSIONS_DIR", str(sessions))
+    monkeypatch.setenv("FARM_PROVIDER", "muse")
+    monkeypatch.delenv(agent_runner.MODEL_OVERRIDE_ENV, raising=False)
+
+    def fake_stream(cmd, **kwargs):
+        install_session_log(sessions, cmd[cmd.index("--session-id") + 1])
+        event = {"payload_type": "run.terminal.completed", "payload": {"terminal": "completed", "text": reply(), "command_id": "cmd-1"}}
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=json.dumps(event), stderr="")
+
+    monkeypatch.setattr(muse, "_stream", fake_stream)
+    posted = run_main(tmp_path, monkeypatch, plan_task(5510))
+
+    assert posted["ok"] is True, posted
+    assert posted["artifacts"]["provider"] == "muse"
+    assert posted["artifacts"]["usage"] == {"agent_run": True, **CMD_1_USAGE, "num_turns": 3}
+    assert SENTINEL not in json.dumps(posted)

@@ -327,6 +327,7 @@ unset on this host, so the code default of 4 is in force.
 |---|---|---|---|
 | `/etc/horizon/farm.env` | `FARM_MAX_EPHEMERAL` | `6` | how many agent steps run at once. The code default in `farm/farmd.py` stays **4** on purpose: raising the default would silently re-raise the cap on every other host |
 | `/etc/horizon/farm.env` | `FARM_EXPRESS_SLOTS` | (unset ⇒ 1) | HZ-477: extra agent slots that only short steps (planning and reviews, `"short": true` in `domain/steps.json`) may use, next to the `FARM_MAX_EPHEMERAL` general ones. `0` turns the express slot off; the queue still starts the furthest-along step first |
+| `/etc/horizon/farm.env` | `FARM_PM_LANE_CAP` | (unset ⇒ 1) | HZ-1049: how many PM-lane steps (0/1/2/9) run at once. Separate from `FARM_MAX_EPHEMERAL`: PM steps never use its slots. A value that is not a positive integer logs one warning line and falls back to 1. Read at import, so a change needs a farmd restart |
 | `/etc/horizon/farm.env` | `FARM_MAX_CONCURRENT_CHECKS` | `2` | how many check suites run at once. **Set this before raising the line above** |
 | `/etc/horizon/farm.env` | `FARM_CHECK_SLOT_WAIT_MAX_S` | (unset ⇒ 1200) | how long a run waits for a capacity slot before proceeding **without** one. Sized above the worst legitimate queue (2 waves × the measured p95 suite) and below the step watchdog — do not lower it to "fail faster", that disables the cap under load |
 | `/etc/horizon/farm.env` | `FARM_CHECK_METRICS_PHASE` | measurement only | tags records during a measurement window; remove it afterwards |
@@ -1068,6 +1069,15 @@ nothing.
   unknown to its repo, so keep the file across restarts. Close reasons map to
   `--outcome`: `completed` → `resolved`, `not_planned` → `unresolved`. The
   close summary is the `--outcome-comment`.
+- **Item codes in titles (HZ-1066).** Right after filing, the server renames
+  each issue or Task it filed to `<id>: <title>`: a title-only `PATCH` on
+  GitHub, and `POST /api/farm/tasks/{n}/title` on Tasks, which the Meta driver
+  runs as `meta tasks.task edit --task=T<n> --title=…`. That verb was not
+  checked against a live `meta` CLI; if it is refused, the Task keeps its plain
+  title and the server retries it at most every 30 minutes. Only records filed
+  after this change are renamed (`work_item.title_code_pending`). On a rollback,
+  renamed issues keep their code, and the old server syncs it into the item's
+  title, so its new PR titles read `<id>: <id>: …` until the issues are renamed back.
 - **No farm, no `sl` items.** With `FARM_URL` unset, creating an item on an
   `sl` repo answers **400** `backend_unsupported`, and nothing is sent.
 - **Do not switch a real repo to `sl` yet.** The `sl` PR, land and release

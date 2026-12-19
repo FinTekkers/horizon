@@ -36,6 +36,7 @@ const store = await import('../src/store.js')
 const orchestrator = await import('../src/orchestrator.js')
 const planDraft = await import('../src/planDraft.js')
 const { filedMap } = await import('../src/planFiling.js')
+const { titleTestHooks } = await import('../src/trackerTitles.js')
 const { priorityLabelName } = await import('../src/priorityLabels.js')
 const { buildApp } = await import('../src/app.js')
 const { STEPS, kindStepIndex, stepKeyAt, APPROVE_FILE_GATE_INDEX, PLAN_DRAFT_STEP_INDEX } = await import('../../domain/js/lifecycle.js')
@@ -467,6 +468,8 @@ test('HZ-642: items filed before a send-back are never relabelled by a re-approv
   const firstKeys = keysOf(id)
   const earlyIssues = early.map((local) => store.getItem(firstKeys[local]))
   for (const child of earlyIssues) assert.equal(child.autopilot_off, 1)
+  // HZ-1066: the first filing's title renames land before the send-back.
+  await titleTestHooks.settled()
   const callsBefore = stub.calls.length
 
   await sendBackToGate(id)

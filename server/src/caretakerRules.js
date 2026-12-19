@@ -70,6 +70,15 @@ export function operatorDecideLines(rule, text) {
     .filter((line) => line.toLowerCase().startsWith(prefix))
 }
 
+// The PM often closes its bold verdict with punctuation inside the bold,
+// `**PROCEED WITH CONDITIONS.**`, which no marker matched: every such item
+// at Review before execution pinged the owner instead of being approved
+// (18 Dec: 11 Horizon items). Drop one trailing `.`, `:` or `!` inside a bold
+// run before matching, so the markers stay exactly as the policy writes them.
+export function verdictText(lines) {
+  return lines.join('\n').replace(/\*\*([^*\n]+?)[.:!]\*\*/g, '**$1**')
+}
+
 export const EVALUATORS = {
   'any.operator_decide': (rule, facts) => {
     const [line] = operatorDecideLines(rule, facts.artifact)
@@ -99,7 +108,7 @@ export const EVALUATORS = {
     return letters.size === 1 ? { reason: `recommended option ${[...letters][0]}` } : null
   },
   'g10.send_back': (rule, facts) => {
-    const verdict = section(facts.artifact, rule.section).join('\n')
+    const verdict = verdictText(section(facts.artifact, rule.section))
     const marker = rule.markers.find((m) => verdict.includes(m))
     if (!marker) return null
     // The whole action list verbatim, sub-bullets included, is the comment.
@@ -110,7 +119,7 @@ export const EVALUATORS = {
     }
   },
   'g10.approve': (rule, facts) => {
-    const verdict = section(facts.artifact, rule.section).join('\n')
+    const verdict = verdictText(section(facts.artifact, rule.section))
     const marker = rule.markers.find((m) => verdict.includes(m))
     return marker ? { reason: `PM said ${marker.replace(/\*\*/g, '')}` } : null
   },

@@ -261,6 +261,8 @@ test('metric 3: a live batch releases its items to a smoke check against its own
     assert.equal(row(id).release_tag, tag)
     const expected = (DEPLOY_WAIT_MS - (Date.now() - msOf(startedAt))) / 1000
     assert.ok(Math.abs(body.deploy_wait.timeout_s - expected) < 5, `timeout_s ${body.deploy_wait.timeout_s} vs ${expected}`)
+    // HZ-1072: the farm also counts a newer live release containing this merge.
+    assert.equal(body.deploy_wait.merge_sha, entry(id).merge_sha)
     assert.equal(entry(id).status, 'released')
   }
   assert.equal(releasePosts().length, 1, 'no per-item release (createDeployRelease) at dispatch')
