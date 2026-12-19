@@ -31,6 +31,7 @@ import * as store from './store.js'
 import { STEPS, ACCEPT_GATE_INDEX, isClosed } from '../../domain/js/lifecycle.js'
 import { redact } from './caretakerRules.js'
 import { ACT_GATES } from './caretakerActor.js'
+import { ARRIVAL_RUN_SQL } from './caretaker.js'
 import { openBlockingAsks, stepLabel } from './asks.js'
 import { ownerJid } from './waApprovers.js'
 
@@ -59,8 +60,7 @@ const selectAskCandidates = db.prepare(`
 // key caretaker.js and caretakerActor.js use.
 const selectHeldItems = db.prepare(`
   SELECT w.id AS item_id, w.title, w.cursor, w.project_id, w.autopilot_off, p.autopilot,
-         COALESCE((SELECT MAX(s.id) FROM step_run s WHERE s.item_id = w.id
-               AND s.step_index = w.cursor - 1 AND s.substep_id IS NULL AND s.status = 'done'), 0) AS arrival_run_id
+         ${ARRIVAL_RUN_SQL} AS arrival_run_id
     FROM work_item w JOIN project p ON p.id = w.project_id
    WHERE p.autopilot IN ('shadow','on') AND p.enabled = 1 AND w.abandoned_at IS NULL
      AND w.cursor IN (${HOLD_GATES.join(',')})

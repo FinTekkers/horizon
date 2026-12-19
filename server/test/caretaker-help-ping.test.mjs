@@ -236,3 +236,34 @@ test('migration: an HZ-272 caretaker_ping keeps every row column by column and t
     after.close()
   }
 })
+
+// ---- HZ-1077: the trivial lane at Review before execution ----
+
+test('trivial lane: no QA run, or a QA run with an unreadable verdict, gets one owner ping and no gate action', async () => {
+  const caretaker = await import('../src/caretaker.js')
+  const QA_STEP = STEPS.findIndex((s) => s.label === 'QA reviews the test plan')
+  const pid = project()
+  const acted = []
+  const recording = {
+    approve: async (id) => acted.push(id) && { ok: true },
+    sendBack: async (id) => acted.push(id) && { ok: true },
+  }
+  for (const id of ['TR-NOQA', 'TR-GARBLED']) {
+    item(id, pid, QA_STEP + 1)
+    db.prepare("UPDATE work_item SET lane = 'trivial', cursor = 10 WHERE id = ?").run(id)
+  }
+  db.prepare("INSERT INTO step_run (item_id, step_index, agent, status, output, artifact) VALUES (?, ?, 'x', 'done', 'reviewed', ?)").run(
+    'TR-GARBLED',
+    QA_STEP,
+    '## What could break\n- Nothing.\n\n## Verdict\nlooks fine to me\n',
+  )
+  caretaker.sweepCaretaker({ log: silent, now: () => clock })
+  const reasons = (id) => db.prepare('SELECT decision, rule_id, reason FROM caretaker_eval WHERE item_id = ?').all(id)
+  assert.deepEqual(reasons('TR-NOQA'), [{ decision: 'ping_human', rule_id: 'g10.trivial.ping', reason: 'trivial lane: QA review missing' }])
+  assert.deepEqual(reasons('TR-GARBLED'), [{ decision: 'ping_human', rule_id: 'g10.trivial.ping', reason: 'trivial lane: QA verdict unreadable' }])
+  for (let i = 0; i < 2; i++) await actor.actOnDecisions({ gateActions: recording, log: silent, now: () => clock, send })
+  for (const id of ['TR-NOQA', 'TR-GARBLED']) {
+    assert.deepEqual(sentFor(id), [{ to: OWNER, body: `Autopilot needs you: ${id} "Fix ${id}" is waiting at "${STEPS[10].label}".` }], id)
+  }
+  assert.deepEqual(acted, [])
+})

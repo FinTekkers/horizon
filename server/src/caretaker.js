@@ -35,6 +35,13 @@
 // done. In a 'shadow' or 'off' project the label changes nothing here. The UI
 // shows the item as off under the same rule (StatusPill.jsx autopilotOffShown).
 //
+// HZ-1077: the trivial lane skips "Summarize reviews & recommend", so at
+// Review before execution its source run is the last row the lane does run
+// ("QA reviews the test plan"), not cursor - 1. sourceStepIndex() is that
+// rule and ARRIVAL_RUN_SQL is generated from it, so the sweep, the actor and
+// the help ping all key the arrival on the same run. Every other gate, and an
+// item with no lane, still reads cursor - 1.
+//
 // HZ-731: an item with an open blocking ask is not judged at all, in any mode
 // — like releaseSettled, the arrival records nothing — so no decision is
 // locked in and nothing approves. Once the owner (or Autopilot,
@@ -45,7 +52,18 @@ import { db } from './db.js'
 import * as store from './store.js'
 import { listTargetStatuses } from './deploy.js'
 import { readFarmFile } from './definitions.js'
-import { STEPS, gateStepIndexes, requiredStepIndex, stepKeyAt, ACCEPT_GATE_INDEX } from '../../domain/js/lifecycle.js'
+import {
+  STEPS,
+  ITEM_KINDS,
+  LANES,
+  gateStepIndexes,
+  requiredStepIndex,
+  stepKeyAt,
+  ACCEPT_GATE_INDEX,
+  itemKindOf,
+  laneOf,
+  laneSkips,
+} from '../../domain/js/lifecycle.js'
 import { ACTOR, DECISIONS, decide, parsePolicy, redact } from './caretakerRules.js'
 import { MERGEABLE_DEFER_CAP_MS, mergeableProbeState, reviewPassed } from './caretakerMergeable.js'
 import { deploySkipReason } from './deploySkip.js'
@@ -59,10 +77,49 @@ import { notImportedSql } from './importedItem.js'
 const APPROVE_AND_PRIORITIZE = requiredStepIndex('Approve & prioritize this work')
 export const CARETAKER_GATES = gateStepIndexes().filter((i) => i !== APPROVE_AND_PRIORITIZE)
 const RELEASE_GATE = requiredStepIndex('Review the work & close')
+const REVIEW_GATE = requiredStepIndex('Review before execution')
 // How long gate 15 waits for the webhook deploy to log an outcome before it
 // is judged on whatever is on record (which then pings the human).
 export const RELEASE_SETTLE_MS = 30 * 60 * 1000
 const RESWEEP_MS = 60 * 1000
+
+// The step whose done run feeds the gate: the row before it, except that at
+// Review before execution a lane walks back past the rows it skips (HZ-1077).
+export function sourceStepIndex(item, gateIndex) {
+  let index = gateIndex - 1
+  if (gateIndex !== REVIEW_GATE) return index
+  const skips = laneSkips(item)
+  while (index > 0 && skips.has(index)) index--
+  return index
+}
+
+// sourceStepIndex() as SQL over alias w, generated from it for every lane and
+// kind at every caretaker gate, so the two cannot drift. A blank kind reads
+// as itemKindOf's default, as laneOf does.
+const SQL_NAME = /^[\w.-]+$/
+const sqlName = (name) => {
+  if (!SQL_NAME.test(name)) throw new Error(`caretaker: ${JSON.stringify(name)} cannot be put in SQL`)
+  return `'${name}'`
+}
+const sourceArms = LANES.flatMap((lane) =>
+  ITEM_KINDS.filter((kind) => laneOf({ lane, kind }) === lane).flatMap((kind) =>
+    CARETAKER_GATES.map((gate) => ({ lane, kind, gate, source: sourceStepIndex({ lane, kind }, gate) })).filter(
+      (arm) => arm.source !== arm.gate - 1,
+    ),
+  ),
+)
+export const SOURCE_STEP_SQL = sourceArms.length
+  ? `CASE${sourceArms
+      .map(
+        ({ lane, kind, gate, source }) =>
+          ` WHEN w.cursor = ${gate} AND w.lane = ${sqlName(lane)} AND COALESCE(NULLIF(w.kind, ''), ${sqlName(itemKindOf({}))}) = ${sqlName(kind)} THEN ${source}`,
+      )
+      .join('')} ELSE w.cursor - 1 END`
+  : 'w.cursor - 1'
+// The done run that fed the item's current gate, or 0: the arrival key that
+// caretaker_eval holds and caretakerActor.js matches on.
+export const ARRIVAL_RUN_SQL = `COALESCE((SELECT MAX(s.id) FROM step_run s
+                WHERE s.item_id = w.id AND s.step_index = ${SOURCE_STEP_SQL} AND s.substep_id IS NULL AND s.status = 'done'), 0)`
 
 // The candidate set is only live items in shadow/on projects, parked at a
 // caretaker gate (so never closed), whose current arrival has no row yet. An 'off' project's items never
@@ -76,8 +133,7 @@ const selectCandidates = db.prepare(`
      AND NOT EXISTS (
        SELECT 1 FROM caretaker_eval c
         WHERE c.item_id = w.id AND c.gate_index = w.cursor
-          AND c.arrival_run_id = COALESCE((SELECT MAX(s.id) FROM step_run s
-                WHERE s.item_id = w.id AND s.step_index = w.cursor - 1 AND s.substep_id IS NULL AND s.status = 'done'), 0))
+          AND c.arrival_run_id = ${ARRIVAL_RUN_SQL})
 `)
 const selectSourceRun = db.prepare(
   "SELECT id, output, artifact, started_at, ended_at FROM step_run WHERE item_id = ? AND step_index = ? AND substep_id IS NULL AND status = 'done' ORDER BY id DESC LIMIT 1",
@@ -105,7 +161,12 @@ export function gatherFacts(item, gateIndex, sourceRun) {
     // HZ-685: at a filing gate, whether a narrowing has its follow-up filed
     // and linked. null at every other gate, which it never holds back.
     narrowing: FILING_GATES.includes(gateIndex) ? narrowingStatus({ ...item, cursor: gateIndex }) : null,
+    // HZ-1077: the item's lane (null for none), and at Review before execution
+    // on a lane, the latest done run of each review row the lane ran.
+    lane: laneOf(item),
+    reviews: null,
   }
+  if (gateIndex === REVIEW_GATE && facts.lane) facts.reviews = laneReviews(item, gateIndex)
   if (gateIndex === RELEASE_GATE) {
     facts.lastGoodTag = bareTag(releaseTarget(item)?.lastTag)
     // HZ-333: the deploy queue batch that shipped this item, if one did.
@@ -114,6 +175,20 @@ export function gatherFacts(item, gateIndex, sourceRun) {
     facts.notDeployed = item.release_tag ? null : deploySkipReason(item)
   }
   return facts
+}
+
+// Every agent row between Approve & prioritize this work and the gate that
+// the item's lane runs, with its latest done run's summary and artifact (both
+// '' when it has none).
+function laneReviews(item, gateIndex) {
+  const skips = laneSkips(item)
+  const reviews = []
+  for (let index = APPROVE_AND_PRIORITIZE + 1; index < gateIndex; index++) {
+    if (STEPS[index].kind !== 'agent' || skips.has(index)) continue
+    const run = selectSourceRun.get(item.id, index)
+    reviews.push({ label: STEPS[index].label, summary: run?.output || '', artifact: run?.artifact || '' })
+  }
+  return reviews
 }
 
 // deploy-*.sh writes last-good-tag as "refs/tags/<tag>:<commit>".
@@ -231,7 +306,7 @@ export function sweepCaretaker({ log, policy = loadPolicy, now = Date.now } = {}
     for (const item of candidates) {
       try {
         if (openBlockingAsks(item.id).length > 0) continue
-        const sourceRun = selectSourceRun.get(item.id, item.cursor - 1) ?? null
+        const sourceRun = selectSourceRun.get(item.id, sourceStepIndex(item, item.cursor)) ?? null
         if (item.cursor === RELEASE_GATE && !releaseSettled(item, sourceRun, now())) continue
         const hold = mergeableHold(item, sourceRun, now())
         if (hold === 'hold') continue

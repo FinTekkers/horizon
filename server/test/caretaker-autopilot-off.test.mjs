@@ -310,3 +310,36 @@ test('guardrail 2: gate 3 is never evaluated for a labelled item', () => {
   sweep()
   assert.deepEqual(evals('G3-OFF'), [])
 })
+
+// ---- HZ-1077: a trivial-lane item whose QA review passed ----
+
+const { STEPS } = await import('../../domain/js/lifecycle.js')
+const QA_STEP = STEPS.findIndex((s) => s.label === 'QA reviews the test plan')
+const trivialAtGate10 = (id, projectId, opts = {}) => {
+  item(id, projectId, QA_STEP, opts)
+  db.prepare("UPDATE work_item SET lane = 'trivial' WHERE id = ?").run(id)
+  doneRun(id, QA_STEP, fixture('trivial-qa-pass.md'))
+  db.prepare('UPDATE work_item SET cursor = 10 WHERE id = ?').run(id)
+}
+
+test('trivial lane: Autopilot off for the project or for the item takes no gate action on a QA pass', async () => {
+  trivialAtGate10('TR-POFF', project('off'))
+  trivialAtGate10('TR-SHADOW', project('shadow'))
+  trivialAtGate10('TR-IOFF', project('on'), { off: true })
+  sweep()
+  await actGates()
+  for (const id of ['TR-POFF', 'TR-SHADOW', 'TR-IOFF']) {
+    assert.equal(callsFor(id).length, 0, id)
+    assert.equal(actions(id).length, 0, id)
+    assert.equal(db.prepare('SELECT cursor FROM work_item WHERE id = ?').get(id).cursor, 10, id)
+  }
+  // An 'off' project is not judged at all; shadow and item-off record what
+  // Autopilot would have done, as shadow.
+  assert.equal(evals('TR-POFF').length, 0)
+  for (const id of ['TR-SHADOW', 'TR-IOFF']) {
+    const [row] = evals(id)
+    assert.equal(row.mode, 'shadow', id)
+    assert.equal(row.rule_id, 'g10.trivial.approve', id)
+  }
+  assert.equal(evals('TR-IOFF')[0].item_off, 1)
+})
