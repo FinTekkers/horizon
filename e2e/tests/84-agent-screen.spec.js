@@ -210,7 +210,11 @@ test('metric 3: Create Plan from the conversation stores the Plan at revision 1;
   await expect(pane(page).getByText(id, { exact: true })).toBeVisible({ timeout: 10_000 })
   await expect(pane(page).getByText('Revision 1', { exact: true })).toBeVisible()
   await expect(pane(page).getByText('Gate 1 of 4 · Approve & prioritize')).toBeVisible()
-  await expect(page.getByRole('status').filter({ hasText: `Created as ${id} · revision 1` })).toBeVisible()
+  // HZ-1061: the thread is the stored turns only. The "Created as" card was
+  // kept in this tab's sessionStorage and is not stored, so after a reload
+  // the Plan pane above is where the created Plan shows, and no thread key is
+  // left in sessionStorage.
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith('horizon.agent.')))).toEqual([])
 })
 
 test('metric 5: at phone width the bottom nav’s Agent tab opens the filtered project, with Conversation and Plan tabs, and File items opens a bottom sheet with the PIN field', async ({ page }) => {

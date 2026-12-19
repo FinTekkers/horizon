@@ -87,6 +87,7 @@ import { commandCheckGate, commandChecksView, supersedeCommandChecks } from './c
 import { itemCheckLine } from './checkLine.js'
 import { DEFAULT_BACKEND, isBackend } from './backends/names.js'
 import { isTaskBackedItem } from './trackerRefs.js'
+import { codeTitleSoon, codedTitle, uncodedTitle } from './trackerTitles.js'
 import { GITHUB_TOKEN_PAGES, repoLinks } from './links.js'
 import { IMPORTED_ITEM_ERROR, isImportedItem } from './importedItem.js'
 
@@ -4653,13 +4654,25 @@ export function findItemByTask(repoFullName, taskNumber) {
 // syncs through upsertFromGithub and is looked up by issue, as the filing
 // call sites always did; an sl repo's Task is recorded by recordTask (its own
 // <prefix>-<n> id) and looked up by Task.
+//
+// HZ-1066: the record Horizon filed is then renamed `<id>: <title>` on its
+// tracker (trackerTitles.js): the flag marks it, and one attempt runs off this
+// call, which stays synchronous. A record found already coded (a re-run of a
+// split or import) is left alone.
 export function recordFiled(issue, repoFullName) {
+  let item
   if (findRepo(repoFullName)?.backend === 'sl') {
     recordTask(issue, repoFullName)
-    return findItemByTask(repoFullName, issue?.number)
+    item = findItemByTask(repoFullName, issue?.number)
+  } else {
+    upsertFromGithub(issue, repoFullName)
+    item = findItemByIssue(repoFullName, issue.number)
   }
-  upsertFromGithub(issue, repoFullName)
-  return findItemByIssue(repoFullName, issue.number)
+  if (item && issue?.title !== codedTitle(item.id, item.title)) {
+    db.prepare('UPDATE work_item SET title_code_pending = 1 WHERE id = ?').run(item.id)
+    codeTitleSoon(item.id)
+  }
+  return item
 }
 
 // HZ-313: after a split is filed, the source item's description and metric
@@ -4880,13 +4893,14 @@ export function upsertFromGithub(ghIssue, repoFullName) {
   if (!repoRow) return false // not a connected repo
 
   const number = ghIssue.number
-  const title = ghIssue.title || `Issue #${number}`
+  const row = db.prepare('SELECT * FROM work_item WHERE repo = ? AND issue = ?').get(repoFullName, number)
+  // HZ-1066: the issue's title carries its item code; the item's does not.
+  const title = uncodedTitle(row?.id ?? `${repoRow.prefix}-${number}`, ghIssue.title || `Issue #${number}`)
   const { desc, metric, guardrails } = parseIssueBody(ghIssue.body)
   const priority = priorityFromLabels(ghIssue.labels)
   // HZ-544: read on every sync, like the priority; the label is the switch.
   const autopilotOff = autopilotOffFromLabels(ghIssue.labels) ? 1 : 0
   const closedOnGithub = ghIssue.state === 'closed'
-  const row = db.prepare('SELECT * FROM work_item WHERE repo = ? AND issue = ?').get(repoFullName, number)
   let changed = false
 
   if (!row) {

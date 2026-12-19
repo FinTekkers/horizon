@@ -28,6 +28,7 @@ delete process.env.GITHUB_WEBHOOK_SECRET
 
 const { db } = await import('../src/db.js')
 const store = await import('../src/store.js')
+const { titleTestHooks } = await import('../src/trackerTitles.js')
 const notifier = await import('../src/gateNotifier.js')
 const votes = await import('../src/waPollVotes.js')
 const { buildApp } = await import('../src/app.js')
@@ -291,6 +292,7 @@ test('POST /api/items with an enabled projectId creates the item in that project
 })
 
 test('POST /api/items with a disabled or unknown projectId is refused and creates nothing', async () => {
+  await titleTestHooks.settled() // HZ-1066: the previous test's issue rename
   const calls = githubCalls.length
   for (const projectId of [LEDGER, 999]) {
     const res = await createItem({ projectId })

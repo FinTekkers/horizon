@@ -1144,6 +1144,10 @@ export async function getAgentTurn() {
   throw Object.assign(new Error('turn_not_found'), { status: 404 })
 }
 
+export async function getAgentHistory() {
+  return { turns: [] }
+}
+
 // HZ-509: mock mode has no published screenshots, so no panel shows.
 export function pinSessionLikelyVerified() {
   return true

@@ -350,7 +350,31 @@ def build_turn_prompt(turn: dict, project: dict, snapshot: dict, extra: list[str
         header = f"Hand-off for project {name} from another project's agent (acknowledge it; no action runs this turn): {turn['text']}"
     else:
         header = f'Message from the owner on the Agent screen for project {name}: "{turn["text"]}"'
+    if turn.get("history") is not None:
+        extra = history_lines(turn["history"]) + (extra or [])
     return _prompt(header, turn["text"], snapshot, extra, channel=CHANNEL_WEB)
+
+
+NO_REPLY_YET = "(no reply yet)"
+
+
+def history_lines(history: list[dict]) -> list[str]:
+    """HZ-1061: the Agent-screen thread so far, as Horizon stores it, oldest
+    first — every entry, in order. A web turn that carries it runs in a fresh
+    session, so this is the agent's whole memory of the conversation."""
+    if not history:
+        return ["Conversation so far on the Agent screen: (none; this is the first message)"]
+    lines = [f"Conversation so far on the Agent screen ({len(history)} earlier turns, oldest first):"]
+    for n, entry in enumerate(history, start=1):
+        if entry.get("status") == "done":
+            answer = entry.get("reply") or ""
+        elif entry.get("status") == "failed":
+            answer = f"(no reply: {entry.get('error') or 'the agent did not answer'})"
+        else:
+            answer = NO_REPLY_YET
+        lines.append(f"{n}. Owner: " + str(entry.get("text", "")).replace("\n", "\n   "))
+        lines.append("   Agent: " + answer.replace("\n", "\n   "))
+    return lines
 
 
 # HZ-1054: line 1 of every turn prompt names its channel, so the role file
@@ -877,20 +901,40 @@ def _why_invalid(text: str, rejected: list) -> str:
     return "reply_missing" if rejected else "not_json"
 
 
-def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict, *, channel: str, project: str | None = None):
+def _ask_model(
+    prompt: str,
+    state: ConciergeState,
+    project_id: int | None,
+    fence: dict,
+    fresh: bool = False,
+    *,
+    channel: str,
+    project: str | None = None,
+):
     """One resumed model call in the project's session (the shared one for
     None), with one lossless retry. Returns ((reply, actions, notes,
     gate_options), parse_notes, owner_actions); raises when no valid reply
     came back.
 
+    HZ-1061: `fresh` (a web turn carrying Horizon's stored thread) resumes
+    no session and saves none, so the project's session file is untouched.
+
     HZ-1058: both calls carry REPLY_SCHEMA. The turn is counted in
     agent_reply_stats under `channel`: each reply that took the retry or
     failed it is one invalid reply. A call that raised before any reply came
     back (usage limit, exhaustion) is no reply and is not counted."""
+
+    def session_id():
+        return None if fresh else state.session_id(project_id)
+
+    def save(raw: dict) -> None:
+        if not fresh:
+            state.save_session(raw.get("session_id"), project_id)
+
     reply_raw = run_agent(
         prompt,
         agent=CONCIERGE_MODEL_AGENT,
-        session_id=state.session_id(project_id),
+        session_id=session_id(),
         append_system=ROLE_PROMPT,
         cwd=fence.get("cwd"),
         add_dirs=fence.get("add_dirs"),
@@ -898,7 +942,7 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
         disallowed_tools=fence.get("disallowed_tools"),
         json_schema=REPLY_SCHEMA,
     )
-    state.save_session(reply_raw.get("session_id"), project_id)
+    save(reply_raw)
     # What the stats need: each reply validate_reply refused since the last
     # reset, why the first reply took the retry, and the retried reply.
     rejected: list[bool] = []
@@ -923,7 +967,7 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
         retry = run_agent(
             prompt,
             agent=CONCIERGE_MODEL_AGENT,
-            session_id=state.session_id(project_id),
+            session_id=session_id(),
             append_system=ROLE_PROMPT,
             cwd=fence.get("cwd"),
             add_dirs=fence.get("add_dirs"),
@@ -931,7 +975,7 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
             disallowed_tools=fence.get("disallowed_tools"),
             json_schema=REPLY_SCHEMA,
         )
-        state.save_session(retry.get("session_id"), project_id)
+        save(retry)
         tries["retried"] = retry["result"]
         return retry["result"]
 
@@ -1055,8 +1099,11 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         # be acted on, as when the snapshot carried closed items.
         scoped = with_named_details(scoped, turn["text"], project_id, farmd_url)
         prompt = build_turn_prompt(turn, project, scoped, extra)
+        # HZ-1061: a web turn with Horizon's stored thread runs fresh; one
+        # without (an older server) and every hand-off resume the session.
+        fresh = turn["source"] == "web" and turn.get("history") is not None
         (reply, actions, notes, _gates), parse_notes, _owner_actions = _ask_model(
-            prompt, state, project_id, tool_fence(project_id, snapshot), channel="web", project=project.get("name")
+            prompt, state, project_id, tool_fence(project_id, snapshot), fresh=fresh, channel="web", project=project.get("name")
         )
     except Exception as exc:
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
