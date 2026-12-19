@@ -352,7 +352,7 @@ db.exec(`
   -- tree the run tested — "the same commit" for flake detection, since the
   -- implement step tests uncommitted work on an unchanged HEAD. check_run
   -- groups one run_checks() call; attempt 2 is the farm's one rerun. repo is
-  -- always the item row's. Pruned after 90 days (testResults.js).
+  -- always the item row's. Passes kept 30 days, fails and flake evidence 90 (testResults.js).
   CREATE TABLE IF NOT EXISTS test_result (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     repo          TEXT NOT NULL,

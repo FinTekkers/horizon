@@ -6,7 +6,8 @@
 // commands wrote to HORIZON_TEST_REPORT_DIR, or one row per command that
 // wrote none (HZ-946: that row also carries no_report: true). This module stores them (test_result), finds flakes across
 // runs, answers the history query HZ-328 picks its blocking test set from,
-// and prunes rows after 90 days.
+// and prunes rows: passes after 30 days, failures, reruns and the rows a
+// check_flake points at after 90 (HZ-1092), in bounded batches.
 //
 // HZ-349: an entry may carry label 'main' or 'branch' (the item's own changed
 // check scripts, run after main's) and commands: [{command, attempt,
@@ -30,8 +31,21 @@ import { IMPLEMENT_STEP_INDEX } from '../../domain/js/lifecycle.js'
 import { redact } from './caretakerRules.js'
 import { FLAKE_LIMITS, FLAKE_SOURCES, itemRepo, pingRepeatOffenders, runOwner, storeFlakes } from './checkFlakes.js'
 import { COMMAND_RESULT_ROWS_SQL, FLAKE_ROWS_SQL, summarizeTestHistory } from './testHistorySummary.js'
+import { getSetting, setSetting } from './settings.js'
 
+// Failures, attempt-2 rows, flake evidence and check_flake itself.
 export const TEST_RESULT_RETENTION_MS = 90 * 24 * 3600 * 1000
+// HZ-1092: an attempt-1 pass or skip no flake points at.
+export const TEST_RESULT_PASS_RETENTION_MS = 30 * 24 * 3600 * 1000
+// HZ-1092: rows per delete batch (Rule 1) or ids per window (Rule 2), and
+// batches per prune call. Each batch is its own short transaction, so one
+// call never holds the write lock for the whole backlog (~5.7M rows on
+// 19 Dec); the next stored check run carries on. Measured on 1M seeded rows:
+// a capped call ~450 ms (about 23 ms per batch transaction), against 846 ms
+// in one transaction for main's single DELETE of 250k aged rows.
+export const PRUNE_BATCH = 5_000
+export const PRUNE_MAX_BATCHES = 20
+export const PRUNE_CURSOR_KEY = 'test_result_prune_after_id'
 export const TEST_STATUSES = ['pass', 'fail', 'skip']
 // One report is a whole suite; this bounds one request, not a normal run.
 export const TEST_ROWS_MAX = 50_000
@@ -129,15 +143,74 @@ const flakeExists = db.prepare(`
   SELECT 1 FROM check_flake WHERE repo = ? AND tree_sha = ? AND test = ? AND suite IS ? AND file IS ? LIMIT 1
 `)
 
-// Deletes test_result and check_flake rows older than 90 days (a flake's
-// pings go with it, ON DELETE CASCADE). Returns how many test rows went.
-export function pruneTestHistory(nowMs = Date.now()) {
-  const cutoff = nowMs - TEST_RESULT_RETENTION_MS
-  return db.transaction(() => {
-    const removed = db.prepare('DELETE FROM test_result WHERE created_at_ms < ?').run(cutoff).changes
-    db.prepare('DELETE FROM check_flake WHERE created_at_ms < ?').run(cutoff)
-    return removed
-  })()
+// A check_flake row on the same (repo, tree, test, suite, file) — flakeExists'
+// key, served by idx_check_flake_tree — keeps a test_result row.
+const NO_FLAKE_REF = `NOT EXISTS (SELECT 1 FROM check_flake f WHERE f.repo = t.repo AND f.tree_sha = t.tree_sha
+                  AND f.test = t.test AND f.suite IS t.suite AND f.file IS t.file)`
+const deleteFlakes = db.prepare('DELETE FROM check_flake WHERE created_at_ms < ?')
+// Rule 1: anything past 90 days, oldest first (idx_test_result_created).
+const deleteAged = db.prepare(`
+  DELETE FROM test_result WHERE id IN (
+    SELECT t.id FROM test_result t WHERE t.created_at_ms < @cutoff AND ${NO_FLAKE_REF}
+     ORDER BY t.created_at_ms LIMIT @batch)
+`)
+// Rule 2: passes and skips past 30 days in one id window. A window does fixed
+// work whatever it holds; scanning from the oldest end instead would re-read
+// every kept fail, rerun and flake row on each batch.
+const deletePassWindow = db.prepare(`
+  DELETE FROM test_result WHERE id IN (
+    SELECT t.id FROM test_result t
+     WHERE t.id > @after AND t.id <= @hi AND t.created_at_ms < @cutoff
+       AND t.status != 'fail' AND t.attempt = 1 AND ${NO_FLAKE_REF})
+`)
+// The first row not yet 30 days old: Rule 2's windows stop below it.
+const firstYoungId = db.prepare('SELECT id FROM test_result WHERE created_at_ms >= ? ORDER BY created_at_ms LIMIT 1')
+const idRange = db.prepare('SELECT MIN(id) AS lo, MAX(id) AS hi FROM test_result')
+
+// HZ-1092: deletes check_flake rows older than 90 days (a flake's pings go
+// with it, ON DELETE CASCADE), then test_result rows in batches:
+//   Rule 1: older than 90 days, unless a live check_flake points at the row;
+//   Rule 2: an attempt-1 pass or skip older than 30 days no flake points at.
+// Attempt-2 rows stay 90 days: productivity.js and store.js read a run's
+// MAX(attempt). At most maxBatches batches run, shared by both rules; Rule 2
+// resumes from an id cursor in `setting`, and a row it skipped (id and time
+// order disagree) goes at 90 days by Rule 1. Returns { removed, done } —
+// done is false when the call stopped at its cap with work left.
+export function pruneTestHistory(nowMs = Date.now(), { batch = PRUNE_BATCH, maxBatches = PRUNE_MAX_BATCHES } = {}) {
+  const cutoff90 = nowMs - TEST_RESULT_RETENTION_MS
+  const cutoff30 = nowMs - TEST_RESULT_PASS_RETENTION_MS
+  deleteFlakes.run(cutoff90)
+  let removed = 0
+  let budget = maxBatches
+  let agedDone = false
+  while (budget > 0) {
+    const n = db.transaction(() => deleteAged.run({ cutoff: cutoff90, batch }).changes)()
+    removed += n
+    // The usual empty probe costs no batch: nothing aged out, no lock held long.
+    if (n > 0) budget -= 1
+    if (n < batch) {
+      agedDone = true
+      break
+    }
+  }
+  // Windows end below the first young row; with none, at the newest id.
+  const young = firstYoungId.get(cutoff30)?.id
+  const { lo, hi: newest } = idRange.get()
+  const end = young === undefined ? (newest ?? 0) : young - 1
+  // Never window ids Rule 1 (or a fresh cursor) left empty below the oldest row.
+  const cursor = Number.parseInt(getSetting(PRUNE_CURSOR_KEY) ?? '0', 10) || 0
+  let after = Math.max(0, cursor, (lo ?? 1) - 1)
+  while (budget > 0 && after < end) {
+    budget -= 1
+    const hi = Math.min(after + batch, end)
+    removed += db.transaction(() => {
+      const n = deletePassWindow.run({ after, hi, cutoff: cutoff30 }).changes
+      setSetting(PRUNE_CURSOR_KEY, String(hi))
+      return n
+    })()
+    after = hi
+  }
+  return { removed, done: agedDone && after >= end }
 }
 
 // HZ-570: an implement run's rows are replaced, never added to, so farmd's
