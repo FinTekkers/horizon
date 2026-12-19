@@ -135,3 +135,10 @@ export function forwardTurn(projectId, text) {
 export function fetchTurn(projectId, turnId) {
   return farmd(`/agent/projects/${projectId}/messages/${encodeURIComponent(turnId)}`)
 }
+
+// HZ-1060: "New conversation" — the project's next web turn starts a fresh
+// model session. farmd answers 200 { projectId, resetAt }. It changes only
+// the farm's session files: no table is read or written here.
+export function resetConversation(projectId) {
+  return farmd(`/agent/projects/${projectId}/conversations`, { method: 'POST', body: '{}' })
+}

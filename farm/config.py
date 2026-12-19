@@ -309,6 +309,14 @@ def muse_sessions_dir() -> Path:
 # FARM_AGENT_DISABLED=1: the session name is not scoped by FARM_HOME, so a
 # test farmd on the host tmux would otherwise replace the live agent.
 FARM_AGENT_DISABLED = os.environ.get("FARM_AGENT_DISABLED", "0").strip().lower() in ("1", "true", "yes")
+# HZ-1060: a project's web session rolls over to a fresh one once its tracked
+# context size reaches this many tokens. Keep it below the model's context
+# limit (200k on the Claude models); lower it on a host with a smaller model.
+# Named _AT, not _TOKENS: it is a size, not a credential, and a *TOKEN* name
+# would have to sit in tmux_mgr.NEVER_FORWARD (test_tmux_env.py).
+FARM_AGENT_ROLLOVER_AT = int(os.environ.get("FARM_AGENT_ROLLOVER_AT", "150000"))
+# The most text a rolled-over session is given from the turns before it.
+FARM_AGENT_CARRYOVER_CHARS = 2000
 
 # ---- WhatsApp concierge (HZ-7) ----
 # Off by default. FARM_WA_ENABLED gates only the WhatsApp adapter, not the
