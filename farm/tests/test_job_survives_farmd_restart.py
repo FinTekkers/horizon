@@ -101,7 +101,7 @@ def _wait_for(what, check, within_s):
 class Farm:
     """Boots, kills and talks to farmd subprocesses sharing one FARM_HOME."""
 
-    def __init__(self, home: Path, stub: StubServer, log_dir: Path, extra_env: dict | None = None):
+    def __init__(self, home: Path, stub: StubServer, log_dir: Path, extra_env: dict | None = None, restart_env: dict | None = None):
         self.home = home
         self.stub = stub
         self.log_dir = log_dir
@@ -112,11 +112,9 @@ class Farm:
         # never see the suite's (or the host's) farm.
         self.env = {k: v for k, v in os.environ.items() if k != "FARM_HOME"}
         self.env.update(FARM_HOME=str(home), HORIZON_URL=stub.url, PYTHONPATH=str(REPO_ROOT))
-        # HZ-1073: a test-only limit (farm/config.py), so no test sleeps through
-        # a production one: the watchdog that forwards finished jobs ticks
-        # every 0.5 s instead of 15 s.
-        self.env.update(FARM_TEST_WATCHDOG_INTERVAL_S="0.5")
         self.env.update(extra_env or {})
+        # Env only for the farmds booted after the first (the restarted ones).
+        self.restart_env = dict(restart_env or {})
 
     @property
     def task_file(self) -> Path:
@@ -136,7 +134,7 @@ class Farm:
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "farm.farmd"],
             cwd=str(REPO_ROOT),
-            env={**self.env, "FARM_PORT": str(port)},
+            env={**self.env, **(self.restart_env if self.boots > 1 else {}), "FARM_PORT": str(port)},
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -194,7 +192,7 @@ class Farm:
             self.proc.wait(10)
 
 
-def _farm(tmp_path, extra_env=None):
+def _farm(tmp_path, extra_env=None, restart_env=None):
     home = tmp_path / "farm-home"
     (home / "state").mkdir(parents=True)
     # A farm already started for this project: farmd adopts it at boot.
@@ -202,7 +200,7 @@ def _farm(tmp_path, extra_env=None):
     # The item's hub exists, so dispatch never tries to clone it.
     (home / "workspaces" / "acme__demo" / ".git").mkdir(parents=True)
     stub = StubServer()
-    f = Farm(home, stub, tmp_path, extra_env)
+    f = Farm(home, stub, tmp_path, extra_env, restart_env)
     try:
         f.boot()
         yield f
@@ -211,9 +209,22 @@ def _farm(tmp_path, extra_env=None):
         stub.close()
 
 
+# HZ-1073: a test-only limit (farm/config.py), so no test sleeps through a
+# production one: the watchdog that forwards finished jobs ticks every 0.5 s
+# instead of 15 s. Only in a restarted farmd, after the job's runner is up: a
+# poll in the gaps where a task file has no live session (dispatch, before
+# its session starts; Stop, after it kills it) would report the job dead.
+FAST_WATCHDOG = {"FARM_TEST_WATCHDOG_INTERVAL_S": "0.5"}
+
+
 @pytest.fixture
 def farm(tmp_path):
     yield from _farm(tmp_path)
+
+
+@pytest.fixture
+def fast_watchdog_farm(tmp_path):
+    yield from _farm(tmp_path, restart_env=FAST_WATCHDOG)
 
 
 @pytest.fixture
@@ -221,7 +232,7 @@ def short_budget_farm(tmp_path):
     """HZ-1073: a budget minute is 5 s (FARM_TEST_JOB_BUDGET_UNIT_S). Only the
     budget test uses it; the other jobs here must complete or be stopped
     before any budget ends, so they keep the real one-minute unit."""
-    yield from _farm(tmp_path, {"FARM_TEST_JOB_BUDGET_UNIT_S": "5"})
+    yield from _farm(tmp_path, {"FARM_TEST_JOB_BUDGET_UNIT_S": "5"}, FAST_WATCHDOG)
 
 
 def _job_sessions():
@@ -244,7 +255,8 @@ def _restart_and_readopt(farm):
     assert res.json() == {"ok": True, "already": True}
 
 
-def test_a_job_survives_a_farmd_restart_and_reports_once(farm):
+def test_a_job_survives_a_farmd_restart_and_reports_once(fast_watchdog_farm):
+    farm = fast_watchdog_farm
     run_id = 40801
     farm.dispatch(run_id, ["sleep 4 && echo ok"])
     assert tmux_mgr.session_exists(SESSION)
@@ -261,7 +273,8 @@ def test_a_job_survives_a_farmd_restart_and_reports_once(farm):
     assert report["summary"] == "1 command(s) run, 1 passed, 0 failed"
 
 
-def test_a_job_that_ends_while_farmd_is_down_is_reported_once_by_the_next_farmd(farm):
+def test_a_job_that_ends_while_farmd_is_down_is_reported_once_by_the_next_farmd(fast_watchdog_farm):
+    farm = fast_watchdog_farm
     run_id = 40802
     farm.dispatch(run_id, ["sleep 1 && echo ok"])
     farm.kill()
