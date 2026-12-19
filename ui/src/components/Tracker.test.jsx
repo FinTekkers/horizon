@@ -419,6 +419,27 @@ test('a dispatched-but-queued step reads "Queued", not "In progress…", with th
   expect(card.textContent).not.toContain('In progress…')
 })
 
+test('HZ-1079: a queued step names its place in the farm queue, with no failure wording or danger colour', () => {
+  const queuedAt = (position) => ({
+    ...baseItem,
+    cursor: 11,
+    activeRun: { id: 7, step_index: 11, attempt: 1, started_at: new Date().toISOString(), state: 'queued', reason: null, position },
+  })
+  const cases = [
+    [3, 'Queued behind 3 runs'],
+    [1, 'Queued behind 1 run'],
+    [0, 'Queued, next up'],
+  ]
+  for (const [position, label] of cases) {
+    const { getByText } = renderTracker(queuedAt(position))
+    const card = activeStepCard(getByText)
+    expect(card.querySelector('.step-card__meta').textContent).toMatch(new RegExp(`^${label}( ·|$)`))
+    expect(card.textContent).not.toMatch(/Failed|never picked up/i)
+    expect(card.querySelector('.step-card__meta').style.color).toBe('var(--muted)')
+    cleanup()
+  }
+})
+
 test('a dispatched step the farm reports as running still reads "In progress…"', () => {
   const item = {
     ...baseItem,

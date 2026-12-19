@@ -92,3 +92,61 @@ test('one running and five queued dispatched steps render as one working card an
   // and the item moves on to the next gate.
   await expect(page.locator('.step-card--awaiting')).toContainText('Accept the code', { timeout: 15_000 })
 })
+
+// HZ-1079: a step waiting behind other runs names its place in the farm's
+// queue (the reply's `position`), on the item page and the Board pill, with
+// no failure wording or danger styling — and keeps it across a reload. A
+// queued reply with no position (an older farm) still reads plain "Queued".
+const POSITIONED = [
+  { id: 'QW-60', position: 2, label: 'Queued behind 2 runs' },
+  { id: 'QW-61', position: undefined, label: 'Queued' },
+]
+
+test('a queued step shows "Queued behind N runs" from the farm queue position, with no failure styling, after a reload too', async ({
+  page,
+  request,
+}) => {
+  const db = openDb(DB_PATH)
+  const runIds = {}
+  try {
+    for (const row of POSITIONED) {
+      insertItem(db, { id: row.id, title: `E2E fixture — ${row.id} waiting in the queue`, priority: 'Medium', cursor: IMPLEMENT_STEP_INDEX })
+      runIds[row.id] = insertStepRun(db, {
+        itemId: row.id,
+        stepIndex: IMPLEMENT_STEP_INDEX,
+        attempt: 1,
+        agent: 'Eng',
+        status: 'active',
+        startedAt: '2026-01-01 00:00:00',
+      })
+    }
+  } finally {
+    db.close()
+  }
+  for (const row of POSITIONED) {
+    const res = await request.post('/api/test/run-state', {
+      data: { run_id: runIds[row.id], state: 'queued', reason: 'waiting for a free agent slot (3/3 in use)', lane: 'runs', position: row.position },
+    })
+    expect(res.ok()).toBeTruthy()
+  }
+
+  await page.goto('/')
+  for (const row of POSITIONED) {
+    const card = page.locator('.card').filter({ has: page.locator('.card__id', { hasText: row.id }) })
+    await expect(card.locator('.status-pill')).toHaveText(row.label, { timeout: 10_000 })
+  }
+
+  for (const row of POSITIONED) {
+    await page.goto(`/${row.id.toLowerCase()}`)
+    for (const pass of ['first load', 'reload']) {
+      if (pass === 'reload') await page.reload()
+      const stepCard = page.locator('.step-card', { has: page.locator('.step-card__label', { hasText: 'Specialist agent implements' }) })
+      const meta = stepCard.locator('.step-card__meta')
+      await expect(stepCard).toHaveClass(/step-card--queued/)
+      await expect(meta).toHaveText(new RegExp(`^${row.label} ·`))
+      await expect(stepCard).not.toHaveClass(/ran-ahead-failed/)
+      await expect(stepCard).not.toContainText(/Failed|never picked up/i)
+      await expect(meta).toHaveAttribute('style', /color: var\(--muted\)/)
+    }
+  }
+})

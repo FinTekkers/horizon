@@ -2247,18 +2247,29 @@ def _run_state(
     general slot held by a long step, a queued long step names that wait, not
     a free express slot it can never use. HZ-571: a claimed run whose checks
     are held by the memory gate (memory_waits, from check_slots' waiting
-    markers) is queued again, named with the current figure (memory_note)."""
-    if any(p.stem == run_id for p in pm_queue):
-        return {"state": "queued", "reason": "waiting for the PM agent"}
-    for p in runs_queue:
+    markers) is queued again, named with the current figure (memory_note).
+
+    HZ-1079: a queued task file also names its `lane` ("pm" or "runs") and
+    its `position`: how many same-lane tasks sit ahead of it. Both queues come
+    in dispatch order (runs_status), so the position is the index. It follows
+    _by_stage's order and ignores the express slot, so a short step can still
+    pass a long one: an approximation for display. The server reads `lane` to
+    tell a waiting step from a stuck one. A memory wait is a claimed run, so
+    it gets neither field."""
+    for position, p in enumerate(pm_queue):
+        if p.stem == run_id:
+            return {"state": "queued", "reason": "waiting for the PM agent", "lane": "pm", "position": position}
+    for position, p in enumerate(runs_queue):
         if p.stem != run_id:
             continue
+        where = {"lane": "runs", "position": position}
         if general_full and not _queued_short(p):
             return {
                 "state": "queued",
                 "reason": f"waiting for a free general agent slot ({MAX_EPHEMERAL}/{MAX_EPHEMERAL} running long steps; the express slot takes short steps only)",
+                **where,
             }
-        return {"state": "queued", "reason": f"waiting for a free agent slot ({busy}/{MAX_EPHEMERAL + FARM_EXPRESS_SLOTS} in use)"}
+        return {"state": "queued", "reason": f"waiting for a free agent slot ({busy}/{MAX_EPHEMERAL + FARM_EXPRESS_SLOTS} in use)", **where}
     if run_id in memory_waits:
         return {"state": "queued", "reason": f"waiting for memory ({memory_note})" if memory_note else "waiting for memory"}
     return {"state": "running"}
@@ -2282,8 +2293,9 @@ async def runs_status(request: Request):
     never see a tmux session name, only this small state vocabulary."""
     body = await request.json()
     run_ids = [str(r) for r in body.get("run_ids", [])]
-    pm_queue = list((QUEUE_DIR / "pm").glob("*.json"))
-    runs_queue = list((QUEUE_DIR / "runs").glob("*.json"))
+    # HZ-1079: in the dispatcher's own order, so a run's index is its position.
+    pm_queue = _queued(QUEUE_DIR / "pm")
+    runs_queue = _by_stage(_queued(QUEUE_DIR / "runs"))
     sessions = _ephemeral_sessions()
     busy = _lane_busy(sessions)["runs"]
     general_full = _runs_lane_slots(sessions)[1] <= 0

@@ -183,6 +183,7 @@ import { renderOverlapInput, renderOverlapSection, replaceOverlapSection } from 
 import { DEPLOY_BLOCK_MESSAGE, deployBlock, isDeployBlocked, onDrainEnd, survivesRestart } from './deployDrain.js'
 import { deployWaitFor } from './deployWait.js'
 import * as deployQueue from './deployQueue.js'
+import { msOf } from './sqlTime.js'
 import { findTargetByRepo } from './deployTargets.js'
 import { listTargetStatuses } from './deploy.js'
 import { deploySkipArtifact, deploySkipReason } from './deploySkip.js'
@@ -997,12 +998,18 @@ export function pollRunStates() {
   const active = db.prepare("SELECT id FROM step_run WHERE status = 'active'").all()
   if (active.length === 0) {
     farm.runStates = {}
+    farm.runStatesAt = Date.now()
     return Promise.resolve()
   }
   runStatePollInFlight = true
+  const polled = farm
   return farmFetch('/runs/status', { run_ids: active.map((r) => String(r.id)) })
     .then((data) => {
       farm.runStates = data.states || {}
+      // HZ-1079: only a successful reply, for the farm it was asked of, is
+      // fresh. A failed poll leaves this old, so the queue watchdog reads it
+      // as stuck; startRealFarm()'s new `farm` object starts with none.
+      if (farm === polled) farm.runStatesAt = Date.now()
       notifyChange()
     })
     .catch(() => {}) // fail soft: an unreachable/old/slow farm just leaves the last-known cache in place
@@ -1016,8 +1023,9 @@ export function pollRunStates() {
 // This lets a spec seed farm.runStates directly, exactly the shape a real
 // /runs/status reply would populate, so the board's queued/running rendering
 // gets real end-to-end coverage without standing up a fake farm process.
-export function setRunStateForTest(runId, state, reason = null) {
-  farm.runStates = { ...farm.runStates, [String(runId)]: { state, reason } }
+// HZ-1079: `extra` carries a queued run's `lane` and `position`.
+export function setRunStateForTest(runId, state, reason = null, extra = {}) {
+  farm.runStates = { ...farm.runStates, [String(runId)]: { state, reason, ...extra } }
   notifyChange()
 }
 
@@ -2861,13 +2869,10 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
   // step does) and deliberately much shorter than the execution budget below
   // — if the farm never calls back to confirm a launch (POST .../started),
   // this is what catches a step that's stuck in the queue (or a farm that's
-  // down, or a lost task file) within a bounded window (HZ-57).
-  // HZ-378: unref'd — a watchdog fires while the server lives but must never
-  // hold a process open for the whole timeout by itself.
-  timers[runId] = setTimeout(
-    () => failFarmRun(runId, 'step was never picked up by the farm', REASON.NEVER_PICKED_UP),
-    FARM_QUEUE_TIMEOUT_MS,
-  ).unref()
+  // down, or a lost task file) within a bounded window (HZ-57). HZ-1079: when
+  // it fires, a step still waiting in a queue that moves is re-armed, not
+  // failed (onQueueWatchdog).
+  armQueueWatchdog(runId, Date.now() + FARM_QUEUE_TIMEOUT_MS)
 
   // HO-837: a code-run step gets no release, no inputs, no feedback, no
   // persona and no provider — only what its farm code checks.
@@ -3589,18 +3594,101 @@ function remainingChecksPauseMs(checksStartedAt) {
   return Math.max(0, FARM_CHECKS_PAUSE_MAX_MS - (Date.now() - new Date(checksStartedAt).getTime()))
 }
 
-// What is left of the queue watchdog for a run still waiting to be picked
-// up, counted from dispatch (started_at).
-function remainingQueueMs(run) {
-  return Math.max(0, FARM_QUEUE_TIMEOUT_MS - (Date.now() - new Date(run.started_at).getTime()))
+// ---- queue watchdog: waiting vs stuck (HZ-1079) ----
+// A step queued behind long runs used to fail as never picked up after
+// FARM_QUEUE_TIMEOUT_MS from dispatch, and burn its auto-retries just for
+// waiting. When the watchdog fires it now asks whether the queue is moving,
+// from state this process already holds: the cached /runs/status reply and
+// the agent_started_at that POST .../started writes. It makes no farm call.
+
+// A /runs/status reply older than this is stale: the queue counts as stuck.
+const RUN_STATE_STALE_MS = 3 * RUN_STATE_POLL_MS
+
+// A step_run time: datetime('now') is UTC with no zone, which Date.parse
+// would read as local time. One with its own zone (a test's ISO string) is
+// taken as written. Exported for tests.
+export function runTimeMs(ts) {
+  if (typeof ts !== 'string') return NaN
+  return /(?:[zZ]|[+-]\d\d:\d\d)$/.test(ts) ? Date.parse(ts) : msOf(ts)
 }
 
-function armQueueTimer(runId, ms) {
-  // HZ-378: unref'd like every other run watchdog.
-  timers[runId] = setTimeout(
-    () => failFarmRun(runId, 'step was never picked up by the farm', REASON.NEVER_PICKED_UP),
-    ms,
-  ).unref()
+// farmd's lane_for_index over the same all-kinds table: "pm", "job" or
+// "runs" for everything else.
+function farmLaneOf(stepIndex) {
+  const runsIn = STEPS[stepIndex]?.runsIn
+  return runsIn === 'pm' ? 'pm' : runsIn === 'job' ? 'job' : 'runs'
+}
+
+const LANE_STEP_INDEXES = { pm: [], runs: [] }
+STEPS.forEach((_, i) => LANE_STEP_INDEXES[farmLaneOf(i)]?.push(i))
+
+// The newest agent start in a farm lane, in ms, or null when none ever
+// started. julianday() reads both stored time forms as UTC.
+function lastLaneStartMs(lane) {
+  const indexes = LANE_STEP_INDEXES[lane]
+  const row = db
+    .prepare(
+      `SELECT MAX(julianday(agent_started_at)) AS jd FROM step_run
+       WHERE agent_started_at IS NOT NULL AND step_index IN (${indexes.map(() => '?').join(', ')})`,
+    )
+    .get(...indexes)
+  return row?.jd == null ? null : Math.round((row.jd - 2440587.5) * 86_400_000)
+}
+
+// Whether a never-started run is stuck in the farm queue ({stuck: true}) or
+// just waiting behind other work ({rearmAt}: when to ask again). Pure, so
+// tests pass every input. Anything unreadable counts as stuck, and a
+// failed or stale read never extends the wait:
+//   - the farm is not running, not reachable, or not polled within
+//     RUN_STATE_STALE_MS;
+//   - the run is not `queued` (farmd reports a run whose task file is gone
+//     as running);
+//   - the reply names no lane (an older farm);
+//   - no same-lane step started within FARM_QUEUE_TIMEOUT_MS. The clock runs
+//     from dispatch or the lane's last agent start, whichever is later.
+export function queueWaitVerdict({ nowMs, dispatchedMs, runState, farmUp, runStatesAt, lastLaneStart }) {
+  if (!farmUp || !Number.isFinite(runStatesAt) || nowMs - runStatesAt > RUN_STATE_STALE_MS) return { stuck: true }
+  if (runState?.state !== 'queued') return { stuck: true }
+  const lane = runState.lane
+  if (lane !== 'pm' && lane !== 'runs') return { stuck: true }
+  if (!Number.isFinite(dispatchedMs)) return { stuck: true }
+  const lastStart = lastLaneStart(lane)
+  const progressMs = Number.isFinite(lastStart) ? Math.max(dispatchedMs, lastStart) : dispatchedMs
+  const deadline = progressMs + FARM_QUEUE_TIMEOUT_MS
+  return deadline <= nowMs ? { stuck: true } : { rearmAt: deadline }
+}
+
+function onQueueWatchdog(runId) {
+  delete timers[runId]
+  const run = db.prepare('SELECT id, status, started_at, agent_started_at FROM step_run WHERE id = ?').get(runId)
+  if (!run || run.status !== 'active' || run.agent_started_at) return
+  const states = farm.runStates || {}
+  const verdict = queueWaitVerdict({
+    nowMs: Date.now(),
+    dispatchedMs: runTimeMs(run.started_at),
+    runState: Object.hasOwn(states, String(runId)) ? states[String(runId)] : null,
+    farmUp: farm.status === 'running' && farmReachable,
+    runStatesAt: farm.runStatesAt,
+    lastLaneStart: lastLaneStartMs,
+  })
+  if (verdict.stuck) return failFarmRun(runId, 'step was never picked up by the farm', REASON.NEVER_PICKED_UP)
+  armQueueWatchdog(runId, verdict.rearmAt)
+}
+
+function armQueueWatchdog(runId, atMs) {
+  // HZ-378: unref'd — a watchdog fires while the server lives but must never
+  // hold a process open for the whole timeout by itself.
+  timers[runId] = setTimeout(() => onQueueWatchdog(runId), Math.max(0, atMs - Date.now())).unref()
+}
+
+// When a restart re-arms a run still waiting to be picked up: what is left
+// of its queue budget from dispatch. A budget already spent gets a short
+// grace instead, so the first poll after the restart can land before the
+// watchdog judges the queue (HZ-1079): with no fresh reply it counts as stuck.
+function queueRearmAt(run, nowMs = Date.now()) {
+  const dueMs = runTimeMs(run.started_at) + FARM_QUEUE_TIMEOUT_MS
+  if (dueMs > nowMs) return dueMs
+  return nowMs + Math.min(FARM_QUEUE_TIMEOUT_MS, RUN_STATE_STALE_MS)
 }
 
 function armStepTimer(runId, ms) {
@@ -5957,7 +6045,8 @@ export function rearmFarmRuns() {
     //
     // agent_started_at NULL: still queued; the farm never confirmed a launch
     // (POST .../started). Arm what is left of the QUEUE budget, counted from
-    // dispatch, with the queue watchdog's own failure. Arming the execution
+    // dispatch, with the queue watchdog, which re-arms a step still waiting
+    // in a moving queue (HZ-1079) and fails a stuck one. Arming the execution
     // budget from dispatch instead (the HZ-57 fallback for rows active
     // before agent_started_at existed) failed every step queued longer than
     // it as "step timed out" the moment a deploy restarted the server: 20
@@ -5967,7 +6056,7 @@ export function rearmFarmRuns() {
     // a run restarted mid-check stays paused: only the backstop is armed.
     const budget = executionBudgetFor(run.step_index)
     if (budget != null && !run.agent_started_at) {
-      armQueueTimer(run.id, remainingQueueMs(run))
+      armQueueWatchdog(run.id, queueRearmAt(run))
     } else if (budget != null) {
       armStepTimer(run.id, run.checks_started_at ? remainingChecksPauseMs(run.checks_started_at) : remainingExecutionMs(run, budget))
     }
