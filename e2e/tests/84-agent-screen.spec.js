@@ -180,6 +180,52 @@ test('metric 1: a cold deep link shows its project as a fixed label and no switc
   await expect(page.getByText('Alpha roadmap Plan')).toHaveCount(0)
 })
 
+// HZ-1060 metric 2: the e2e server has no farm (FARM_URL is empty), so the
+// relay is stubbed. The stub stands in for Horizon's stored thread (HZ-1061):
+// it holds two settled turns, and a reset it accepts is stored with the
+// thread, so the reload reads the marker back as the server would send it.
+test('HZ-1060 metric 2: New conversation puts a marker after the earlier turns, which stay, and both survive a reload in order', async ({ page }) => {
+  const earlier = [
+    { turnId: 't_e2e001', text: 'Which Alpha items are held?' },
+    { turnId: 't_e2e002', text: 'Send EAA-10 back with a note.' },
+  ]
+  const stored = {
+    projectId: ids[ALPHA],
+    channel: 'web',
+    limit: 200,
+    turns: earlier.map((e) => ({ ...e, status: 'done', reply: `Reply to ${e.turnId}.`, notes: [], changeSetId: null, error: null, at: '2026-12-18 10:00:00' })),
+    resets: [],
+  }
+  await page.route('**/api/project-agents/*/history*', (route) => route.fulfill({ json: stored }))
+  const resets = []
+  await page.route('**/api/project-agents/*/conversations', (route) => {
+    resets.push([route.request().method(), new URL(route.request().url()).pathname])
+    stored.resets.push({ afterTurnId: 't_e2e002', at: '2026-12-18 10:05:00' })
+    return route.fulfill({ json: { projectId: ids[ALPHA], resetAt: 1766052300 } })
+  })
+
+  await page.goto(agentPath(ALPHA))
+  await expect(page.getByText('Reply to t_e2e002.')).toBeVisible({ timeout: 10_000 })
+  await page.getByRole('button', { name: 'New conversation' }).click()
+  await page.getByRole('dialog', { name: 'Start a new conversation?' }).getByRole('button', { name: 'Start new conversation' }).click()
+
+  const marker = page.getByRole('separator').filter({ hasText: 'New conversation' })
+  const inOrder = async () => {
+    await expect(marker).toBeVisible({ timeout: 10_000 })
+    for (const e of earlier) await expect(page.getByText(e.text)).toBeVisible()
+    const thread = await page.locator('.agent__thread').innerText()
+    const at = [...earlier.map((e) => thread.indexOf(e.text)), thread.indexOf('New conversation')]
+    expect(at.every((n) => n >= 0)).toBe(true)
+    expect([...at].sort((a, b) => a - b)).toEqual(at)
+  }
+  await inOrder()
+  expect(resets).toEqual([['POST', `/api/project-agents/${ids[ALPHA]}/conversations`]])
+
+  await page.reload()
+  await inOrder()
+  expect(resets).toHaveLength(1)
+})
+
 test('metric 3: Create Plan from the conversation stores the Plan at revision 1; the pane shows it after a reload, at its first gate', async ({ page }) => {
   test.setTimeout(60_000)
   const title = `E2E agent Plan ${Date.now()}`
@@ -210,7 +256,11 @@ test('metric 3: Create Plan from the conversation stores the Plan at revision 1;
   await expect(pane(page).getByText(id, { exact: true })).toBeVisible({ timeout: 10_000 })
   await expect(pane(page).getByText('Revision 1', { exact: true })).toBeVisible()
   await expect(pane(page).getByText('Gate 1 of 4 · Approve & prioritize')).toBeVisible()
-  await expect(page.getByRole('status').filter({ hasText: `Created as ${id} · revision 1` })).toBeVisible()
+  // HZ-1061: the thread is the stored turns only. The "Created as" card was
+  // kept in this tab's sessionStorage and is not stored, so after a reload
+  // the Plan pane above is where the created Plan shows, and no thread key is
+  // left in sessionStorage.
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith('horizon.agent.')))).toEqual([])
 })
 
 test('metric 5: at phone width the bottom nav’s Agent tab opens the filtered project, with Conversation and Plan tabs, and File items opens a bottom sheet with the PIN field', async ({ page }) => {

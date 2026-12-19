@@ -537,11 +537,12 @@ export async function createAgentPlan(projectId, fields) {
 // it: one owner message queued (202 { turnId, status }), and one turn read
 // back ({ status: pending | done | failed, reply, notes, changeSetId, error }).
 // Both reject with the server's error code and `status`, or Error('network').
+// HZ-1059: and the refusal's `limit` when it states one (message_too_long).
 async function agentRequest(path, init = {}) {
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers: { ...init.headers, 'x-horizon-csrf': '1' } }).catch(() => null)
   if (!res) throw new Error('network')
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, limit: data.limit })
   return data
 }
 
@@ -555,6 +556,22 @@ export function sendAgentMessage(projectId, text) {
 
 export function getAgentTurn(projectId, turnId) {
   return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/messages/${encodeURIComponent(turnId)}`)
+}
+
+// HZ-1060: "New conversation" — the project's next turn starts a fresh model
+// session, and Horizon stores the marker with the thread (getAgentHistory's
+// `resets`). Resolves { projectId, resetAt } (resetAt in epoch seconds).
+export function startNewAgentConversation(projectId) {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/conversations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+}
+
+// HZ-1061: the project's stored thread for one channel, oldest first.
+export function getAgentHistory(projectId, channel = 'web') {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/history?channel=${encodeURIComponent(channel)}`)
 }
 
 // pinFetch's rejection, for a caller that reports a lost answer as

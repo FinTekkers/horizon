@@ -15,18 +15,22 @@ different item worktrees can race (`cannot lock ref ...`). Per-worktree state
 (HEAD, index, working tree) needs no locking — that's the whole point of
 `git worktree`.
 
-The PAT ends up in .git/config of the hub clone — acceptable for a local
-prototype, revisit before any multi-user deployment.
+HZ-1103: no hub's remote URL holds a credential. Every hub is cloned by
+ensure_hub() from the bare https URL and authenticates through
+HUB_CREDENTIAL_HELPER: the calling process's $GITHUB_TOKEN, else the farm's
+token in hub_credential_path() (mode 0600, written from /farm/start's token).
 """
 
 import contextlib
 import fcntl
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from .config import FARM_HOME, QUEUE_DIR, WORKSPACES_DIR
 from .vcs import git as vcs_git
@@ -43,6 +47,14 @@ WORKSPACE_ITEM_POOL_SIZE = int(os.environ.get("FARM_WORKSPACE_POOL_SIZE", "8"))
 
 def hub_path(repo_full: str) -> Path:
     return WORKSPACES_DIR / repo_full.replace("/", "__")
+
+
+def hub_ready(repo_full: str) -> bool:
+    """HZ-1103: whether the hub is a finished clone. Clones land by rename
+    (_clone_locked), so a clone in flight leaves no hub dir at all, and a
+    bare `.git` that hub_lock() created (holding only its lock file) has no
+    HEAD — neither counts."""
+    return (hub_path(repo_full) / ".git" / "HEAD").is_file()
 
 
 def _items_root(repo_full: str) -> Path:
@@ -189,24 +201,128 @@ def default_branch(path: Path) -> str:
 
 
 def ensure(repo_full: str, token: str | None) -> Path:
+    """Farm start: clones a missing hub (ensure_hub), or resets an existing
+    one to its remote default branch."""
     path = hub_path(repo_full)
-    auth = f"x-access-token:{token}@" if token else ""
-    url = f"https://{auth}github.com/{repo_full}.git"
-    if (path / ".git").exists():
-        with hub_lock(repo_full):
-            # Farm start = clean slate: fetch AND hard-sync the hub tree to
-            # the remote default branch, discarding any leftovers from dead
-            # agent runs. (Agents work in per-item worktrees, not the hub, so
-            # this reset only ever touches the hub's own tree.)
-            _git(path, "fetch", "--all", "--prune")
-            default = default_branch(path)
-            _git(path, "checkout", "-f", default)
-            _git(path, "reset", "--hard", f"origin/{default}")
-            _git(path, "clean", "-fd")
-    else:
-        result = vcs_git.workspaces_clone(url, path)
-        if result.returncode != 0:
-            raise RuntimeError(f"clone of {repo_full} failed: {result.stderr.strip()[:200]}")
+    if not hub_ready(repo_full):
+        return ensure_hub(repo_full, token=token)
+    if token:
+        write_hub_credential(token)
+    # HZ-1103: before the fetch, so it already authenticates through the
+    # helper. Outside hub_lock: _scrub_origin takes it, and flock is not
+    # re-entrant across two opens in one process.
+    _scrub_origin(repo_full)
+    with hub_lock(repo_full):
+        # Farm start = clean slate: fetch AND hard-sync the hub tree to
+        # the remote default branch, discarding any leftovers from dead
+        # agent runs. (Agents work in per-item worktrees, not the hub, so
+        # this reset only ever touches the hub's own tree.)
+        _git(path, "fetch", "--all", "--prune")
+        default = default_branch(path)
+        _git(path, "checkout", "-f", default)
+        _git(path, "reset", "--hard", f"origin/{default}")
+        _git(path, "clean", "-fd")
+    return path
+
+
+class HubCloneFailed(RuntimeError):
+    """HZ-1103: ensure_hub() could not clone a hub. str() names the repo
+    only — never git's output, which can echo a credential."""
+
+
+def hub_credential_path() -> Path:
+    """HZ-1103: the farm's GitHub token for its hubs, as `git credential`
+    lines, mode 0600. Read at call time so a test's FARM_HOME applies."""
+    return FARM_HOME / "hub-credential"
+
+
+def hub_credential_helper() -> str:
+    """HZ-1103: an internal hub's helper. Like TENANT_CREDENTIAL_HELPER it
+    holds no value: it prints the calling process's $GITHUB_TOKEN, else the
+    farm's token file. farmd and its step sessions carry no $GITHUB_TOKEN on
+    this host, so the file is what their fetches and pushes use."""
+    path = shlex.quote(str(hub_credential_path()))
+    return (
+        '!f() { test "$1" = get || exit 0; if test -n "$GITHUB_TOKEN"; then '
+        "echo username=x-access-token; printf 'password=%s\\n' \"$GITHUB_TOKEN\"; "
+        f"elif test -r {path}; then cat {path}; fi; }}; f"
+    )
+
+
+def write_hub_credential(token: str, username: str = "x-access-token") -> None:
+    """Writes the farm's hub token, 0600 from creation, replaced atomically."""
+    path = hub_credential_path()
+    body = f"username={username}\npassword={token}\n"
+    with contextlib.suppress(OSError):
+        if path.read_text() == body:
+            return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(body)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _hub_helpers(path: Path) -> list[str]:
+    result = _git(path, "config", "--local", "--get-all", "credential.helper", check=False)
+    return result.stdout.split("\n")[:-1]
+
+
+def _set_helper(path: Path, helper: str) -> None:
+    # An empty entry first drops any helper from ~/.gitconfig: the hub's
+    # credential is the farm's, as it was when it sat in the URL.
+    _git(path, "config", "--replace-all", "credential.helper", "")
+    _git(path, "config", "--add", "credential.helper", helper)
+
+
+def _scrub_origin(repo_full: str) -> None:
+    """HZ-1103: an existing hub whose remote URL carries a credential (the
+    old ensure() wrote `x-access-token:<token>@` there) gets the bare URL and
+    the helper instead. A config edit only — never a fetch, reset, clean or
+    delete. With no farm token file yet, the URL's own credential moves into
+    it first, so the hub keeps authenticating. A hub with a bare URL is left
+    as it is. Takes hub_lock: never call it while holding that lock."""
+    path = hub_path(repo_full)
+    if "@" not in _origin_url(path):
+        return
+    with hub_lock(repo_full):
+        url = _origin_url(path)
+        if "@" not in url:
+            return
+        parts = urlsplit(url)
+        if parts.password and not hub_credential_path().exists():
+            write_hub_credential(unquote(parts.password), unquote(parts.username or "x-access-token"))
+        _git(path, "remote", "set-url", "origin", f"https://github.com/{repo_full}.git")
+        if _hub_helpers(path) != ["", hub_credential_helper()]:
+            _set_helper(path, hub_credential_helper())
+
+
+def _origin_url(path: Path) -> str:
+    return _git(path, "config", "--get", "remote.origin.url", check=False).stdout.strip()
+
+
+def ensure_hub(repo_full: str, *, token: str | None = None) -> Path:
+    """HZ-1103: an internal project repo's hub, cloned if missing — by sync,
+    at enqueue, or by a step that needs it. Clone-only: an existing hub is
+    never fetched, reset, cleaned or deleted (only _scrub_origin's config
+    edit). Held under the repo's provision lock, so concurrent callers in any
+    process run one clone and all return once it is done. The URL holds no
+    credential; `token`, when given, becomes the farm's token file and the
+    clone's $GITHUB_TOKEN, never argv or config. Raises HubCloneFailed."""
+    if token:
+        write_hub_credential(token)
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **({"GITHUB_TOKEN": token} if token else {})}
+
+    def failed(_exc: BaseException) -> Exception:
+        return HubCloneFailed(f"could not provision a workspace for {repo_full} — clone failed")
+
+    WORKSPACES_DIR.mkdir(parents=True, exist_ok=True)
+    path = _clone_locked(repo_full, hub_path(repo_full), _provision_lock_path(repo_full), hub_credential_helper(), env, failed)
+    _scrub_origin(repo_full)
     return path
 
 
@@ -223,10 +339,21 @@ TENANT_CREDENTIAL_HELPER = (
 TENANT_CLONE_TIMEOUT_S = 600
 
 
-def _tenant_provision_lock_path(repo_full: str) -> Path:
+def _provision_lock_path(repo_full: str) -> Path:
     # Beside the hub, not in it: hub_lock() creates hub/.git, which would
     # leave the clone target non-empty.
     return WORKSPACES_DIR / f".{repo_full.replace('/', '__')}.provision.lock"
+
+
+def _await_provision(repo_full: str) -> None:
+    """Blocks while another caller holds the repo's provision lock (a clone
+    in flight), then returns. Clones nothing."""
+    lock_path = _provision_lock_path(repo_full)
+    if not lock_path.exists():
+        return
+    with open(lock_path, "a") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def ensure_tenant_hub(repo_full: str) -> Path:
@@ -240,7 +367,7 @@ def ensure_tenant_hub(repo_full: str) -> Path:
     for directory in (FARM_HOME, WORKSPACES_DIR):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(directory, 0o700)
-    return _tenant_clone(repo_full, hub_path(repo_full), _tenant_provision_lock_path(repo_full), "hub")
+    return _tenant_clone(repo_full, hub_path(repo_full), _provision_lock_path(repo_full), "hub")
 
 
 # HZ-772: a tenant Task job's own clone, under the run user's FARM_HOME.
@@ -268,23 +395,39 @@ def _tenant_clone(repo_full: str, path: Path, lock_path: Path, what: str) -> Pat
     """Clones repo_full to `path` as the calling run user, holding `lock_path`,
     with TENANT_CREDENTIAL_HELPER as the only helper. On failure the partial
     clone is removed and a RuntimeError names the repo only."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+    def failed(exc: BaseException) -> Exception:
+        return RuntimeError(f"tenant {what} clone of {repo_full} failed ({type(exc).__name__})")
+
+    return _clone_locked(repo_full, path, lock_path, TENANT_CREDENTIAL_HELPER, env, failed)
+
+
+def _clone_locked(repo_full: str, path: Path, lock_path: Path, helper: str, env: dict, failed) -> Path:
+    """Clones repo_full to `path` holding `lock_path`, with `helper` as the
+    only credential helper, into a temp dir renamed into place once done —
+    so a clone in flight never looks like a hub (hub_ready). Returns at once
+    when `path` is already a finished clone; a leftover without HEAD (a
+    hub_lock stub, a killed clone) is replaced. On failure the temp dir is
+    removed and `failed(exc)` is raised, never git's output."""
+    tmp = path.with_name(f".{path.name}.cloning")
     with open(lock_path, "a") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
-            if (path / ".git").exists():
+            if (path / ".git" / "HEAD").is_file():
                 return path
-            if path.exists():
-                shutil.rmtree(path)
-            env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
             try:
-                vcs_git.workspaces_tenant_clone(
-                    repo_full, path, helper=TENANT_CREDENTIAL_HELPER, timeout=TENANT_CLONE_TIMEOUT_S, env=env
-                )
-                _git(path, "config", "--replace-all", "credential.helper", "")
-                _git(path, "config", "--add", "credential.helper", TENANT_CREDENTIAL_HELPER)
+                if tmp.exists():
+                    shutil.rmtree(tmp)
+                vcs_git.workspaces_tenant_clone(repo_full, tmp, helper=helper, timeout=TENANT_CLONE_TIMEOUT_S, env=env)
+                _git(tmp, "config", "--replace-all", "credential.helper", "")
+                _git(tmp, "config", "--add", "credential.helper", helper)
+                if path.exists():
+                    shutil.rmtree(path)
+                os.rename(tmp, path)
             except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
-                shutil.rmtree(path, ignore_errors=True)
-                raise RuntimeError(f"tenant {what} clone of {repo_full} failed ({type(exc).__name__})") from None
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise failed(exc) from None
             return path
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -360,8 +503,11 @@ def ensure_item_worktree(repo_full: str, item_id: str) -> Path:
     same item) reuse it untouched — prepare_branch() does the per-attempt
     scrub, not this function."""
     hub = hub_path(repo_full)
-    if not (hub / ".git").exists():
-        raise RuntimeError(f"hub workspace not provisioned for {repo_full} — restart the farm")
+    if not hub_ready(repo_full):
+        # HZ-1103: a clone in flight finishes first; this never clones.
+        _await_provision(repo_full)
+        if not hub_ready(repo_full):
+            raise RuntimeError(f"hub workspace not provisioned for {repo_full}")
     item_path = workspace_path(repo_full, item_id)
 
     with hub_lock(repo_full):

@@ -307,3 +307,70 @@ test('HZ-921: cleanUsage keeps 7 and 0 turns as given; anything else, and every 
   Object.assign(inherited, { ...missing })
   assert.equal(cleanUsage(inherited, step).num_turns, null, 'an inherited num_turns is not read')
 })
+
+// ---- HZ-1047: tokens with no price; the skipped deploy is non-agent ----
+
+const UNPRICED = {
+  agent_run: true,
+  input_tokens: 8000,
+  output_tokens: 600,
+  cache_read_tokens: 4000,
+  cache_write_tokens: 0,
+  cost_usd: null,
+  num_turns: 3,
+}
+
+test('HZ-1047: an unpriced report stores its tokens and turns with agent_run 1 and cost_usd NULL', async () => {
+  const runId = activeRun(itemAt(OPTIONS_STEP_INDEX), OPTIONS_STEP_INDEX)
+  const res = await complete(runId, { summary: 'proposed', artifacts: { artifact_md: '## Done', provider: 'muse', usage: UNPRICED } })
+  assert.equal(res.statusCode, 200, res.body)
+  const { agent_run, num_turns, ...figures } = UNPRICED
+  assert.deepEqual(figuresOf(row(runId)), { agent_run: 1, ...figures })
+  assert.equal(turnsOf(runId), 3)
+  assert.equal(row(runId).status, 'done')
+})
+
+test('HZ-1047: a negative, non-finite or missing cost, or a bad token figure, still stores every figure NULL', () => {
+  const step = STEPS[OPTIONS_STEP_INDEX]
+  const { cost_usd, ...noCost } = UNPRICED
+  for (const usage of [
+    { ...UNPRICED, cost_usd: -0.01 },
+    { ...UNPRICED, cost_usd: Infinity },
+    { ...UNPRICED, cost_usd: Number.NaN },
+    noCost,
+    { ...UNPRICED, input_tokens: -1 },
+    { ...UNPRICED, output_tokens: 1.5 },
+    { ...UNPRICED, cache_write_tokens: null },
+  ]) {
+    const cleaned = cleanUsage(usage, step)
+    assert.equal(cleaned.agentRun, 1, JSON.stringify(usage))
+    for (const key of COLUMNS) assert.equal(cleaned[key], null, `${key} for ${JSON.stringify(usage)}`)
+  }
+  const runId = activeRun(itemAt(OPTIONS_STEP_INDEX), OPTIONS_STEP_INDEX)
+  recordRunUsage(runId, cleanUsage({ ...UNPRICED, cost_usd: -1 }, step))
+  for (const key of COLUMNS) assert.equal(row(runId)[key], null, key)
+})
+
+test('HZ-1047: an unpriced report with inherited token figures is not read', () => {
+  const inherited = Object.create({ input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 })
+  Object.assign(inherited, { agent_run: true, cost_usd: null })
+  assert.equal(cleanUsage(inherited, STEPS[OPTIONS_STEP_INDEX]).input_tokens, null)
+})
+
+test("HZ-1047: a 'no deploy' item's skipped Deploy stores 0, labelled non-agent", async () => {
+  const { connectReadyRepo } = await import('./helpers/readyRepo.mjs')
+  const repo = 'acme/usage-no-deploy'
+  connectReadyRepo(db, repo, { noDeploy: true })
+  const id = itemAt(DEPLOY_STEP_INDEX)
+  db.prepare('UPDATE work_item SET repo = ?, issue = ? WHERE id = ?').run(repo, 1047, id)
+  orchestrator.kick(id)
+  let run
+  for (let i = 0; i < 200 && run?.status !== 'done'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    run = db.prepare('SELECT id, status, output FROM step_run WHERE item_id = ? AND step_index = ?').get(id, DEPLOY_STEP_INDEX)
+  }
+  assert.equal(run?.status, 'done', JSON.stringify(run))
+  assert.equal(run.output, `not deployed: ${repo} is marked no deploy`)
+  assert.deepEqual(figuresOf(row(run.id)), { agent_run: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0 })
+  assert.equal(turnsOf(run.id), null)
+})

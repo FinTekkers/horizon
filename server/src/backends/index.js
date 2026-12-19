@@ -19,6 +19,7 @@ import { createSlVcs } from './sl/vcs.js'
 import { refreshDiffStatus, submitDiff as submitSlDiff } from './sl/review.js'
 import { FARM_URL } from '../config.js'
 import { isTaskBackedItem } from '../trackerRefs.js'
+import { setRetitler } from '../trackerTitles.js'
 
 export { BACKENDS, DEFAULT_BACKEND, isBackend }
 // HO-872: GitHub's e2e-only answers, for app.js's /api/test/* routes, so app.js
@@ -68,6 +69,10 @@ export function forRepo(repo) {
 export function forItem(item) {
   return isTaskBackedItem(item) ? adaptersFor('sl') : forRepo(item?.repo)
 }
+
+// HZ-1066: store.recordFiled's first `<id>: <title>` attempt goes through the
+// item's own tracker. Registered here, since store.js may not import this file.
+setRetitler((item, title) => forItem(item).tracker.setIssueTitle(item, title))
 
 // HO-878: where an implement result's screenshot bundle goes, for a repo whose
 // backend keeps publishes on this server: sl's file store. null for GitHub,

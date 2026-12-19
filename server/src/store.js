@@ -54,7 +54,7 @@ import { isHumanProof } from './humanProof.js'
 import { PERSONAS, isPersona, personaDisplay, personaLabel, personasFromRow } from './personas.js'
 import { priorityFromLabels } from './priorityLabels.js'
 import { kindFromLabels, laneFromLabels } from './kindLabels.js'
-import { AUTOPILOT_OFF_LABEL, autopilotOffFromLabels } from './autopilotOffLabel.js'
+import { AUTOPILOT_OFF_LABEL, autopilotOffEventText, autopilotOffFromLabels } from './autopilotOffLabel.js'
 import { UI_LABEL, uiFromLabels } from './uiLabel.js'
 import { getActiveProjectId, setSetting } from './settings.js'
 import { ensureUnlinkedProject, hasNoProject, unlinkedProjectId } from './membership.js'
@@ -86,6 +86,8 @@ import { moveItem, moveKeyOf, moveTargets, movesView, planMove } from './moveIte
 import { commandCheckGate, commandChecksView, supersedeCommandChecks } from './commandChecks.js'
 import { itemCheckLine } from './checkLine.js'
 import { DEFAULT_BACKEND, isBackend } from './backends/names.js'
+import { isTaskBackedItem } from './trackerRefs.js'
+import { codeTitleSoon, codedTitle, uncodedTitle } from './trackerTitles.js'
 import { GITHUB_TOKEN_PAGES, repoLinks } from './links.js'
 import { IMPORTED_ITEM_ERROR, isImportedItem } from './importedItem.js'
 
@@ -3305,10 +3307,14 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
     // HZ-1035: the project's default under those, only while set (the board
     // stays as it was for a project with none).
     ...(runsOnDefaultFromRow(projectRunsOn) ? { projectRunsOnDefault: runsOnDefaultFromRow(projectRunsOn) } : {}),
-    // HZ-544: the `autopilot-off` label as last synced, and the project's
+    // HZ-544: the `autopilot-off` label as last synced (a Task-backed item's
+    // own setting, HZ-1049), and the project's
     // Autopilot mode, so a page can tell "off for this item" applies (only
     // in an 'on' project — see caretaker.js's itemOff).
     autopilotOff: !!row.autopilot_off,
+    // HZ-1049: the item's own backend (work_item.backend, immutable), so the
+    // page can offer the Task-backed toggle before GET /api/projects answers.
+    backend: row.backend ?? DEFAULT_BACKEND,
     projectAutopilot: (noProject ? null : selectProjectAutopilot.get(row.project_id)?.autopilot) ?? 'off',
     autopilotWouldHave: autopilotWouldHave(row),
     // HZ-1045: the `ui` flag, who set it and why.
@@ -4399,6 +4405,24 @@ export function setPriority(id, priority) {
   return { ok: true }
 }
 
+// HZ-1049: turn Autopilot off (or back on) for one Task-backed (sl) item. On
+// such an item work_item.autopilot_off is the state itself — no Task sync
+// writes it after filing — so the route stores it here and calls no farm.
+// A GitHub item's state stays its issue's `autopilot-off` label, synced by
+// upsertFromGithub, so it is refused. Auth is the route's.
+export function setItemAutopilotOff(id, off) {
+  const it = getItem(id)
+  if (!it) return { error: 'not_found' }
+  if (!isTaskBackedItem(it)) return { error: 'not_task_backed' }
+  const value = off ? 1 : 0
+  if ((it.autopilot_off ? 1 : 0) === value) return { ok: true, unchanged: true }
+
+  db.prepare(`UPDATE work_item SET autopilot_off = ?, ${touch} WHERE id = ?`).run(value, id)
+  addEvent(id, { who: 'You', text: autopilotOffEventText(off), color: '#5E4380', initials: 'YOU' })
+  notify()
+  return { ok: true }
+}
+
 // Soft delete (HZ-59): a human stops a work item that should not proceed.
 // Dropping work is at least as consequential as approving it, so the route
 // gates this behind the same human gate PIN as gate approval — see app.js.
@@ -4630,13 +4654,25 @@ export function findItemByTask(repoFullName, taskNumber) {
 // syncs through upsertFromGithub and is looked up by issue, as the filing
 // call sites always did; an sl repo's Task is recorded by recordTask (its own
 // <prefix>-<n> id) and looked up by Task.
+//
+// HZ-1066: the record Horizon filed is then renamed `<id>: <title>` on its
+// tracker (trackerTitles.js): the flag marks it, and one attempt runs off this
+// call, which stays synchronous. A record found already coded (a re-run of a
+// split or import) is left alone.
 export function recordFiled(issue, repoFullName) {
+  let item
   if (findRepo(repoFullName)?.backend === 'sl') {
     recordTask(issue, repoFullName)
-    return findItemByTask(repoFullName, issue?.number)
+    item = findItemByTask(repoFullName, issue?.number)
+  } else {
+    upsertFromGithub(issue, repoFullName)
+    item = findItemByIssue(repoFullName, issue.number)
   }
-  upsertFromGithub(issue, repoFullName)
-  return findItemByIssue(repoFullName, issue.number)
+  if (item && issue?.title !== codedTitle(item.id, item.title)) {
+    db.prepare('UPDATE work_item SET title_code_pending = 1 WHERE id = ?').run(item.id)
+    codeTitleSoon(item.id)
+  }
+  return item
 }
 
 // HZ-313: after a split is filed, the source item's description and metric
@@ -4857,13 +4893,14 @@ export function upsertFromGithub(ghIssue, repoFullName) {
   if (!repoRow) return false // not a connected repo
 
   const number = ghIssue.number
-  const title = ghIssue.title || `Issue #${number}`
+  const row = db.prepare('SELECT * FROM work_item WHERE repo = ? AND issue = ?').get(repoFullName, number)
+  // HZ-1066: the issue's title carries its item code; the item's does not.
+  const title = uncodedTitle(row?.id ?? `${repoRow.prefix}-${number}`, ghIssue.title || `Issue #${number}`)
   const { desc, metric, guardrails } = parseIssueBody(ghIssue.body)
   const priority = priorityFromLabels(ghIssue.labels)
   // HZ-544: read on every sync, like the priority; the label is the switch.
   const autopilotOff = autopilotOffFromLabels(ghIssue.labels) ? 1 : 0
   const closedOnGithub = ghIssue.state === 'closed'
-  const row = db.prepare('SELECT * FROM work_item WHERE repo = ? AND issue = ?').get(repoFullName, number)
   let changed = false
 
   if (!row) {
@@ -4923,9 +4960,7 @@ export function upsertFromGithub(ghIssue, repoFullName) {
     }
     if (autopilotOff !== (row.autopilot_off ? 1 : 0)) {
       db.prepare(`UPDATE work_item SET autopilot_off = ?, ${touch} WHERE id = ?`).run(autopilotOff, row.id)
-      const text = autopilotOff
-        ? `Autopilot turned off for this item (label ${AUTOPILOT_OFF_LABEL})`
-        : `Autopilot handed this item back (label ${AUTOPILOT_OFF_LABEL} removed)`
+      const text = autopilotOffEventText(!!autopilotOff, AUTOPILOT_OFF_LABEL)
       addEvent(row.id, { who: 'GitHub', text, color: '#2A2A2E', initials: 'GH' })
       changed = true
     }
