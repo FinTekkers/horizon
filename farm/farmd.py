@@ -228,7 +228,7 @@ def _adopt_existing() -> None:
     for task_path in (QUEUE_DIR / "runs" / "active").glob("*.json"):
         try:
             task = json.loads(task_path.read_text())
-            name = f"farm-run-{task['item']['id'].lower()}-s{task['step']['index']}-a{task.get('attempt', 1)}"
+            name = _run_session_name(task)
             if tmux_mgr.session_exists(name):
                 RUN_SESSIONS[str(task["run_id"])] = name
         except (json.JSONDecodeError, KeyError):
@@ -325,10 +325,18 @@ def _ephemeral_sessions() -> list[str]:
     return [s for s in tmux_mgr.list_farm_sessions() if s.startswith("farm-run-")]
 
 
+# HZ-1064: a sub-step run's session name ends with this, so lane accounting
+# (_session_lane) sees it as a runs-lane run. A suffix, not a "-sub" infix:
+# _session_step_index splits on the last "-s", and backfill_check_metrics'
+# ITEM_RE needs "-s<n>-a<n>" unbroken.
+SUBSTEP_SESSION_SUFFIX = "-round"
+
+
 def _run_session_name(task: dict) -> str:
     """One place derives the tmux session name for an ephemeral run — the
-    dispatcher creates it, /steps/cancel kills it."""
-    return f"farm-run-{task['item']['id'].lower()}-s{task['step']['index']}-a{task.get('attempt', 1)}"
+    dispatcher creates it, /steps/cancel kills it, _adopt_existing re-adopts it."""
+    name = f"farm-run-{task['item']['id'].lower()}-s{task['step']['index']}-a{task.get('attempt', 1)}"
+    return name + SUBSTEP_SESSION_SUFFIX if task.get("substep") else name
 
 
 def _session_step_index(name: str) -> int | None:
@@ -341,13 +349,21 @@ def _session_step_index(name: str) -> int | None:
     return int(index) if index.isdigit() else None
 
 
+def _session_lane(name: str) -> str:
+    """The lane a live farm-run-* session counts against: "runs" for a
+    sub-step run (HZ-1064) or an unparseable name, else its step's lane."""
+    if name.endswith(SUBSTEP_SESSION_SUFFIX):
+        return "runs"
+    index = _session_step_index(name)
+    return "pm" if index is not None and lane_for_index(LANE_ROWS, index) == "pm" else "runs"
+
+
 def _lane_busy(sessions: list[str]) -> dict[str, int]:
     """Live farm-run-* sessions per lane. An unparseable name counts as
     "runs", so it can only ever hold back implement-lane work, never PM."""
     busy = {"pm": 0, "runs": 0}
     for name in sessions:
-        index = _session_step_index(name)
-        busy["pm" if index is not None and lane_for_index(LANE_ROWS, index) == "pm" else "runs"] += 1
+        busy[_session_lane(name)] += 1
     return busy
 
 
@@ -359,11 +375,10 @@ def _runs_lane_slots(sessions: list[str]) -> tuple[int, int]:
     one. Reads both caps at call time, so a test can patch them."""
     runs = long_runs = 0
     for name in sessions:
-        index = _session_step_index(name)
-        if index is not None and lane_for_index(LANE_ROWS, index) == "pm":
+        if _session_lane(name) == "pm":
             continue
         runs += 1
-        long_runs += index not in SHORT_STEPS
+        long_runs += _session_step_index(name) not in SHORT_STEPS
     return MAX_EPHEMERAL + FARM_EXPRESS_SLOTS - runs, MAX_EPHEMERAL - long_runs
 
 
@@ -415,6 +430,14 @@ def lane_for_index(step_table: list[dict], index, default: str = "runs") -> str:
     if entry["runsIn"] == "job":
         return "job"
     return default
+
+
+def lane_for_task(step_table: list[dict], task: dict) -> str:
+    """HZ-1064: a task's lane. A sub-step run (a design round, golden cases)
+    of a PM-lane step goes to the runs lane, so its minutes-long round never
+    holds the PM lane's single slot; every other task keeps its step's lane."""
+    lane = lane_for_index(step_table, task["step"].get("index", 99))
+    return "runs" if lane == "pm" and task.get("substep") else lane
 
 
 # HZ-413: every kind's farm rows, for lane accounting by a session's step
@@ -548,6 +571,11 @@ def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long
         item_id = task.get("item", {}).get("id") or ""
         if step_idx in WORKSPACE_MUTATING_STEPS and _item_worktree_busy(item_id, busy):
             continue
+        # HZ-1064: two rounds of one item's step and attempt share a session
+        # name, and tmux_mgr.new_session kills a live one of that name. The
+        # PM lane's single slot kept them apart; here the second waits.
+        if task.get("substep") and _run_session_name(task) in busy:
+            continue
         if _provisioning(task.get("item", {}).get("repo")):
             continue  # HZ-207: its hub is still cloning; stays queued
         is_long = step_idx not in SHORT_STEPS
@@ -555,7 +583,7 @@ def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long
             continue  # HZ-477: general slots full; only a short step may start
         selected.append(task_path)
         long_selected += is_long
-        if step_idx in WORKSPACE_MUTATING_STEPS:
+        if step_idx in WORKSPACE_MUTATING_STEPS or task.get("substep"):
             busy.append(_run_session_name(task))
     return selected
 
@@ -1008,7 +1036,9 @@ def _sweep_runs() -> None:
 
     HZ-963: then the same kinds left untagged, or whose lease is gone, in an
     item or pre-merge workspace no run holds (workspace_sweep.sweep_check_orphans).
-    Either pass failing never stops the other."""
+
+    HZ-1091: then the check runs' own temp dirs whose run is over
+    (run_reaper.sweep_run_tmp). No pass failing ever stops another."""
     def log(line: str) -> None:
         print(f"farmd: {line}", flush=True)
 
@@ -1020,6 +1050,10 @@ def _sweep_runs() -> None:
         workspace_sweep.sweep_check_orphans(log=log)
     except Exception as exc:
         print(f"farmd: orphan sweep error: {type(exc).__name__}: {exc}", flush=True)
+    try:
+        run_reaper.sweep_run_tmp(log=log)
+    except Exception as exc:
+        print(f"farmd: run temp sweep error: {type(exc).__name__}: {exc}", flush=True)
 
 
 def _run_sweep_loop(stop: threading.Event | None = None) -> None:
@@ -2248,6 +2282,8 @@ async def steps_run(request: Request):
     # else to the ephemeral lane (bounded by FARM_MAX_EPHEMERAL). Both launch
     # farm.step_agent (HZ-371). The dispatcher launches both (HZ-212). HZ-117: which is which
     # comes from steps.STEPS's runsIn field, not a hardcoded index tuple.
+    # HZ-1064: a sub-step run of a PM step goes to the ephemeral lane
+    # (lane_for_task).
     #
     # Project/repo rules are stamped into the task at enqueue (HZ-9) as a
     # list of unrendered parts — render_rules_section() (farm/rules.py) does
@@ -2259,7 +2295,7 @@ async def steps_run(request: Request):
     body["rules"] = rules.resolve_rules(project["name"], item_repo, body.get("rules_override"))
     # HZ-383: in the item kind's own rows — checked above, so the kind is known.
     view = steps.FARM_VIEWS[body["item"].get("kind") or "change"]
-    queue = lane_for_index(view, body["step"].get("index", 99))
+    queue = lane_for_task(view, body)
     if queue == "job":
         if not _jobs_enabled():
             return JSONResponse({"error": "jobs_disabled"}, status_code=409)
