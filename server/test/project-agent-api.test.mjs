@@ -178,7 +178,7 @@ test("metric 5: the owner's message reaches A's agent through farmd and A's repl
   assert.equal(posted.statusCode, 202, posted.body)
   const { turnId } = posted.json()
   assert.deepEqual(farmCalls.map((c) => [c.method, c.url, c.secret, c.body]), [
-    ['POST', `/agent/projects/${A}/messages`, 'project-agent-farm-secret', { text: 'What is left?' }],
+    ['POST', `/agent/projects/${A}/messages`, 'project-agent-farm-secret', { text: 'What is left?', history: [] }],
   ])
   const done = await read(owner, A, turnId)
   assert.equal(done.statusCode, 200)

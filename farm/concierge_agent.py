@@ -338,7 +338,31 @@ def build_turn_prompt(turn: dict, project: dict, snapshot: dict, extra: list[str
         header = f"Hand-off for project {name} from another project's agent (acknowledge it; no action runs this turn): {turn['text']}"
     else:
         header = f'Message from the owner on the Agent screen for project {name}: "{turn["text"]}"'
+    if turn.get("history") is not None:
+        extra = history_lines(turn["history"]) + (extra or [])
     return _prompt(header, turn["text"], snapshot, extra, channel=CHANNEL_WEB)
+
+
+NO_REPLY_YET = "(no reply yet)"
+
+
+def history_lines(history: list[dict]) -> list[str]:
+    """HZ-1061: the Agent-screen thread so far, as Horizon stores it, oldest
+    first — every entry, in order. A web turn that carries it runs in a fresh
+    session, so this is the agent's whole memory of the conversation."""
+    if not history:
+        return ["Conversation so far on the Agent screen: (none; this is the first message)"]
+    lines = [f"Conversation so far on the Agent screen ({len(history)} earlier turns, oldest first):"]
+    for n, entry in enumerate(history, start=1):
+        if entry.get("status") == "done":
+            answer = entry.get("reply") or ""
+        elif entry.get("status") == "failed":
+            answer = f"(no reply: {entry.get('error') or 'the agent did not answer'})"
+        else:
+            answer = NO_REPLY_YET
+        lines.append(f"{n}. Owner: " + str(entry.get("text", "")).replace("\n", "\n   "))
+        lines.append("   Agent: " + answer.replace("\n", "\n   "))
+    return lines
 
 
 # HZ-1054: line 1 of every turn prompt names its channel, so the role file
@@ -833,21 +857,32 @@ def _fail(msg: Inbound, transport: Transport, state: ConciergeState, exc: Except
     _send_safely(transport, msg.chat_jid, "Sorry — I hit an error handling that message. Nothing was changed; please try again.")
 
 
-def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict):
+def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict, fresh: bool = False):
     """One resumed model call in the project's session (the shared one for
     None), with one lossless retry. Returns ((reply, actions, notes,
-    gate_options), parse_notes); raises when no valid reply came back."""
+    gate_options), parse_notes); raises when no valid reply came back.
+
+    HZ-1061: `fresh` (a web turn carrying Horizon's stored thread) resumes
+    no session and saves none, so the project's session file is untouched."""
+
+    def session_id():
+        return None if fresh else state.session_id(project_id)
+
+    def save(raw: dict) -> None:
+        if not fresh:
+            state.save_session(raw.get("session_id"), project_id)
+
     reply_raw = run_agent(
         prompt,
         agent=CONCIERGE_MODEL_AGENT,
-        session_id=state.session_id(project_id),
+        session_id=session_id(),
         append_system=ROLE_PROMPT,
         cwd=fence.get("cwd"),
         add_dirs=fence.get("add_dirs"),
         allowed_tools=fence.get("allowed_tools"),
         disallowed_tools=fence.get("disallowed_tools"),
     )
-    state.save_session(reply_raw.get("session_id"), project_id)
+    save(reply_raw)
 
     # The session save stays inside the closure, where it was before the
     # parse path moved into agent_runner — session continuity across the
@@ -859,14 +894,14 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
         retry = run_agent(
             prompt,
             agent=CONCIERGE_MODEL_AGENT,
-            session_id=state.session_id(project_id),
+            session_id=session_id(),
             append_system=ROLE_PROMPT,
             cwd=fence.get("cwd"),
             add_dirs=fence.get("add_dirs"),
             allowed_tools=fence.get("allowed_tools"),
             disallowed_tools=fence.get("disallowed_tools"),
         )
-        state.save_session(retry.get("session_id"), project_id)
+        save(retry)
         return retry["result"]
 
     (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
@@ -970,7 +1005,10 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         # be acted on, as when the snapshot carried closed items.
         scoped = with_named_details(scoped, turn["text"], project_id, farmd_url)
         prompt = build_turn_prompt(turn, project, scoped, extra)
-        (reply, actions, notes, _gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot))
+        # HZ-1061: a web turn with Horizon's stored thread runs fresh; one
+        # without (an older server) and every hand-off resume the session.
+        fresh = turn["source"] == "web" and turn.get("history") is not None
+        (reply, actions, notes, _gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot), fresh=fresh)
     except Exception as exc:
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
         project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")

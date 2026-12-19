@@ -3462,12 +3462,21 @@ async def agent_project_message(project_id: int, request: Request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     if not _agent_expected():
         return JSONResponse({"error": "agent_unavailable"}, status_code=503)
-    text = (await _tasks_body(request)).get("text")
+    body = await _tasks_body(request)
+    text = body.get("text")
     if not _non_empty_str(text):
         return JSONResponse({"error": "invalid_body"}, status_code=400)
     if len(text) > project_agent_inbox.TEXT_MAX:
         return JSONResponse({"error": "message_too_long", "limit": project_agent_inbox.TEXT_MAX}, status_code=400)
-    turn_id = project_agent_inbox.enqueue(project_id, text, "web")
+    # HZ-1061: the server's stored thread so far, the agent's whole history
+    # for this turn. Absent (an older server) keeps the resumed session. A
+    # malformed one is refused; the refusal logs no text of the body.
+    history = body.get("history")
+    if history is not None:
+        history = project_agent_inbox.clean_history(history)
+        if history is None:
+            return JSONResponse({"error": "invalid_body"}, status_code=400)
+    turn_id = project_agent_inbox.enqueue(project_id, text, "web", history=history)
     return JSONResponse({"turnId": turn_id, "projectId": project_id, "status": "pending"}, status_code=202)
 
 
