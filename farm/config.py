@@ -165,6 +165,38 @@ RUN_SWEEP_INTERVAL_S = float(os.environ.get("FARM_RUN_SWEEP_INTERVAL_S", "5"))
 # 0 is the off switch: no loop starts, not even the boot tick.
 CLEANUP_INTERVAL_S = float(os.environ.get("FARM_CLEANUP_INTERVAL_S", "3600"))
 
+
+# HZ-1073: test-only time limits. Only farm tests set these, so they never wait
+# through a production limit. Hosts never set them; unset, empty, not a number,
+# or not above 0 keeps the production value, and farmd logs a warning at boot
+# when any is set (set_test_limits).
+def _test_limit(name: str, default: float) -> float:
+    value = _env_number(name, default)
+    return value if 0 < value < float("inf") else default
+
+
+# farmd._watchdog's tick (revives the project agent, forwards finished jobs).
+TEST_WATCHDOG_INTERVAL_S = _test_limit("FARM_TEST_WATCHDOG_INTERVAL_S", 15)
+# farmd._ephemeral_dispatcher's tick (launches queued steps).
+TEST_DISPATCH_INTERVAL_S = _test_limit("FARM_TEST_DISPATCH_INTERVAL_S", 3)
+# Seconds per run-plan budget minute in farm/task_job.py.
+TEST_JOB_BUDGET_UNIT_S = _test_limit("FARM_TEST_JOB_BUDGET_UNIT_S", 60)
+# farmd._forward_result's pause between its two tries to reach the server.
+TEST_FORWARD_RETRY_S = _test_limit("FARM_TEST_FORWARD_RETRY_S", 2)
+TEST_LIMIT_NAMES = (
+    "FARM_TEST_WATCHDOG_INTERVAL_S",
+    "FARM_TEST_DISPATCH_INTERVAL_S",
+    "FARM_TEST_JOB_BUDGET_UNIT_S",
+    "FARM_TEST_FORWARD_RETRY_S",
+)
+
+
+def set_test_limits(environ=None) -> list[str]:
+    """The HZ-1073 test-only limits set in this environment, for farmd's boot warning."""
+    source = os.environ if environ is None else environ
+    return [name for name in TEST_LIMIT_NAMES if source.get(name)]
+
+
 # HZ-537: the knowledge library's cache — extracted PDF text and section
 # indexes, one directory per doc slug. Outside every repo, so no document text
 # can be committed, and rebuildable from the sources at any time. Read at call
