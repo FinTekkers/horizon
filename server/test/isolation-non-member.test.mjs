@@ -287,6 +287,8 @@ const READ_CASES = {
   // HZ-992: owner:strict, as /api/project-imports — every non-owner gets 403.
   // The owner's read reaches the stubbed farm, which answers 200.
   'GET /api/project-agents/:id/messages/:turnId': { expect: 'self', url: `/api/project-agents/${A}/messages/t_iso001`, self: { session: 403, token: 403 }, owner: 200 },
+  // HZ-1061: the stored thread, guarded as the turn read.
+  'GET /api/project-agents/:id/history': { expect: 'self', url: `/api/project-agents/${A}/history`, self: { session: 403, token: 403 }, owner: 200 },
 }
 
 // Writes, in the order the owner runs them: anything that ends a row's use

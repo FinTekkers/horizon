@@ -361,10 +361,12 @@ test('the document is small enough that no internal surface slipped in', () => {
   // HZ-1035 (8 Dec 2026): 169.1 KB on main; its one approved Runs on route
   // (PUT /api/projects/:id/runs-on) adds 2.4 KB (171.5 KB), so the line moves
   // to 175 KB.
-  // HZ-1060 (18 Dec 2026): 174.7 KB on main left no room for any new route;
-  // its one approved owner-only New conversation route
-  // (POST /api/project-agents/:id/conversations) adds 1.5 KB (176.2 KB), so
-  // the line moves to 180 KB.
+  // HZ-1061 (18 Dec 2026): 174.7 KB on main; its one approved owner-only
+  // history read (GET /api/project-agents/:id/history) adds 1.2 KB
+  // (175.9 KB), so the line moves to 180 KB.
+  // HZ-1060 (19 Dec 2026): 175.9 KB on main; its one approved owner-only
+  // New conversation route (POST /api/project-agents/:id/conversations) adds
+  // 1.5 KB (177.4 KB), under the 180 KB line.
   const bytes = Buffer.byteLength(JSON.stringify(spec))
   assert.ok(bytes > 5_000, `the document is only ${bytes} bytes — it is probably empty`)
   assert.ok(bytes < 180_000, `the document is ${bytes} bytes; check what was added`)

@@ -184,7 +184,7 @@ test("metric 5: the owner's message reaches A's agent through farmd and A's repl
   assert.equal(posted.statusCode, 202, posted.body)
   const { turnId } = posted.json()
   assert.deepEqual(farmCalls.map((c) => [c.method, c.url, c.secret, c.body]), [
-    ['POST', `/agent/projects/${A}/messages`, 'project-agent-farm-secret', { text: 'What is left?' }],
+    ['POST', `/agent/projects/${A}/messages`, 'project-agent-farm-secret', { text: 'What is left?', history: [] }],
   ])
   const done = await read(owner, A, turnId)
   assert.equal(done.statusCode, 200)
@@ -335,4 +335,33 @@ test('HZ-1060: a farmd that does not answer is 503 farm unavailable, and nothing
   const res = await startOver(owner, down)
   assert.deepEqual([res.statusCode, res.json()], [503, { error: 'farm unavailable' }])
   assert.deepEqual(planRows(), before)
+  assert.deepEqual(resetsOf(down), [])
+})
+
+const resetsOf = (projectId) => db.prepare('SELECT * FROM project_agent_reset WHERE project_id = ?').all(projectId)
+const historyOf = (projectId) => app.inject({ method: 'GET', url: `/api/project-agents/${projectId}/history`, headers: { cookie: owner.cookie } })
+
+test("HZ-1060 metric 1, 2 and guardrail 2: after New conversation in A, A's next turn carries no earlier turn, B's still carries B's; A's thread keeps its turns and shows the stored marker after them", async () => {
+  for (const projectId of [A, B]) {
+    const sent = await talk(owner, projectId)
+    assert.equal(sent.statusCode, 202, sent.body)
+  }
+  const before = (await historyOf(A)).json().turns
+  assert.ok(before.length > 0, 'A has earlier turns')
+  const turnRows = rowsOf('project_agent_turn')
+
+  assert.equal((await startOver(owner, A)).statusCode, 200)
+  assert.equal(rowsOf('project_agent_turn'), turnRows, 'no thread message is edited or deleted')
+
+  const thread = (await historyOf(A)).json()
+  assert.deepEqual(thread.turns, before)
+  assert.equal(thread.resets.at(-1).afterTurnId, before.at(-1).turnId)
+  assert.deepEqual((await historyOf(B)).json().resets, [])
+
+  farmCalls.length = 0
+  await talk(owner, A)
+  await talk(owner, B)
+  const carried = Object.fromEntries(farmCalls.filter((c) => c.url.endsWith('/messages')).map((c) => [c.url.split('/')[3], c.body.history]))
+  assert.deepEqual(carried[A], [])
+  assert.ok(carried[B].length > 0, "B's history is untouched")
 })

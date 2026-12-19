@@ -1134,6 +1134,10 @@ export async function startNewAgentConversation() {
   throw Object.assign(new Error('farm unavailable'), { status: 503 })
 }
 
+export async function getAgentHistory() {
+  return { turns: [], resets: [] }
+}
+
 // HZ-509: mock mode has no published screenshots, so no panel shows.
 export function pinSessionLikelyVerified() {
   return true

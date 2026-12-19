@@ -559,13 +559,19 @@ export function getAgentTurn(projectId, turnId) {
 }
 
 // HZ-1060: "New conversation" — the project's next turn starts a fresh model
-// session. Resolves { projectId, resetAt } (resetAt in epoch seconds).
+// session, and Horizon stores the marker with the thread (getAgentHistory's
+// `resets`). Resolves { projectId, resetAt } (resetAt in epoch seconds).
 export function startNewAgentConversation(projectId) {
   return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/conversations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
   })
+}
+
+// HZ-1061: the project's stored thread for one channel, oldest first.
+export function getAgentHistory(projectId, channel = 'web') {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/history?channel=${encodeURIComponent(channel)}`)
 }
 
 // pinFetch's rejection, for a caller that reports a lost answer as

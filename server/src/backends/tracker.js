@@ -1,6 +1,6 @@
 // HO-875: the Tracker port's methods — the part of forRepo(repo).tracker every
 // backend implements. Items are created, commented on, closed, deduped,
-// polled and ingested through these thirteen; the result types are written
+// polled and ingested through these fourteen; the result types are written
 // down in test/contracts/tracker.contract.mjs and (HZ-921's
 // upsertStatsComment) test/contracts/tracker-port.contract.mjs.
 //
@@ -27,4 +27,6 @@ export const TRACKER_PORT_METHODS = Object.freeze([
   'startPolling',
   'getSyncState',
   'upsertStatsComment',
+  // HZ-1066: the record's title, and nothing else (trackerTitles.js).
+  'setIssueTitle',
 ])

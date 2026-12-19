@@ -350,7 +350,35 @@ def build_turn_prompt(turn: dict, project: dict, snapshot: dict, extra: list[str
         header = f"Hand-off for project {name} from another project's agent (acknowledge it; no action runs this turn): {turn['text']}"
     else:
         header = f'Message from the owner on the Agent screen for project {name}: "{turn["text"]}"'
+    if turn.get("history") is not None:
+        extra = history_lines(turn["history"], turn.get("historyOmitted", 0)) + (extra or [])
     return _prompt(header, turn["text"], snapshot, extra, channel=CHANNEL_WEB)
+
+
+NO_REPLY_YET = "(no reply yet)"
+
+
+def history_lines(history: list[dict], omitted: int = 0) -> list[str]:
+    """HZ-1061: the Agent-screen thread so far, as Horizon stores it, oldest
+    first — every entry, in order. A web turn that carries it runs in a fresh
+    session, so this is the agent's whole memory of the conversation.
+    HZ-1060: the thread starts at the owner's latest "New conversation";
+    `omitted` oldest turns were left out to keep under the rollover size."""
+    if not history and not omitted:
+        return ["Conversation so far on the Agent screen: (none; this is the first message)"]
+    lines = [f"Conversation so far on the Agent screen ({len(history)} earlier turns, oldest first):"]
+    if omitted:
+        lines.append(f"({omitted} older turns were left out: the conversation passed its size limit.)")
+    for n, entry in enumerate(history, start=1):
+        if entry.get("status") == "done":
+            answer = entry.get("reply") or ""
+        elif entry.get("status") == "failed":
+            answer = f"(no reply: {entry.get('error') or 'the agent did not answer'})"
+        else:
+            answer = NO_REPLY_YET
+        lines.append(f"{n}. Owner: " + str(entry.get("text", "")).replace("\n", "\n   "))
+        lines.append("   Agent: " + answer.replace("\n", "\n   "))
+    return lines
 
 
 def _prompt(header: str, text: str, snapshot: dict, extra: list[str] | None, *, channel: str) -> str:
@@ -863,21 +891,33 @@ def _ask_model(
     fence: dict,
     channel: str = CHANNEL_WHATSAPP,
     started_at: float | None = None,
+    fresh: bool = False,
 ):
     """One resumed model call in the project's session on `channel` (the
     shared one for None), with one lossless retry. Returns ((reply, actions,
-    notes, gate_options), parse_notes); raises when no valid reply came back."""
+    notes, gate_options), parse_notes); raises when no valid reply came back.
+
+    HZ-1061: `fresh` (a web turn carrying Horizon's stored thread) resumes
+    no session and saves none, so the project's session file is untouched."""
+
+    def session_id():
+        return None if fresh else state.session_id(project_id, channel)
+
+    def save(raw: dict) -> None:
+        if not fresh:
+            _keep_session(state, project_id, channel, started_at, prompt, raw)
+
     reply_raw = run_agent(
         prompt,
         agent=CONCIERGE_MODEL_AGENT,
-        session_id=state.session_id(project_id, channel),
+        session_id=session_id(),
         append_system=ROLE_PROMPT,
         cwd=fence.get("cwd"),
         add_dirs=fence.get("add_dirs"),
         allowed_tools=fence.get("allowed_tools"),
         disallowed_tools=fence.get("disallowed_tools"),
     )
-    _keep_session(state, project_id, channel, started_at, prompt, reply_raw)
+    save(reply_raw)
 
     # The session save stays inside the closure, where it was before the
     # parse path moved into agent_runner — session continuity across the
@@ -889,14 +929,14 @@ def _ask_model(
         retry = run_agent(
             prompt,
             agent=CONCIERGE_MODEL_AGENT,
-            session_id=state.session_id(project_id, channel),
+            session_id=session_id(),
             append_system=ROLE_PROMPT,
             cwd=fence.get("cwd"),
             add_dirs=fence.get("add_dirs"),
             allowed_tools=fence.get("allowed_tools"),
             disallowed_tools=fence.get("disallowed_tools"),
         )
-        _keep_session(state, project_id, channel, started_at, prompt, retry)
+        save(retry)
         return retry["result"]
 
     (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
@@ -1001,7 +1041,18 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         # HZ-1015: a named closed item joins `scoped`, so it is listed and may
         # be acted on, as when the snapshot carried closed items.
         scoped = with_named_details(scoped, turn["text"], project_id, farmd_url)
-        if project_agent_session.needs_rollover(project_id):
+        # HZ-1061: a web turn with Horizon's stored thread runs fresh; one
+        # without (an older server) and every hand-off resume the session.
+        fresh = turn["source"] == "web" and turn.get("history") is not None
+        if fresh:
+            # HZ-1060: the thread is this turn's whole context, so past the
+            # rollover size its oldest turns are left out (compacted).
+            kept, omitted = project_agent_session.fit_history(turn["history"])
+            if omitted:
+                log(f"turn {turn_id}: compacted project {project_id}'s thread, {omitted} oldest turns left out")
+                rolled_over_at = time.time()
+                turn = {**turn, "history": kept, "historyOmitted": omitted}
+        elif project_agent_session.needs_rollover(project_id):
             # HZ-1060: the session is near the context limit, so this turn
             # starts a fresh one, given the last few turns as text.
             log(f"turn {turn_id}: rolled over project {project_id} at {project_agent_session.context_tokens(project_id)} tokens")
@@ -1010,7 +1061,7 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
             extra = [*carry_over(project_id), *extra]
         prompt = build_turn_prompt(turn, project, scoped, extra)
         (reply, actions, notes, _gates), parse_notes = _ask_model(
-            prompt, state, project_id, tool_fence(project_id, snapshot), CHANNEL_WEB, started_at
+            prompt, state, project_id, tool_fence(project_id, snapshot), CHANNEL_WEB, started_at, fresh=fresh
         )
     except Exception as exc:
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")

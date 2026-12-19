@@ -10,6 +10,10 @@ big the session's context is, {"contextTokens": int, "estimated": bool,
 "at": float}. Once it reaches config.FARM_AGENT_ROLLOVER_AT the next turn
 starts a fresh session.
 
+A web turn that carries Horizon's stored thread (HZ-1061) runs fresh and
+uses neither file: Horizon sends only the turns since the owner's latest
+"New conversation", and fit_history trims the oldest past the same size.
+
 farmd's "New conversation" route and the concierge both use these helpers,
 so the file names are defined here only.
 """
@@ -85,3 +89,20 @@ def record_call(project_id: int, usage: dict | None, num_turns, prompt: str, rep
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps({"contextTokens": size, "estimated": estimated, "at": time.time()}))
     tmp.replace(path)
+
+
+def fit_history(history: list[dict]) -> tuple[list[dict], int]:
+    """A web turn's stored thread (HZ-1061), its whole context in a fresh
+    session, kept under config.FARM_AGENT_ROLLOVER_AT: the newest turns whose
+    text, reply and error fit at CHARS_PER_TOKEN. Returns (kept, how many of
+    the oldest were left out)."""
+    budget = config.FARM_AGENT_ROLLOVER_AT * CHARS_PER_TOKEN
+    used, start = 0, len(history)
+    while start > 0:
+        entry = history[start - 1]
+        size = sum(len(entry.get(k) or "") for k in ("text", "reply", "error"))
+        if used + size > budget:
+            break
+        used += size
+        start -= 1
+    return history[start:], start

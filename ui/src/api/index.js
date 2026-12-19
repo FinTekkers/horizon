@@ -74,6 +74,7 @@ export const {
   sendAgentMessage,
   getAgentTurn,
   startNewAgentConversation,
+  getAgentHistory,
   pinSessionLikelyVerified,
   getPinVerifiedUntil,
   lockPinSession,
