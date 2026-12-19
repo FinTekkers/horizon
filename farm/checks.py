@@ -2370,7 +2370,13 @@ def _run_checks_unguarded(
         # HZ-569: every process the commands start carries this run's tag and
         # is reaped when the run leaves the slot — pass, fail, timeout or
         # crash. Runs after the outcome is final and never changes it.
-        scope.enter_context(run_reaper.run_scope(env, item_id=item_id, caller=caller, worktree=ws, prefix="chk", log=log))
+        # HZ-1091: the commands' TMPDIR/TMP/TEMP is a dir of this run's own,
+        # removed when the run ends. Entered first so it exits last: the
+        # run's processes are reaped before their temp dir is deleted.
+        run_tmp = scope.enter_context(run_reaper.run_tmp_scope(env, log=log))
+        run_tmp.bind(
+            scope.enter_context(run_reaper.run_scope(env, item_id=item_id, caller=caller, worktree=ws, prefix="chk", log=log))
+        )
         # Host-wide free memory at each command boundary; the minimum is what
         # the record keeps. See farm/check_metrics.py on why this and not
         # ru_maxrss, and on the resolution this sampling rate gives up.
