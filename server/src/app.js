@@ -1731,17 +1731,34 @@ export function buildApp({
       return reply.code(503).send({ error: 'farm unavailable' })
     }
   }
+  // HZ-1059: a body that fails the schema is answered here, after the owner
+  // and same-origin checks, with a code and never the validator's words: text
+  // over MESSAGE_TEXT_MAX is 400 message_too_long with the limit, anything else
+  // 400 invalid_body. attachValidation is on this route only. ajv coerces a
+  // number to a string and drops an unknown key, so a body that is not exactly
+  // { text: <string> } is noted before it runs.
+  const malformedMessage = new WeakSet()
+  const isMessageBody = (body) => body != null && typeof body.text === 'string' && Object.keys(body).length === 1
+  function agentMessageRefusal(error) {
+    const tooLong = error.validationContext === 'body' && error.validation?.some((v) => v.keyword === 'maxLength' && v.instancePath === '/text')
+    return tooLong ? { error: 'message_too_long', limit: projectAgent.MESSAGE_TEXT_MAX } : { error: 'invalid_body' }
+  }
   fastify.post(
     '/api/project-agents/:id/messages',
     {
       config: { scope: 'owner:strict' },
+      attachValidation: true,
+      preValidation: (request, reply, done) => {
+        if (!isMessageBody(request.body)) malformedMessage.add(request)
+        done()
+      },
       schema: {
         params: agentParams,
         body: {
           type: 'object',
           required: ['text'],
           additionalProperties: false,
-          properties: { text: { type: 'string', minLength: 1, maxLength: 2000 } },
+          properties: { text: { type: 'string', minLength: 1, maxLength: projectAgent.MESSAGE_TEXT_MAX } },
         },
         response: { 202: OK_OBJECT, 400: ERROR_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 503: ERROR_OBJECT },
         security: SESSION_SECURITY,
@@ -1751,6 +1768,8 @@ export function buildApp({
       if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
       if (!requireSession(request, reply)) return
       if (sameOrigin(request) !== 'ok') return reply.code(403).send({ error: 'cross_site_refused' })
+      if (request.validationError) return reply.code(400).send(agentMessageRefusal(request.validationError))
+      if (malformedMessage.has(request)) return reply.code(400).send({ error: 'invalid_body' })
       const blocked = projectAgent.projectBlock(request.params.id)
       if (blocked) return reply.code(AGENT_STATUS[blocked]).send({ error: blocked })
       if (!request.body.text.trim()) return reply.code(400).send({ error: 'invalid_body' })

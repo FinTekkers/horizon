@@ -3463,8 +3463,10 @@ async def agent_project_message(project_id: int, request: Request):
     if not _agent_expected():
         return JSONResponse({"error": "agent_unavailable"}, status_code=503)
     text = (await _tasks_body(request)).get("text")
-    if not _non_empty_str(text) or len(text) > project_agent_inbox.TEXT_MAX:
+    if not _non_empty_str(text):
         return JSONResponse({"error": "invalid_body"}, status_code=400)
+    if len(text) > project_agent_inbox.TEXT_MAX:
+        return JSONResponse({"error": "message_too_long", "limit": project_agent_inbox.TEXT_MAX}, status_code=400)
     turn_id = project_agent_inbox.enqueue(project_id, text, "web")
     return JSONResponse({"turnId": turn_id, "projectId": project_id, "status": "pending"}, status_code=202)
 

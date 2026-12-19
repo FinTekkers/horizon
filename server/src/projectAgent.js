@@ -24,6 +24,11 @@ import { currentDraft } from './planDraft.js'
 import { createRevision, currentPlanFields } from './planRevision.js'
 import { buildChangeSet } from './planChangeSet.js'
 
+// HZ-1059: the most characters one owner message may hold. The route schema
+// states it, so OpenAPI does; farmd's inbox holds the same limit
+// (farm/project_agent_inbox.py TEXT_MAX).
+export const MESSAGE_TEXT_MAX = 20000
+
 // Who a proposal is recorded as (plan_revision.created_by and
 // plan_change_set.created_by): the source kind, then the project and turn.
 export const PROJECT_AGENT_SOURCE = 'project-agent'
