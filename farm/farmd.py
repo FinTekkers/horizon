@@ -644,7 +644,7 @@ def _forward_result(body: dict) -> int | None:
             print(f"farmd: forwarded run {run_id} {path} -> {res.status_code}", flush=True)
         except Exception as exc:
             print(f"farmd: forward attempt {attempt} for run {run_id} failed: {exc}", flush=True)
-            time.sleep(2)
+            time.sleep(farm_config.TEST_FORWARD_RETRY_S)
             continue
         if not 200 <= res.status_code < 300:
             print(f"farmd: server REJECTED run {run_id} {path} ({res.status_code}): {res.text[:300]}", flush=True)
@@ -1820,7 +1820,7 @@ def _ephemeral_dispatcher() -> None:
     other step at most MAX_EPHEMERAL at once, plus FARM_EXPRESS_SLOTS more
     for short steps only (HZ-477), furthest-along stage first."""
     while True:
-        time.sleep(3)
+        time.sleep(farm_config.TEST_DISPATCH_INTERVAL_S)
         if state["status"] != "running":
             continue
         _dispatch_tick()
@@ -1878,7 +1878,7 @@ def _watchdog() -> None:
     farm-run-* session is reconcile's job. Finished jobs are forwarded here
     too (HZ-378) — no third loop thread."""
     while True:
-        time.sleep(15)
+        time.sleep(farm_config.TEST_WATCHDOG_INTERVAL_S)
         with _lock:
             if state["status"] != "running" or not state["project"]:
                 continue
@@ -3865,6 +3865,10 @@ _reconcile_claimed_runs()
 # HZ-569: a check this farmd ran before a restart left its processes with no
 # owner; they go now, not on the first tick.
 _sweep_runs()
+# HZ-1073: a test-only limit on a real host would shorten real waits and budgets.
+_test_limits = farm_config.set_test_limits()
+if _test_limits:
+    print(f"farmd: WARNING test-only time limits set: {', '.join(_test_limits)} — hosts must not set these", flush=True)
 threading.Thread(target=_watchdog, daemon=True).start()
 threading.Thread(target=_ephemeral_dispatcher, daemon=True).start()
 threading.Thread(target=_reconcile_loop, daemon=True).start()
