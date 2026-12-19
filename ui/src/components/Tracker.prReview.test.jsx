@@ -36,7 +36,7 @@ function renderItem(item) {
         priority: 'Medium',
         cursor: ACCEPT_GATE_INDEX,
         pr: 418,
-        pr_url: 'https://github.com/acme/app/pull/418',
+        pr_url: 'https://example.test/pr/418',
         pr_mergeable: true,
         pr_review: null,
         paused: false,
