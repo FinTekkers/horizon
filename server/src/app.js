@@ -5531,6 +5531,9 @@ export function buildApp({
       // HZ-244: set up the repo's GitHub webhook. Never fails the connect — the
       // outcome rides along as `webhook` for Admin to show.
       const webhook = await webhooks.ensure(canonical).catch(() => ({ status: 'error', lastResponseCode: null, reason: null }))
+      // HZ-1103: the farm clones the new repo's hub now, with no restart.
+      // Not awaited, and it never throws: the connect's reply is unchanged.
+      orchestrator.syncFarmHubs(request.log)
       setup.record('repo_connect', canonical)
       broadcast()
       return { ...result, defaultBranch: store.getDefaultBranch(canonical)?.branch ?? null, webhook }

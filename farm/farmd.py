@@ -1965,12 +1965,13 @@ def _provision_hub(repo: str) -> bool:
 
 
 def _clone_hub(repo: str) -> None:
+    # HZ-1103: clone-only — an existing hub is never fetched or reset here.
     token = _hub_token()
     try:
-        workspaces.ensure(repo, token)
+        workspaces.ensure_hub(repo, token=token)
         print(f"farmd: workspace ready for {repo}", flush=True)
     except Exception as exc:
-        detail = str(exc)
+        detail = scrub(str(exc))
         if token:
             detail = detail.replace(token, "***")
         print(f"farmd: WARNING workspace for {repo} failed: {detail}", flush=True)
@@ -2106,6 +2107,61 @@ async def farm_start(request: Request):
         _hub_auth["token"] = body.get("token")
     threading.Thread(target=_start_async, args=(project, repos, body.get("token")), daemon=True).start()
     return {"ok": True, "starting": True}
+
+
+# HZ-1103: owner/name, as plan_bundle reads a scope repo.
+_HUB_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _hub_sync_repos(body) -> tuple[list[str], int] | str:
+    """(every internal project's repos, in order, deduped; how many tenant
+    projects were skipped), or the 400 error text. Validated whole before any
+    clone starts."""
+    projects = body.get("projects") if isinstance(body, dict) else None
+    if not isinstance(projects, list) or not all(isinstance(entry, dict) for entry in projects):
+        return "projects must be a list"
+    repos, skipped_tenant = [], 0
+    for entry in projects:
+        listed = entry.get("repos")
+        if not isinstance(listed, list):
+            return "repos must be a list"
+        names = [r.get("repo") if isinstance(r, dict) else None for r in listed]
+        if not all(isinstance(name, str) and _HUB_REPO.match(name) for name in names):
+            return "invalid repo"
+        # HZ-758: a tenant project's hubs are its run user's own.
+        if credentials.is_tenant_project(entry.get("project")):
+            skipped_tenant += 1
+            continue
+        repos += names
+    return list(dict.fromkeys(repos)), skipped_tenant
+
+
+@app.post("/farm/hubs/sync")
+async def farm_hubs_sync(request: Request):
+    """HZ-1103: the server's project sync. Starts a background clone for each
+    internal project repo with no hub and returns at once. Clone-only: it
+    never restarts farmd, stops a run, or touches an existing hub."""
+    if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    wanted = _hub_sync_repos(body)
+    if isinstance(wanted, str):
+        return JSONResponse({"error": wanted}, status_code=400)
+    repos, skipped_tenant = wanted
+    started, in_flight, present = [], [], 0
+    for repo in repos:
+        if workspaces.hub_ready(repo):
+            present += 1
+        elif _provision_hub(repo):
+            started.append(repo)
+        else:
+            in_flight.append(repo)
+    if started:
+        print(f"farmd: hub sync cloning {', '.join(started)}", flush=True)
+    return {"ok": True, "started": started, "in_flight": in_flight, "present": present, "skipped_tenant": skipped_tenant}
 
 
 @app.post("/farm/stop")
@@ -2274,7 +2330,7 @@ async def steps_run(request: Request):
     if step_kind_mismatch(body["item"], body["step"]):
         return JSONResponse({"error": "step kind mismatch"}, status_code=400)
     # HZ-758: never for a tenant task — its run user clones its own hub.
-    if not _is_tenant(body) and not (workspaces.hub_path(item_repo) / ".git").exists():
+    if not _is_tenant(body) and not workspaces.hub_ready(item_repo):
         _provision_hub(item_repo)
     # Plan/review-summary steps go to the PM lane (one at a time); everything
     # else to the ephemeral lane (bounded by FARM_MAX_EPHEMERAL). Both launch

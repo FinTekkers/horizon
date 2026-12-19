@@ -82,7 +82,7 @@ def refresh_hub(repo: str, provision=None) -> str | None:
     """Fetches `repo`'s hub and returns its default branch, or None when there
     is no hub yet (after asking `provision(repo)` to clone one)."""
     hub = workspaces.hub_path(repo)
-    if not (hub / ".git").exists():
+    if not workspaces.hub_ready(repo):
         if provision is not None:
             provision(repo)
         return None
