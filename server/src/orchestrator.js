@@ -65,6 +65,7 @@ import {
   finishGateAction,
   getConflictRun as conflictRunOf,
   sweepGateActions,
+  interruptOrphanedPremerge,
   recoverLegacyRejected,
   dispatchHold,
   requestChanges,
@@ -5815,6 +5816,9 @@ export async function init(log) {
   // restart left active is closed here, before the farm re-arm below would
   // take it for a farm run and hold its item. Resume runs the step again.
   closeOrphanedServerRuns()
+  // HZ-1075: a pre-merge run from before this boot has lost its owner, so it
+  // ends now and says so on the item, rather than an hour on by its lease.
+  interruptOrphanedPremerge()
   // HZ-216: end gate actions whose lease ran out — one a restart orphaned
   // becomes `interrupted` and its gate re-opens — now and every minute.
   sweepGateActions()
