@@ -152,11 +152,13 @@ import {
 import { approvedDesign, canvasInput, designRequired } from './designSpec.js'
 import { reviewShotsInput } from './screenshots.js'
 import { backendOf, forItem, forRepo, submitDiff } from './backends/index.js'
+import { DEFAULT_BACKEND } from './backends/names.js'
 import { PHASES } from '../../domain/js/lifecycle.js'
 import { EXECUTE_CAUSES, VERIFY_VERDICT_VALUES, cleanOpenLines, executeFailed } from './verifyOutcome.js'
 import { getActiveProjectId, getFarmProjectId, getSetting, setSetting, getToken } from './settings.js'
 import {
   FARM_URL,
+  FARM_SHARED_SECRET,
   FARM_STEP_INDEXES,
   FARM_STEP_TIMEOUT_MS,
   DEPLOY_WAIT_MS,
@@ -1120,11 +1122,11 @@ function farmHttpRequest(url, { method, headers, body, timeoutMs }) {
   })
 }
 
-export async function farmFetch(path, body, { timeoutMs = DEFAULT_FARM_FETCH_TIMEOUT_MS } = {}) {
+export async function farmFetch(path, body, { timeoutMs = DEFAULT_FARM_FETCH_TIMEOUT_MS, headers = {} } = {}) {
   const url = `${FARM_URL}${path}`
   const init = {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   }
   const viaFetch = farmFetchTransport(timeoutMs) === 'fetch'
@@ -1433,6 +1435,38 @@ function projectPayload(projectId) {
     project: { id: project.id, name: project.name, isolation: project.isolation },
     repos,
     token: project.isolation === 'tenant' ? null : getToken(),
+  }
+}
+
+// HZ-1103: how often the farm is told every internal project's repos, so a
+// repo added while farmd runs gets its hub without a restart. The repo-add
+// route also calls syncFarmHubs at once; this is the backstop.
+const HUB_SYNC_MS = Number(process.env.FARM_HUB_SYNC_MS || 300_000)
+
+// HZ-1103: asks farmd to clone a hub for each internal project's GitHub repo
+// that has none. farmd answers at once and clones in the background; it never
+// restarts or stops a run for this. No token goes: farmd uses its own. Tenant
+// projects are left out here and skipped by farmd too. Never throws.
+export async function syncFarmHubs(log) {
+  if (!FARM_URL) return null
+  try {
+    const rows = db
+      .prepare(
+        `SELECT p.id, p.name, p.isolation, r.repo FROM project p JOIN project_repo r ON r.project_id = p.id
+         WHERE p.isolation IS NOT 'tenant' AND r.backend = ? ORDER BY p.id, r.id`,
+      )
+      .all(DEFAULT_BACKEND)
+    const byProject = new Map()
+    for (const row of rows) {
+      if (!byProject.has(row.id)) {
+        byProject.set(row.id, { project: { id: row.id, name: row.name, isolation: row.isolation }, repos: [] })
+      }
+      byProject.get(row.id).repos.push({ repo: row.repo })
+    }
+    return await farmFetch('/farm/hubs/sync', { projects: [...byProject.values()] }, { headers: { 'x-farm-secret': FARM_SHARED_SECRET } })
+  } catch (err) {
+    log?.warn(`hub sync: ${err.message}`)
+    return null
   }
 }
 
@@ -5853,6 +5887,8 @@ export async function init(log) {
     // ensureFarm() already returns immediately when the farm is healthy, so
     // this only does work while something is actually wrong.
     setInterval(() => ensureFarm(log), FARM_RECOVERY_POLL_MS).unref()
+    // HZ-1103: hubs for repos added to a project while farmd runs.
+    setInterval(() => syncFarmHubs(log), HUB_SYNC_MS).unref()
     // The interval that catches a timer lost later, while the process keeps
     // running — the boot-time case is now handled by the awaited call above.
     setInterval(reconcileActiveRuns, RECONCILE_SWEEP_MS).unref()

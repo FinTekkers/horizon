@@ -36,16 +36,9 @@ def workspaces_git_bytes(path: Path, *args: str, check: bool = True, timeout: in
     return result.stdout
 
 
-def workspaces_clone(url: str, path: Path) -> subprocess.CompletedProcess:
-    """ensure()'s hub clone; the caller checks the return code."""
-    return subprocess.run(
-        ["git", "clone", url, str(path)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-    )
-
-
 def workspaces_tenant_clone(repo_full: str, path: Path, *, helper: str, timeout: float, env: dict) -> subprocess.CompletedProcess:
-    """_tenant_clone()'s clone, with `helper` as the only credential helper."""
+    """_clone_locked()'s clone (every hub's since HZ-1103, tenant or not),
+    with `helper` as the only credential helper."""
     return subprocess.run(
         [
             "git", "-c", "credential.helper=", "-c", f"credential.helper={helper}",
