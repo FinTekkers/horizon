@@ -171,6 +171,13 @@ class Instance:
             FARM_WA_ENABLED="0",
             FARM_AGENT_DISABLED="1",
             PYTHONPATH=str(REPO_ROOT),
+            # HZ-1073: test-only limits (farm/config.py) — the watchdog and the
+            # step dispatcher tick fast here instead of every 15 s and 3 s, and
+            # a result farmd cannot forward (the server is down) is retried
+            # after 0.2 s, not 2 s.
+            FARM_TEST_WATCHDOG_INTERVAL_S="0.5",
+            FARM_TEST_DISPATCH_INTERVAL_S="0.3",
+            FARM_TEST_FORWARD_RETRY_S="0.2",
         )
 
     # ---- the database, read and written beside the server ----

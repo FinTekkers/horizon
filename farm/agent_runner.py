@@ -400,6 +400,15 @@ def provider_overview() -> dict:
 # conflict resolver) nothing is recorded and run_agent() is unchanged.
 
 USAGE_FIGURES = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd")
+TOKEN_FIGURES = USAGE_FIGURES[:4]
+
+
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _figure(value) -> bool:
+    return _number(value) and value >= 0
 
 
 class UsageMeter:
@@ -409,8 +418,15 @@ class UsageMeter:
         self.turns: list[int | None] = []
 
     def record(self, provider: str, model: str | None, usage, num_turns=None) -> None:
-        known = isinstance(usage, dict) and all(
-            isinstance(usage.get(key), (int, float)) and not isinstance(usage.get(key), bool) for key in USAGE_FIGURES
+        # HZ-1047: known when the four token figures are non-negative numbers
+        # and cost_usd is present: a number, or None for a provider that
+        # counts tokens but has no price (Muse). A missing cost_usd key is
+        # still unknown.
+        known = (
+            isinstance(usage, dict)
+            and all(_figure(usage.get(key)) for key in TOKEN_FIGURES)
+            and "cost_usd" in usage
+            and (usage["cost_usd"] is None or _number(usage["cost_usd"]))
         )
         self.calls.append((provider, model, dict(usage) if known else None))
         counted = isinstance(num_turns, int) and not isinstance(num_turns, bool) and num_turns >= 0
@@ -426,14 +442,17 @@ class UsageMeter:
         non-agent run, 0 tokens. Any call with unknown usage: every figure
         None, since a partial sum would under-count. num_turns (HZ-921) is
         the turns of every call summed, by the same rule: None when any call
-        reported none, and None — not 0 — for a run with no call."""
+        reported none, and None — not 0 — for a run with no call. HZ-1047:
+        tokens are summed even when a call has no price; cost_usd is then
+        None, since a partial sum would under-count."""
         turns = None if not self.turns or any(t is None for t in self.turns) else sum(self.turns)
         if not self.calls:
             return {"agent_run": False, **{key: 0 for key in USAGE_FIGURES}, "num_turns": None}
         if any(usage is None for _, _, usage in self.calls):
             return {"agent_run": True, **{key: None for key in USAGE_FIGURES}, "num_turns": turns}
-        totals = {key: sum(usage[key] for _, _, usage in self.calls) for key in USAGE_FIGURES}
-        totals["cost_usd"] = round(totals["cost_usd"], 9)
+        totals = {key: sum(usage[key] for _, _, usage in self.calls) for key in TOKEN_FIGURES}
+        costs = [usage["cost_usd"] for _, _, usage in self.calls]
+        totals["cost_usd"] = None if any(cost is None for cost in costs) else round(sum(costs), 9)
         return {"agent_run": True, **totals, "num_turns": turns}
 
 

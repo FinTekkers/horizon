@@ -94,11 +94,26 @@ MAX_EPHEMERAL = int(__import__("os").environ.get("FARM_MAX_EPHEMERAL", "4"))
 # stage order). Read once at import, like MAX_EPHEMERAL.
 FARM_EXPRESS_SLOTS = max(0, int(__import__("os").environ.get("FARM_EXPRESS_SLOTS", "1")))
 
-# HZ-212: PM steps (0/1/2/9) run as their own farm-run-* sessions now, but
-# keep the PM lane's limit — one at a time, as when a single long-lived
-# farm-pm-<project> session ran them serially. They do not use MAX_EPHEMERAL
-# slots, so a PM step never waits behind implement backlog or vice versa.
-PM_LANE_CAP = 1
+# HZ-212: PM steps (0/1/2/9) run as their own farm-run-* sessions, in a lane
+# of their own. They do not use MAX_EPHEMERAL slots, so a PM step never waits
+# behind implement backlog or vice versa. HZ-1049: FARM_PM_LANE_CAP sets how
+# many run at once (unset ⇒ 1, the old serial behaviour). Read once at import,
+# like MAX_EPHEMERAL, but a bad value never stops farmd: it warns on one line
+# and falls back to 1.
+def _pm_lane_cap(raw: str | None) -> int:
+    if raw is None:
+        return 1
+    try:
+        cap = int(raw.strip())
+    except ValueError:
+        cap = 0
+    if cap >= 1:
+        return cap
+    print(f"farmd: FARM_PM_LANE_CAP={raw[:40]!r} is not a positive integer; using 1", file=sys.stderr)
+    return 1
+
+
+PM_LANE_CAP = _pm_lane_cap(os.environ.get("FARM_PM_LANE_CAP"))
 
 # The retired long-lived PM session (HZ-212). farmd kills any it finds at
 # boot; it never launches one.
@@ -629,7 +644,7 @@ def _forward_result(body: dict) -> int | None:
             print(f"farmd: forwarded run {run_id} {path} -> {res.status_code}", flush=True)
         except Exception as exc:
             print(f"farmd: forward attempt {attempt} for run {run_id} failed: {exc}", flush=True)
-            time.sleep(2)
+            time.sleep(farm_config.TEST_FORWARD_RETRY_S)
             continue
         if not 200 <= res.status_code < 300:
             print(f"farmd: server REJECTED run {run_id} {path} ({res.status_code}): {res.text[:300]}", flush=True)
@@ -1805,7 +1820,7 @@ def _ephemeral_dispatcher() -> None:
     other step at most MAX_EPHEMERAL at once, plus FARM_EXPRESS_SLOTS more
     for short steps only (HZ-477), furthest-along stage first."""
     while True:
-        time.sleep(3)
+        time.sleep(farm_config.TEST_DISPATCH_INTERVAL_S)
         if state["status"] != "running":
             continue
         _dispatch_tick()
@@ -1863,7 +1878,7 @@ def _watchdog() -> None:
     farm-run-* session is reconcile's job. Finished jobs are forwarded here
     too (HZ-378) — no third loop thread."""
     while True:
-        time.sleep(15)
+        time.sleep(farm_config.TEST_WATCHDOG_INTERVAL_S)
         with _lock:
             if state["status"] != "running" or not state["project"]:
                 continue
@@ -3448,8 +3463,10 @@ async def agent_project_message(project_id: int, request: Request):
     if not _agent_expected():
         return JSONResponse({"error": "agent_unavailable"}, status_code=503)
     text = (await _tasks_body(request)).get("text")
-    if not _non_empty_str(text) or len(text) > project_agent_inbox.TEXT_MAX:
+    if not _non_empty_str(text):
         return JSONResponse({"error": "invalid_body"}, status_code=400)
+    if len(text) > project_agent_inbox.TEXT_MAX:
+        return JSONResponse({"error": "message_too_long", "limit": project_agent_inbox.TEXT_MAX}, status_code=400)
     turn_id = project_agent_inbox.enqueue(project_id, text, "web")
     return JSONResponse({"turnId": turn_id, "projectId": project_id, "status": "pending"}, status_code=202)
 
@@ -3846,6 +3863,10 @@ _reconcile_claimed_runs()
 # HZ-569: a check this farmd ran before a restart left its processes with no
 # owner; they go now, not on the first tick.
 _sweep_runs()
+# HZ-1073: a test-only limit on a real host would shorten real waits and budgets.
+_test_limits = farm_config.set_test_limits()
+if _test_limits:
+    print(f"farmd: WARNING test-only time limits set: {', '.join(_test_limits)} — hosts must not set these", flush=True)
 threading.Thread(target=_watchdog, daemon=True).start()
 threading.Thread(target=_ephemeral_dispatcher, daemon=True).start()
 threading.Thread(target=_reconcile_loop, daemon=True).start()

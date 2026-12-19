@@ -54,7 +54,7 @@ import { isHumanProof } from './humanProof.js'
 import { PERSONAS, isPersona, personaDisplay, personaLabel, personasFromRow } from './personas.js'
 import { priorityFromLabels } from './priorityLabels.js'
 import { kindFromLabels, laneFromLabels } from './kindLabels.js'
-import { AUTOPILOT_OFF_LABEL, autopilotOffFromLabels } from './autopilotOffLabel.js'
+import { AUTOPILOT_OFF_LABEL, autopilotOffEventText, autopilotOffFromLabels } from './autopilotOffLabel.js'
 import { UI_LABEL, uiFromLabels } from './uiLabel.js'
 import { getActiveProjectId, setSetting } from './settings.js'
 import { ensureUnlinkedProject, hasNoProject, unlinkedProjectId } from './membership.js'
@@ -86,6 +86,7 @@ import { moveItem, moveKeyOf, moveTargets, movesView, planMove } from './moveIte
 import { commandCheckGate, commandChecksView, supersedeCommandChecks } from './commandChecks.js'
 import { itemCheckLine } from './checkLine.js'
 import { DEFAULT_BACKEND, isBackend } from './backends/names.js'
+import { isTaskBackedItem } from './trackerRefs.js'
 import { GITHUB_TOKEN_PAGES, repoLinks } from './links.js'
 import { IMPORTED_ITEM_ERROR, isImportedItem } from './importedItem.js'
 
@@ -3305,10 +3306,14 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
     // HZ-1035: the project's default under those, only while set (the board
     // stays as it was for a project with none).
     ...(runsOnDefaultFromRow(projectRunsOn) ? { projectRunsOnDefault: runsOnDefaultFromRow(projectRunsOn) } : {}),
-    // HZ-544: the `autopilot-off` label as last synced, and the project's
+    // HZ-544: the `autopilot-off` label as last synced (a Task-backed item's
+    // own setting, HZ-1049), and the project's
     // Autopilot mode, so a page can tell "off for this item" applies (only
     // in an 'on' project — see caretaker.js's itemOff).
     autopilotOff: !!row.autopilot_off,
+    // HZ-1049: the item's own backend (work_item.backend, immutable), so the
+    // page can offer the Task-backed toggle before GET /api/projects answers.
+    backend: row.backend ?? DEFAULT_BACKEND,
     projectAutopilot: (noProject ? null : selectProjectAutopilot.get(row.project_id)?.autopilot) ?? 'off',
     autopilotWouldHave: autopilotWouldHave(row),
     // HZ-1045: the `ui` flag, who set it and why.
@@ -4399,6 +4404,24 @@ export function setPriority(id, priority) {
   return { ok: true }
 }
 
+// HZ-1049: turn Autopilot off (or back on) for one Task-backed (sl) item. On
+// such an item work_item.autopilot_off is the state itself — no Task sync
+// writes it after filing — so the route stores it here and calls no farm.
+// A GitHub item's state stays its issue's `autopilot-off` label, synced by
+// upsertFromGithub, so it is refused. Auth is the route's.
+export function setItemAutopilotOff(id, off) {
+  const it = getItem(id)
+  if (!it) return { error: 'not_found' }
+  if (!isTaskBackedItem(it)) return { error: 'not_task_backed' }
+  const value = off ? 1 : 0
+  if ((it.autopilot_off ? 1 : 0) === value) return { ok: true, unchanged: true }
+
+  db.prepare(`UPDATE work_item SET autopilot_off = ?, ${touch} WHERE id = ?`).run(value, id)
+  addEvent(id, { who: 'You', text: autopilotOffEventText(off), color: '#5E4380', initials: 'YOU' })
+  notify()
+  return { ok: true }
+}
+
 // Soft delete (HZ-59): a human stops a work item that should not proceed.
 // Dropping work is at least as consequential as approving it, so the route
 // gates this behind the same human gate PIN as gate approval — see app.js.
@@ -4923,9 +4946,7 @@ export function upsertFromGithub(ghIssue, repoFullName) {
     }
     if (autopilotOff !== (row.autopilot_off ? 1 : 0)) {
       db.prepare(`UPDATE work_item SET autopilot_off = ?, ${touch} WHERE id = ?`).run(autopilotOff, row.id)
-      const text = autopilotOff
-        ? `Autopilot turned off for this item (label ${AUTOPILOT_OFF_LABEL})`
-        : `Autopilot handed this item back (label ${AUTOPILOT_OFF_LABEL} removed)`
+      const text = autopilotOffEventText(!!autopilotOff, AUTOPILOT_OFF_LABEL)
       addEvent(row.id, { who: 'GitHub', text, color: '#2A2A2E', initials: 'GH' })
       changed = true
     }

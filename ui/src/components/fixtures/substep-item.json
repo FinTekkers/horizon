@@ -21,6 +21,7 @@
   "providerChoices": {},
   "projectProviderDefaults": {},
   "autopilotOff": false,
+  "backend": "github",
   "projectAutopilot": "off",
   "autopilotWouldHave": null,
   "ui": false,

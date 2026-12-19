@@ -1,6 +1,7 @@
 """The Muse Code provider (HZ-83): shells out to `muse exec --json`, parses
 the JSONL event stream on stdout, and returns the same {"result",
-"session_id"} shape run_agent() promises regardless of provider.
+"session_id"} shape run_agent() promises regardless of provider, plus the
+run's usage from Muse's session log (HZ-1047).
 
 Verified against Muse Code 1.3.0 on this host — see docs/providers/muse-code.md,
 the spec every claim below is checked against. Where that doc says a
@@ -24,6 +25,7 @@ from ..config import FARM_MUSE_BIN, MAX_TURNS, STEP_TIMEOUT_S
 from ..credentials import without_gate_credentials
 from .base import AgentError, AgentExhaustedError, AgentModelUnavailableError, AgentUsageLimitedError, decode_partial, reset_from_text
 from .muse_stream import LineRenderer
+from .muse_usage import usage_for_run
 
 # `muse exec --session-id <UUID>` genuinely carries context across calls
 # (verified: two separate processes sharing one id, see the vendor doc) —
@@ -82,7 +84,10 @@ def run(
     allowed_tools: str | None = None,
     retry_fresh: bool = True,
 ) -> dict:
-    """Returns {"result": <final text>, "session_id": <id>}.
+    """Returns {"result": <final text>, "session_id": <id>, "command_id":
+    <run id>, "usage": <token figures, cost_usd None> or None, "num_turns":
+    <main-run model steps> or None} (HZ-1047: usage and turns come from the
+    session log, see muse_usage.py).
 
     retry_fresh is accepted for the same reason and ignored: this provider
     never falls back to a fresh session, so there is nothing to turn off.
@@ -152,7 +157,15 @@ def run(
     finally:
         Path(prompt_path).unlink(missing_ok=True)
 
-    return _parse_events(proc, sid)
+    result = _parse_events(proc, sid)
+    # HZ-1047: tokens and turns from Muse's own session log, read once the
+    # process has exited so the log is complete. A metering read never
+    # changes the run's result: any failure is unknown usage.
+    try:
+        usage, num_turns = usage_for_run(sid, result["command_id"])
+    except Exception:  # noqa: BLE001
+        usage, num_turns = None, None
+    return {**result, "usage": usage, "num_turns": num_turns}
 
 
 # How long to wait for the stdout/stderr readers once muse has exited or been

@@ -157,6 +157,9 @@ def test_run_agent_selects_muse_provider_via_config_end_to_end(monkeypatch):
         "provider": "muse",
         "model": muse_default,
         "command_id": "cmd-1",
+        # HZ-1047: no session log for this session, so usage is unknown.
+        "usage": None,
+        "num_turns": None,
     }
     assert captured["cmd"][captured["cmd"].index("--model") + 1] == muse_default
     # Proves the real muse.run() actually built the command (headless-safety
