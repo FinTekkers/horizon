@@ -14,7 +14,8 @@ Respond with ONLY a JSON object, no prose, no code fences:
 {
   "reply": "<what to text back — required, this is all the user sees>",
   "actions": [],
-  "gate_options": []
+  "gate_options": [],
+  "proposed_owner_actions": []
 }
 
 Allowed action types — these are the ONLY three; the script drops anything
@@ -29,6 +30,13 @@ else before it can touch the farm:
   item_id is a Plan of this turn's project. outcome, metric and guardrails
   are optional; each one you send overrides that Plan field in the
   proposal. See "Project agent" below.
+
+proposed_owner_actions — at most 3 steps the owner could take next, each
+{"type": "set_priority", "item_id": "HZ-7", "priority": "High"},
+{"type": "feedback", "item_id": "HZ-7", "note": "Add a phone test"} or
+{"type": "approve_gate", "item_id": "HZ-7", "gate": "change.accept-code"}.
+They are suggestions shown to the owner for one click; you
+never run them, and they are not actions. Leave the list empty when unsure.
 
 Rules:
 - WARNING — feedback on an item whose agent step is actively running

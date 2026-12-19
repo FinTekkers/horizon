@@ -61,6 +61,7 @@ import httpx
 from domain.py import priorities
 from domain.py.personas import CONCIERGE_MODEL_AGENT
 
+from . import agent_reply_stats
 from . import autopilot_command
 from . import concierge_routing
 from . import config
@@ -68,7 +69,7 @@ from . import credentials
 from . import project_agent_inbox
 from . import wizard
 from . import workspaces
-from .agent_runner import REPAIR_NOTES, AgentError, enforces_deny_rules, parse_agent_reply, run_agent
+from .agent_runner import REPAIR_NOTES, AgentError, AgentExhaustedError, enforces_deny_rules, parse_agent_reply, run_agent
 from .config import FARM_PORT, HORIZON_URL, STATE_DIR, ensure_dirs, slugify
 from .whatsapp.transport import Inbound, Transport, TransportError
 
@@ -77,6 +78,9 @@ from .whatsapp.transport import Inbound, Transport, TransportError
 FARMD = f"http://127.0.0.1:{FARM_PORT}"
 
 ROLE_PROMPT = (Path(__file__).parent / "roles" / "concierge.md").read_text()
+# HZ-1058: the shape every reply must follow, handed to the provider as
+# structured output. validate_reply below still applies the business rules.
+REPLY_SCHEMA = json.loads((Path(__file__).resolve().parent.parent / "domain" / "agentReply.schema.json").read_text())
 # HZ-135: one declaration, in domain/priorities.json. This tuple used to be a
 # hand-typed copy that had to agree with the API enum it POSTs into — and with
 # wizard.py's, one file over.
@@ -99,6 +103,14 @@ REPO_RE = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]*/[\w.-]+)")
 PROCESSED_KEEP = 500  # msg_id dedupe window persisted across restarts
 MAX_ACTIONS = 3
 MAX_GATE_OPTIONS = 9
+# HZ-1058: proposed owner actions (HZ-1055) are only returned, never run.
+# Their fields come from the reply schema, so what the model is held to and
+# what owner_actions_of keeps are the same shape.
+_OWNER_ACTION_SCHEMA = REPLY_SCHEMA["properties"]["proposed_owner_actions"]
+MAX_OWNER_ACTIONS = _OWNER_ACTION_SCHEMA["maxItems"]
+OWNER_ACTION_FIELDS = tuple(_OWNER_ACTION_SCHEMA["items"]["properties"])
+OWNER_ACTION_REQUIRED = tuple(_OWNER_ACTION_SCHEMA["items"]["required"])
+OWNER_ACTION_FIELD_MAX = 200
 # HZ-709: a step key, as domain/steps.json declares it (e.g. change.accept-code).
 STEP_KEY_SHAPE = re.compile(r"^[a-z]+\.[a-z0-9-]+$")
 # HZ-209: the one concierge's state-file key, whatever the active project.
@@ -572,6 +584,29 @@ def validate_reply(parsed: dict) -> tuple[str, list[dict], list[str], list[dict]
     return reply[:1500], actions, notes, gate_options
 
 
+def owner_actions_of(parsed: dict) -> list[dict]:
+    """HZ-1058: the reply's proposed_owner_actions, for HZ-1055's one-click
+    approval. Each is a suggestion the owner may take; nothing here or after
+    runs one. Well-formed entries only (a type and an item_id), at most
+    MAX_OWNER_ACTIONS, each text field cut to OWNER_ACTION_FIELD_MAX. A
+    malformed list is dropped, never a reason to retry the reply."""
+    raw = parsed.get("proposed_owner_actions") if isinstance(parsed, dict) else None
+    out: list[dict] = []
+    for entry in raw if isinstance(raw, list) else []:
+        if len(out) == MAX_OWNER_ACTIONS:
+            break
+        if not isinstance(entry, dict):
+            continue
+        fields = {
+            name: entry[name].strip()[:OWNER_ACTION_FIELD_MAX]
+            for name in OWNER_ACTION_FIELDS
+            if isinstance(entry.get(name), str) and entry[name].strip()
+        }
+        if all(name in fields for name in OWNER_ACTION_REQUIRED):
+            out.append(fields)
+    return out
+
+
 def _running_agent_step(item: dict | None) -> str | None:
     """The step key when the snapshot shows this item's agent step running —
     not paused, not abandoned — else None. Only then does a note go to
@@ -833,10 +868,25 @@ def _fail(msg: Inbound, transport: Transport, state: ConciergeState, exc: Except
     _send_safely(transport, msg.chat_jid, "Sorry — I hit an error handling that message. Nothing was changed; please try again.")
 
 
-def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict):
+def _why_invalid(text: str, rejected: list) -> str:
+    """HZ-1058: the agent_reply_stats code for a reply the parser could not
+    use: empty (no structured output came back), reply_missing (it parsed but
+    validate_reply refused it) or not_json. Never the reply's text."""
+    if not (text or "").strip():
+        return "empty"
+    return "reply_missing" if rejected else "not_json"
+
+
+def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence: dict, *, channel: str, project: str | None = None):
     """One resumed model call in the project's session (the shared one for
     None), with one lossless retry. Returns ((reply, actions, notes,
-    gate_options), parse_notes); raises when no valid reply came back."""
+    gate_options), parse_notes, owner_actions); raises when no valid reply
+    came back.
+
+    HZ-1058: both calls carry REPLY_SCHEMA. The turn is counted in
+    agent_reply_stats under `channel`: each reply that took the retry or
+    failed it is one invalid reply. A call that raised before any reply came
+    back (usage limit, exhaustion) is no reply and is not counted."""
     reply_raw = run_agent(
         prompt,
         agent=CONCIERGE_MODEL_AGENT,
@@ -846,8 +896,20 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
         add_dirs=fence.get("add_dirs"),
         allowed_tools=fence.get("allowed_tools"),
         disallowed_tools=fence.get("disallowed_tools"),
+        json_schema=REPLY_SCHEMA,
     )
     state.save_session(reply_raw.get("session_id"), project_id)
+    # What the stats need: each reply validate_reply refused since the last
+    # reset, why the first reply took the retry, and the retried reply.
+    rejected: list[bool] = []
+    tries: dict = {"why": None, "retried": None}
+
+    def validate(parsed):
+        try:
+            return validate_reply(parsed), owner_actions_of(parsed)
+        except AgentError:
+            rejected.append(True)
+            raise
 
     # The session save stays inside the closure, where it was before the
     # parse path moved into agent_runner — session continuity across the
@@ -856,6 +918,8 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
     # still takes the lossless retry, as it always has.
     def retry_once(prompt: str) -> str:
         log("invalid concierge reply; retrying once")
+        tries["why"] = _why_invalid(reply_raw["result"], rejected)
+        rejected.clear()
         retry = run_agent(
             prompt,
             agent=CONCIERGE_MODEL_AGENT,
@@ -865,14 +929,32 @@ def _ask_model(prompt: str, state: ConciergeState, project_id: int | None, fence
             add_dirs=fence.get("add_dirs"),
             allowed_tools=fence.get("allowed_tools"),
             disallowed_tools=fence.get("disallowed_tools"),
+            json_schema=REPLY_SCHEMA,
         )
         state.save_session(retry.get("session_id"), project_id)
+        tries["retried"] = retry["result"]
         return retry["result"]
 
-    (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
-        reply_raw["result"], retry_once, validate=validate_reply
-    )
-    return (reply, actions, notes, gate_options), parse_notes
+    try:
+        ((reply, actions, notes, gate_options), owner_actions), parse_notes = parse_agent_reply(
+            reply_raw["result"], retry_once, validate=validate
+        )
+    except Exception as exc:
+        # The retried reply broke too — or the retry's call raised, after the
+        # first reply was already invalid. A failure before any retry (an
+        # exhausted first call never gets here) has no invalid reply.
+        if tries["why"] is not None:
+            broke = tries["retried"] is not None and not isinstance(exc, AgentExhaustedError)
+            retry_why = _why_invalid(tries["retried"], rejected) if broke else None
+            agent_reply_stats.record_turn(channel, project=project, why=tries["why"], retry_why=retry_why, failed=True)
+        raise
+    agent_reply_stats.record_turn(channel, project=project, why=tries["why"])
+    return (reply, actions, notes, gate_options), parse_notes, owner_actions
+
+
+def _stats_project(snapshot: dict, project_id: int | None) -> str | None:
+    """The project name agent_reply_stats records; None for the shared session."""
+    return None if project_id is None else _project_name(snapshot, project_id)
 
 
 def process_message(
@@ -902,7 +984,10 @@ def process_message(
         extra, refusals = scoped_context(project_id, msg.text, fetched, farmd_url)
         # HZ-1015: detail goes into the snapshot the prompt reads, not `fetched`.
         prompt = build_prompt(msg, with_named_details(route.snapshot, msg.text, project_id, farmd_url), extra)
-        (reply, actions, notes, gate_options), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, fetched))
+        # HZ-1058: owner actions are for HZ-1055's one-click approval; a turn never runs them.
+        (reply, actions, notes, gate_options), parse_notes, _owner_actions = _ask_model(
+            prompt, state, project_id, tool_fence(project_id, fetched), channel="whatsapp", project=_stats_project(fetched, project_id)
+        )
     except Exception as exc:
         _fail(msg, transport, state, exc)
         return
@@ -970,7 +1055,9 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         # be acted on, as when the snapshot carried closed items.
         scoped = with_named_details(scoped, turn["text"], project_id, farmd_url)
         prompt = build_turn_prompt(turn, project, scoped, extra)
-        (reply, actions, notes, _gates), parse_notes = _ask_model(prompt, state, project_id, tool_fence(project_id, snapshot))
+        (reply, actions, notes, _gates), parse_notes, _owner_actions = _ask_model(
+            prompt, state, project_id, tool_fence(project_id, snapshot), channel="web", project=project.get("name")
+        )
     except Exception as exc:
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
         project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
