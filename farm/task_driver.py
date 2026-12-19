@@ -49,13 +49,16 @@ class TaskDriver(Protocol):
     def list(self, repo: str, after_comment: int) -> tuple[list[dict], list[dict]]:
         """The repo's Tasks, and its comments with an id above after_comment."""
 
+    def retitle(self, repo: str, number: int, title: str) -> dict:
+        """HZ-1066: set a Task's title, and nothing else. Returns the Task."""
+
 
 class StubTaskDriver:
     """An in-memory TaskDriver for tests and local runs (TASK_DRIVER=stub).
 
     Task numbers and comment ids count up from 1 across every repo, as a real
     service's would. `calls` records each driver method called, by name — the
-    four methods are all it ever does. State lives in this process only, so a
+    five methods are all it ever does. State lives in this process only, so a
     farmd restart forgets every Task and every idempotency key."""
 
     def __init__(self) -> None:
@@ -123,6 +126,13 @@ class StubTaskDriver:
             tasks = [self._public(t) for t in self._tasks.values() if t["_repo"] == repo]
             comments = [self._public(c) for c in self._comments if c["_repo"] == repo and c["id"] > after_comment]
             return tasks, comments
+
+    def retitle(self, repo, number, title):
+        with self._lock:
+            self.calls.append("retitle")
+            task = self._task(repo, number)
+            task["title"] = title
+            return self._public(task)
 
 
 _stub: StubTaskDriver | None = None
