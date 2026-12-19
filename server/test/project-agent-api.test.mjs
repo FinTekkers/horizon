@@ -221,14 +221,56 @@ test('a disabled or unknown project is refused before farmd is called', async ()
   assert.deepEqual(farmCalls, [])
 })
 
-test('an empty or over-long message is refused 400 before farmd is called', async () => {
+test('an empty or malformed message is refused exactly 400 invalid_body before farmd is called', async () => {
   farmCalls.length = 0
-  for (const text of ['', '   ', 'x'.repeat(2001)]) {
-    const res = await talk(owner, A, { text })
-    assert.equal(res.statusCode, 400, JSON.stringify(text.slice(0, 5)))
-    assert.ok(res.json().error, res.body)
+  const post = (payload) =>
+    app.inject({ method: 'POST', url: `/api/project-agents/${A}/messages`, headers: { cookie: owner.cookie, 'x-horizon-csrf': '1' }, payload })
+  for (const payload of [{ text: '' }, { text: '   ' }, { text: 7 }, {}, { text: 'hi', extra: 1 }]) {
+    const res = await post(payload)
+    assert.equal(res.statusCode, 400, JSON.stringify(payload))
+    assert.deepEqual(res.json(), { error: 'invalid_body' }, JSON.stringify(payload))
+    assert.doesNotMatch(res.body, /must|NOT|body\//)
   }
   assert.deepEqual(farmCalls, [])
+})
+
+// ---- HZ-1059: the stated 20,000-character limit ----
+
+test('HZ-1059 metric 1: a 20,000-char message reaches farmd whole; 20,001 is exactly 400 message_too_long and farmd hears nothing', async () => {
+  const projectAgent = await import('../src/projectAgent.js')
+  assert.equal(projectAgent.MESSAGE_TEXT_MAX, 20000)
+  farmCalls.length = 0
+  const atLimit = 'x'.repeat(19999) + 'y'
+  const ok = await talk(owner, A, { text: atLimit })
+  assert.equal(ok.statusCode, 202, ok.body)
+  assert.equal(farmCalls.length, 1)
+  assert.equal(farmCalls[0].body.text.length, 20000)
+  assert.equal(farmCalls[0].body.text, atLimit)
+
+  farmCalls.length = 0
+  const over = await talk(owner, A, { text: 'x'.repeat(20001) })
+  assert.equal(over.statusCode, 400)
+  assert.deepEqual(over.json(), { error: 'message_too_long', limit: 20000 })
+  assert.doesNotMatch(over.body, /must NOT have more than/)
+  assert.deepEqual(farmCalls, [])
+})
+
+test('HZ-1059 guardrail 3: an over-long message from a non-owner or another site is 403, not 400, and farmd hears nothing', async () => {
+  farmCalls.length = 0
+  const text = 'x'.repeat(20001)
+  const notOwner = await talk(member, A, { text })
+  assert.deepEqual([notOwner.statusCode, notOwner.json()], [403, { error: 'owner_required' }])
+  const crossSite = await talk(owner, A, { text, headers: {} })
+  assert.deepEqual([crossSite.statusCode, crossSite.json()], [403, { error: 'cross_site_refused' }])
+  assert.deepEqual(farmCalls, [])
+})
+
+test('HZ-1059 guardrail 1: OpenAPI states the route limit as MESSAGE_TEXT_MAX', async () => {
+  const { MESSAGE_TEXT_MAX } = await import('../src/projectAgent.js')
+  const doc = (await app.inject({ method: 'GET', url: '/api/openapi.json' })).json()
+  const body = doc.paths['/api/project-agents/{id}/messages'].post.requestBody.content['application/json'].schema
+  assert.equal(body.properties.text.maxLength, MESSAGE_TEXT_MAX)
+  assert.equal(body.properties.text.maxLength, 20000)
 })
 
 // HZ-1053: farmd runs the agent with or without WhatsApp, so a running farm

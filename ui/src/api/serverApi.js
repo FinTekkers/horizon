@@ -537,11 +537,12 @@ export async function createAgentPlan(projectId, fields) {
 // it: one owner message queued (202 { turnId, status }), and one turn read
 // back ({ status: pending | done | failed, reply, notes, changeSetId, error }).
 // Both reject with the server's error code and `status`, or Error('network').
+// HZ-1059: and the refusal's `limit` when it states one (message_too_long).
 async function agentRequest(path, init = {}) {
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers: { ...init.headers, 'x-horizon-csrf': '1' } }).catch(() => null)
   if (!res) throw new Error('network')
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, limit: data.limit })
   return data
 }
 

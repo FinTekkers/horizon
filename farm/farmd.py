@@ -94,11 +94,26 @@ MAX_EPHEMERAL = int(__import__("os").environ.get("FARM_MAX_EPHEMERAL", "4"))
 # stage order). Read once at import, like MAX_EPHEMERAL.
 FARM_EXPRESS_SLOTS = max(0, int(__import__("os").environ.get("FARM_EXPRESS_SLOTS", "1")))
 
-# HZ-212: PM steps (0/1/2/9) run as their own farm-run-* sessions now, but
-# keep the PM lane's limit — one at a time, as when a single long-lived
-# farm-pm-<project> session ran them serially. They do not use MAX_EPHEMERAL
-# slots, so a PM step never waits behind implement backlog or vice versa.
-PM_LANE_CAP = 1
+# HZ-212: PM steps (0/1/2/9) run as their own farm-run-* sessions, in a lane
+# of their own. They do not use MAX_EPHEMERAL slots, so a PM step never waits
+# behind implement backlog or vice versa. HZ-1049: FARM_PM_LANE_CAP sets how
+# many run at once (unset ⇒ 1, the old serial behaviour). Read once at import,
+# like MAX_EPHEMERAL, but a bad value never stops farmd: it warns on one line
+# and falls back to 1.
+def _pm_lane_cap(raw: str | None) -> int:
+    if raw is None:
+        return 1
+    try:
+        cap = int(raw.strip())
+    except ValueError:
+        cap = 0
+    if cap >= 1:
+        return cap
+    print(f"farmd: FARM_PM_LANE_CAP={raw[:40]!r} is not a positive integer; using 1", file=sys.stderr)
+    return 1
+
+
+PM_LANE_CAP = _pm_lane_cap(os.environ.get("FARM_PM_LANE_CAP"))
 
 # The retired long-lived PM session (HZ-212). farmd kills any it finds at
 # boot; it never launches one.
@@ -3448,8 +3463,10 @@ async def agent_project_message(project_id: int, request: Request):
     if not _agent_expected():
         return JSONResponse({"error": "agent_unavailable"}, status_code=503)
     text = (await _tasks_body(request)).get("text")
-    if not _non_empty_str(text) or len(text) > project_agent_inbox.TEXT_MAX:
+    if not _non_empty_str(text):
         return JSONResponse({"error": "invalid_body"}, status_code=400)
+    if len(text) > project_agent_inbox.TEXT_MAX:
+        return JSONResponse({"error": "message_too_long", "limit": project_agent_inbox.TEXT_MAX}, status_code=400)
     turn_id = project_agent_inbox.enqueue(project_id, text, "web")
     return JSONResponse({"turnId": turn_id, "projectId": project_id, "status": "pending"}, status_code=202)
 

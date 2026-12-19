@@ -25,10 +25,31 @@ import { ChatIcon } from './icons'
 // with the thread, so it is still there after a reload. A turn the farm ran
 // in a rolled-over session (it neared the context limit) gets a lighter
 // marker before it.
+//
+// HZ-1059: a message holds at most MESSAGE_LIMIT characters, the server's
+// stated limit (server/src/projectAgent.js MESSAGE_TEXT_MAX). The composer's
+// foot row shows a live count against it, turns amber from NEAR of it, and
+// over it names the limit and keeps Send off. A refusal the page knows gets
+// its own sentence; any other 4xx reason is shown in the server's words, and
+// never a 5xx body, a stack trace or a multi-line string.
 
 const FIRST_GATE = STEPS[gateStepIndexes(STEPS, 'plan')[0]].label
 const POLL_MS = 2000
 const KEEP = 50
+const MESSAGE_LIMIT = 20000
+const NEAR = 0.9
+const LONG_MESSAGE = 400
+const REASON_MAX = 200
+
+const fmt = (n) => n.toLocaleString('en-US')
+const characters = (n) => `${fmt(n)} ${n === 1 ? 'character' : 'characters'}`
+// Every sentence that names the limit, so the wording cannot split.
+const LIMIT_COPY = {
+  over: (count) => `Too long to send: messages are limited to ${fmt(MESSAGE_LIMIT)} characters. Remove ${characters(count - MESSAGE_LIMIT)}.`,
+  overCompact: (count) => `Over the ${fmt(MESSAGE_LIMIT)}-character limit. Remove ${fmt(count - MESSAGE_LIMIT)}.`,
+  left: (count) => `${characters(MESSAGE_LIMIT - count)} left`,
+  refused: (limit) => `Not sent: the server counts this message as over the ${fmt(limit)}-character limit. Your text is back in the box below.`,
+}
 
 const SEND_ERRORS = {
   owner_required: 'Only the owner talks to the project agent. Nothing was sent.',
@@ -36,6 +57,19 @@ const SEND_ERRORS = {
   'farm unavailable': 'The project agent is not running right now. Nothing was sent.',
   agent_unavailable: 'The project agent is not running right now. Nothing was sent.',
   network: 'The server did not answer. Nothing was sent.',
+  invalid_body: 'The server could not read this message. Nothing was sent.',
+}
+const NOT_SENT = 'The message was not sent.'
+
+// The banner for a refused send: { text, reason? }. A reason is the server's
+// own 4xx code or sentence, only when it is one short plain line.
+function sendError(err) {
+  if (err.message === 'message_too_long') return { text: LIMIT_COPY.refused(Number.isInteger(err.limit) && err.limit > 0 ? err.limit : MESSAGE_LIMIT) }
+  if (Object.hasOwn(SEND_ERRORS, err.message)) return { text: SEND_ERRORS[err.message] }
+  const reason = err.message
+  const stated =
+    err.status >= 400 && err.status < 500 && typeof reason === 'string' && reason.length > 0 && reason.length <= REASON_MAX && !/^HTTP \d+$/.test(reason) && !/[\r\n]|Error:|\bat \S+:\d+/.test(reason)
+  return stated ? { text: `${NOT_SENT} The server said:`, reason } : { text: NOT_SENT }
 }
 const RESET_ERRORS = {
   owner_required: 'Only the owner can start a new conversation.',
@@ -121,6 +155,19 @@ function RolloverMark({ at }) {
         </span>
       </div>
       <div className="convo-mark__detail">The session neared its size limit, so the agent continued in a fresh one with the last few turns of the conversation so far.</div>
+    </>
+  )
+}
+
+function OwnerText({ text }) {
+  const [open, setOpen] = useState(false)
+  if (text.length <= LONG_MESSAGE) return <div className="msg__body">{text}</div>
+  return (
+    <>
+      <div className={`msg__body msg__body--long${open ? ' is-open' : ''}`}>{text}</div>
+      <button type="button" className="msg__more" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? 'Show less' : `Show all · ${characters(text.length)}`}
+      </button>
     </>
   )
 }
@@ -372,17 +419,22 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
     if (el) el.scrollTop = el.scrollHeight
   }, [entries.length, turns, drafting, pendingSet, resetError])
 
+  const count = text.length
+  const over = count > MESSAGE_LIMIT
+  const near = !over && count >= MESSAGE_LIMIT * NEAR
+
   async function send() {
     const message = text.trim()
-    if (!message || !isOwner) return
+    if (!message || !isOwner || over) return
     const local = `local-${Date.now()}`
     setText('')
     setEntries((cur) => [...cur, { kind: 'turn', local, turnId: null, text: message }])
     try {
       const { turnId } = await sendAgentMessage(project.id, message)
-      setEntries((cur) => cur.map((e) => (e.local === local ? { kind: 'turn', turnId, text: message } : e)))
+      setEntries((cur) => cur.map((e) => (e.local === local ? { kind: 'turn', local, turnId, text: message } : e)))
     } catch (err) {
-      setEntries((cur) => cur.map((e) => (e.local === local ? { ...e, error: SEND_ERRORS[err.message] ?? 'The message was not sent.' } : e)))
+      setEntries((cur) => cur.map((e) => (e.local === local ? { ...e, error: sendError(err) } : e)))
+      setText((cur) => cur || message)
     }
   }
 
@@ -469,13 +521,14 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
     }
     const rolledOverAt = e.turnId ? turns[e.turnId]?.rolledOverAt : null
     return (
-      <div key={e.turnId ?? e.local ?? i} className="msg-pair">
+      <div key={e.local ?? e.turnId ?? i} className="msg-pair">
         {typeof rolledOverAt === 'number' && <RolloverMark at={rolledOverAt * 1000} />}
         <div className="msg msg--owner">
-          <div className="msg__body">{e.text}</div>
+          <OwnerText text={e.text} />
           {e.error && (
             <div className="banner banner--error" role="alert">
-              {e.error}
+              {e.error.text}
+              {e.error.reason && <span className="banner__reason">{e.error.reason}</span>}
             </div>
           )}
         </div>
@@ -580,7 +633,7 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
           send()
         }}
       >
-        <div className="compose__box">
+        <div className={`compose__box${over ? ' compose__box--over' : ''}`}>
           <textarea
             className="compose__input"
             aria-label="Message the agent"
@@ -588,6 +641,7 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
             rows={1}
             value={text}
             disabled={!isOwner}
+            aria-invalid={over}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -596,15 +650,28 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
               }
             }}
           />
-          <button type="submit" className="btn-primary" disabled={!isOwner || !text.trim()}>
+          <button type="submit" className="btn-primary" disabled={!isOwner || !text.trim() || over}>
             Send
           </button>
         </div>
-        {!compact && (
-          <div className="compose__hint">
-            {!isOwner ? 'Only the owner talks to the project agent.' : inFlight ? 'New conversation is available once this reply arrives.' : 'Enter to send · Shift+Enter for a new line'}
+        <div className="compose__foot">
+          {over ? (
+            <div className="compose__error" role="alert">
+              {compact ? LIMIT_COPY.overCompact(count) : LIMIT_COPY.over(count)}
+            </div>
+          ) : near ? (
+            <div className="compose__hint">{LIMIT_COPY.left(count)}</div>
+          ) : (
+            !compact && (
+              <div className="compose__hint">
+                {!isOwner ? 'Only the owner talks to the project agent.' : inFlight ? 'New conversation is available once this reply arrives.' : 'Enter to send · Shift+Enter for a new line'}
+              </div>
+            )
+          )}
+          <div className={`compose__count${over ? ' compose__count--over' : near ? ' compose__count--near' : ''}`} aria-live="polite">
+            {fmt(count)} / {fmt(MESSAGE_LIMIT)}
           </div>
-        )}
+        </div>
       </form>
       {confirmingReset && (
         <NewConversationDialog projectName={project.name} busy={resetting} sheet={compact} onConfirm={startNewConversation} onCancel={() => setConfirmingReset(false)} />

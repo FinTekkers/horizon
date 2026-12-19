@@ -2537,6 +2537,9 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   .agent--phone .msg { max-width: 90%; }
   .agent--phone .msg__body { font-size: 13px; }
   .agent--phone .compose { padding: 6px 12px 10px; }
+  .agent--phone .compose__foot { margin-top: 5px; }
+  .agent--phone .msg__body--long { font-size: 11.5px; }
+  .agent--phone .msg__more { min-height: 44px; }
   .agent--phone .btn-primary, .agent--phone .suggest__chip { min-height: 44px; }
   .agent--phone .agent__plan { border-left: 0; }
   .agent--phone .plan__head { padding: 12px 14px 10px; }
@@ -2629,10 +2632,6 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px;
   border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-alt);
   font: 700 13px var(--font-sans); color: var(--deep); cursor: pointer;
-}
-.autopilot-off-toggle--unavailable {
-  min-height: 0; padding: 8px 14px; border-style: dashed; background: none;
-  font-weight: 500; color: var(--text-secondary); cursor: default;
 }
 .autopilot-off-toggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary-ink); }
 .autopilot-off-toggle__error { font: 600 12px var(--font-sans); color: var(--danger-ink); }
@@ -2782,6 +2781,11 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .msg__body p { margin: 0 0 6px; }
 .msg__body p:last-child { margin: 0; }
 .msg__body .banner { white-space: normal; }
+/* HZ-1059: a long owner message (a pasted log) folds to a few lines. */
+.msg__body--long { font: 500 12px/1.5 var(--font-mono); max-height: 132px; overflow: hidden; }
+.msg__body--long.is-open { max-height: none; }
+.msg__more { border: 0; background: none; padding: 2px 0; color: var(--primary-ink); font: 700 12px var(--font-sans); cursor: pointer; min-height: 28px; }
+.banner__reason { display: block; margin-top: 3px; font: 500 12px/1.45 var(--font-mono); overflow-wrap: anywhere; }
 .msg__notes { margin: 8px 0 0; padding-left: 18px; font: 500 12px var(--font-sans); color: var(--text-secondary); white-space: normal; }
 .msg__thinking { display: inline-flex; gap: 4px; align-items: center; }
 .msg__thinking span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: 0.6; animation: auraPulse 1.5s infinite; }
@@ -2800,7 +2804,15 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .compose__box:focus-within { border-color: var(--primary); }
 .compose__input { flex: 1; min-width: 0; min-height: 40px; max-height: 160px; resize: none; border: 0; outline: none; background: transparent; font: 500 14px/1.5 var(--font-sans); color: var(--deep); padding: 8px 0; }
 .compose__input::placeholder { color: var(--muted); }
-.compose__hint { font: 600 11px var(--font-sans); color: var(--muted); margin-top: 6px; }
+/* HZ-1059: the foot row under the box — the hint (or how many characters
+   are left, or the over-limit error) on the left, the count on the right. */
+.compose__box--over, .compose__box--over:focus-within { border-color: var(--danger-ink); }
+.compose__foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-top: 6px; min-width: 0; }
+.compose__hint { font: 600 11px var(--font-sans); color: var(--muted); min-width: 0; }
+.compose__error { font: 600 12px/1.4 var(--font-sans); color: var(--danger-ink); min-width: 0; }
+.compose__count { flex: none; margin-left: auto; font: 500 11px var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.compose__count--near { color: var(--warning-ink); font-weight: 700; }
+.compose__count--over { color: var(--danger-ink); font-weight: 700; }
 .btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer; border: none; background: var(--primary); color: #fff; border-radius: 10px; padding: 10px 16px; font: 700 13px var(--font-sans); min-height: 40px; }
 .btn-primary:disabled { opacity: 0.5; cursor: default; }
 .btn-dots { width: 36px; height: 36px; border-radius: 9px; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--muted-strong); display: inline-flex; align-items: center; justify-content: center; font: 800 15px var(--font-sans); cursor: pointer; flex: none; }

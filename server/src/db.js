@@ -471,10 +471,13 @@ db.exec(`
 // command_patch_json (HO-843): the owner patch in flight — its mode, command
 // index, old and new command text, the patched artifact and its hash, and
 // whether the Run plan check passed. NULL once approved, failed or sent back.
-// autopilot_off (HZ-544): 1 while the issue carries the `autopilot-off` label,
-// written only by the GitHub sync (store.upsertFromGithub) — a cache of the
-// label, like `priority`. 0 for every existing row: no item is off until a
-// sync reads the label.
+// autopilot_off (HZ-544): on a GitHub item, 1 while the issue carries the
+// `autopilot-off` label, written only by the GitHub sync
+// (store.upsertFromGithub) — a cache of the label, like `priority`. 0 for
+// every existing row: no item is off until a sync reads the label. HZ-1049: on
+// a Task-backed (sl) item the row is the state itself — seeded from the Task's
+// labels at filing (store.recordTask), then written only by
+// store.setItemAutopilotOff; no Task sync rewrites it.
 // lane (HZ-435): the lane overlay its issue label selects (domain/steps.json's
 // `lanes`), e.g. 'trivial'. NULL = the kind's full pipeline, so existing rows
 // need no backfill. No CHECK: laneOf() reads an undeclared value as no lane.

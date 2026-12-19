@@ -402,6 +402,103 @@ def test_metric_5_a_stopped_farm_is_refused_503_and_never_left_pending(monkeypat
     assert turn_files(HZ) == []
 
 
+# ---- HZ-1059: the stated 20,000-character limit ----
+
+CHECK_LOG_LINES = [
+    "check run 4821 · SS-214 · branch ss-214-cart-totals",
+    "== lint ==",
+    "src/cart/test_cart.py:4:1 F401 decimal.ROUND_UP imported but unused",
+    "== unit tests ==",
+    "tests/test_cart.py::test_cart_totals FAILED",
+    ">   assert cart.total() == 19.99",
+    "E   AssertionError: assert 19.989 == 19.99",
+    "1 failed, 127 passed in 6.42s",
+]
+
+
+def stored_text(project_id, turn_id):
+    return json.loads((inbox.INBOX_DIR / str(project_id) / f"{turn_id}.json").read_text())["text"]
+
+
+def check_log(n):
+    """A pasted check log of exactly n characters."""
+    out = ""
+    while len(out) < n:
+        out += "\n".join(CHECK_LOG_LINES) + "\n"
+    return out[:n]
+
+
+def test_hz1059_a_20000_char_web_message_is_queued_whole(farmd_client):
+    assert inbox.TEXT_MAX == 20000
+    text = "x" * 19999 + "y"
+
+    res = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": text}, headers=SECRET)
+
+    assert res.status_code == 202
+    stored = stored_text(HZ, res.json()["turnId"])
+    assert len(stored) == 20000
+    assert stored == text
+
+
+def test_hz1059_a_20001_char_web_message_is_refused_and_nothing_is_queued(farmd_client):
+    res = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "x" * 20001}, headers=SECRET)
+
+    assert res.status_code == 400
+    assert res.json() == {"error": "message_too_long", "limit": 20000}
+    assert turn_files(HZ) == []
+    with pytest.raises(ValueError):
+        inbox.enqueue(HZ, "x" * 20001, "web")
+    assert turn_files(HZ) == []
+
+
+def test_hz1059_an_empty_message_is_still_invalid_body(farmd_client):
+    for text in ("", "   ", 7):
+        res = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": text}, headers=SECRET)
+        assert res.status_code == 400
+        assert res.json() == {"error": "invalid_body"}
+    assert turn_files(HZ) == []
+
+
+def test_hz1059_farmd_and_the_inbox_read_the_one_text_max(monkeypatch, farmd_client):
+    monkeypatch.setattr(inbox, "TEXT_MAX", 10)
+
+    refused = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "x" * 11}, headers=SECRET)
+    assert refused.status_code == 400
+    assert refused.json() == {"error": "message_too_long", "limit": 10}
+    assert turn_files(HZ) == []
+
+    ok = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "x" * 10}, headers=SECRET)
+    assert ok.status_code == 202
+    with pytest.raises(ValueError):
+        inbox.enqueue(HZ, "x" * 11, "web")
+
+
+def test_hz1059_a_handoff_turn_is_not_checked_and_keeps_its_text_whole():
+    text = "h" * 20001
+    turn_id = inbox.enqueue(US, text, "handoff")
+    assert stored_text(US, turn_id) == text
+
+
+def test_hz1059_a_1945_char_check_log_reaches_the_agent_whole_and_gets_a_reply(monkeypatch, serve, stub, hubs, farmd_client):
+    model = Model(monkeypatch, {"reply": "Two checks failed, both in test_cart.py."})
+    state = state_of()
+    state.save_session("sess-hz", HZ)
+    log = check_log(1945)
+    assert len(log) == 1945
+
+    posted = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": log}, headers=SECRET)
+    assert posted.status_code == 202
+    turn_id = posted.json()["turnId"]
+
+    poll(state, stub)
+
+    assert len(model.calls) == 1
+    assert log in model.calls[0]["prompt"]
+    done = farmd_client.get(f"/agent/projects/{HZ}/messages/{turn_id}", headers=SECRET)
+    assert done.json()["status"] == "done"
+    assert done.json()["reply"] == "Two checks failed, both in test_cart.py."
+
+
 # ---- HZ-1053: the agent runs with WhatsApp off ----
 
 

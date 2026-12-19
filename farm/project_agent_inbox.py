@@ -16,6 +16,10 @@ under its own project: status() for a turn id of another project is None.
 A turn is claimed before any action runs, so a crash never replays one. A
 turn with no reply PENDING_LIMIT_S after it was queued — the concierge is
 not running, or died mid-turn — reads as failed, never pending forever.
+
+HZ-1059: a web turn holds at most TEXT_MAX characters, the same limit the
+server's route states (server/src/projectAgent.js MESSAGE_TEXT_MAX). Longer
+web text is refused, never cut; a handoff turn is not checked.
 """
 
 import json
@@ -30,7 +34,7 @@ INBOX_DIR = STATE_DIR / "project-agent"
 SOURCES = ("web", "handoff")
 PENDING_LIMIT_S = 600
 KEEP_PER_PROJECT = 200
-TEXT_MAX = 2000
+TEXT_MAX = 20000
 TURN_ID_SHAPE = re.compile(r"^t_[a-z0-9]{6,32}$")
 NO_REPLY_ERROR = f"no reply within {PENDING_LIMIT_S}s — the project agent is not running"
 
@@ -80,13 +84,15 @@ def enqueue(project_id: int, text: str, source: str) -> str:
     """Queues one turn for the project's session; returns its turn id."""
     if source not in SOURCES:
         raise ValueError(f"unknown turn source {source!r}")
+    if source == "web" and len(text) > TEXT_MAX:
+        raise ValueError(f"a web turn holds at most {TEXT_MAX} characters, not {len(text)}")
     turn_id = f"t_{secrets.token_hex(6)}"
     _dir(project_id).mkdir(parents=True, exist_ok=True)
     turn = {
         "turnId": turn_id,
         "projectId": int(project_id),
         "source": source,
-        "text": text[:TEXT_MAX] if source == "web" else text,
+        "text": text,
         "status": "pending",
         "queuedAt": time.time(),
         "reply": None,

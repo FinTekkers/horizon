@@ -109,6 +109,10 @@ function rowsOf(run, base) {
 // another run of the same tree. The run's own rerun pair (attempt 1 fail,
 // attempt 2 pass) is not one: that is the farm's rerun flake, already sent.
 // HZ-349: main's runs only — a branch script's tests are never a flake.
+// `+n.repo` keeps SQLite on idx_test_result_check_run for `n`: without it
+// the planner chose idx_test_result_tree (repo, tree_sha > ?) and walked
+// every row of the repo, millions of them, from disk. On 19 Dec that froze
+// the server for over 5 minutes on one test-runs upload.
 const crossRunFlips = db.prepare(`
   SELECT DISTINCT n.suite, n.file, n.test, n.command
     FROM test_result n
@@ -117,7 +121,7 @@ const crossRunFlips = db.prepare(`
      AND o.suite IS n.suite AND o.file IS n.file
      AND o.check_run != n.check_run AND o.status IN ('pass','fail') AND o.status != n.status
      AND o.run_label = 'main'
-   WHERE n.check_run = ? AND n.repo = ? AND n.tree_sha IS NOT NULL AND n.status IN ('pass','fail')
+   WHERE n.check_run = ? AND +n.repo = ? AND n.tree_sha IS NOT NULL AND n.status IN ('pass','fail')
      AND n.run_label = 'main'
 `)
 
