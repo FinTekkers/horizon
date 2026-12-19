@@ -20,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -144,11 +143,35 @@ def clear_drain() -> None:
     DRAIN_FILE.unlink(missing_ok=True)
 
 
-def repo_head(root: Path = REPO_ROOT) -> str | None:
-    """The checkout's commit, or None when git cannot say."""
+def _read_text(path: Path) -> str | None:
     try:
-        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+        return path.read_text().strip()
+    except OSError:
         return None
-    sha = out.stdout.strip()
-    return sha if out.returncode == 0 and _SHA.fullmatch(sha) else None
+
+
+def repo_head(root: Path = REPO_ROOT) -> str | None:
+    """The checkout's commit, or None when it can not be read. Read from the
+    .git files, not `git rev-parse`: farmd calls this at boot, and a farm on
+    a non-git (sl) project must run no git at all."""
+    git = root / ".git"
+    if git.is_file():  # a worktree: ".git" names its own git dir
+        line = _read_text(git) or ""
+        if not line.startswith("gitdir:"):
+            return None
+        git = (root / line[len("gitdir:") :].strip()).resolve()
+    head = _read_text(git / "HEAD")
+    if head is None:
+        return None
+    if head.startswith("ref:"):
+        ref = head[len("ref:") :].strip()
+        common = _read_text(git / "commondir")
+        common_dir = (git / common).resolve() if common else git
+        head = _read_text(git / ref) or _read_text(common_dir / ref)
+        if head is None:
+            for line in (_read_text(common_dir / "packed-refs") or "").splitlines():
+                sha, _, name = line.partition(" ")
+                if name == ref:
+                    head = sha
+                    break
+    return head if head and _SHA.fullmatch(head) else None

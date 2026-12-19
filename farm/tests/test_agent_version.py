@@ -243,3 +243,12 @@ def test_repo_head_is_this_checkouts_commit_or_none(tmp_path):
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=agent_version.REPO_ROOT, capture_output=True, text=True).stdout.strip()
     assert agent_version.repo_head() == head
     assert agent_version.repo_head(tmp_path) is None
+
+
+def test_repo_head_reads_a_packed_ref_without_running_git(tmp_path, monkeypatch):
+    git = tmp_path / ".git"
+    git.mkdir()
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "packed-refs").write_text(f"# pack-refs with: peeled\n{'d' * 40} refs/heads/main\n")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("repo_head ran a subprocess"))
+    assert agent_version.repo_head(tmp_path) == "d" * 40
