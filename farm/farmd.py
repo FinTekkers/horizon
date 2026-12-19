@@ -1036,7 +1036,9 @@ def _sweep_runs() -> None:
 
     HZ-963: then the same kinds left untagged, or whose lease is gone, in an
     item or pre-merge workspace no run holds (workspace_sweep.sweep_check_orphans).
-    Either pass failing never stops the other."""
+
+    HZ-1091: then the check runs' own temp dirs whose run is over
+    (run_reaper.sweep_run_tmp). No pass failing ever stops another."""
     def log(line: str) -> None:
         print(f"farmd: {line}", flush=True)
 
@@ -1048,6 +1050,10 @@ def _sweep_runs() -> None:
         workspace_sweep.sweep_check_orphans(log=log)
     except Exception as exc:
         print(f"farmd: orphan sweep error: {type(exc).__name__}: {exc}", flush=True)
+    try:
+        run_reaper.sweep_run_tmp(log=log)
+    except Exception as exc:
+        print(f"farmd: run temp sweep error: {type(exc).__name__}: {exc}", flush=True)
 
 
 def _run_sweep_loop(stop: threading.Event | None = None) -> None:
