@@ -72,7 +72,21 @@ os.environ["ARTILLERY_CONTROL_CACHE_PATH"] = os.path.join(TEST_FARM_HOME, "artil
 # every tmux this process or its children start — module and session fixtures
 # included, before any per-test fixture runs — gets the suite's own server.
 # HOST_ENV above still reaches the host's, for the leak guard's read-only diff.
-SUITE_TMUX_TMPDIR = tempfile.mkdtemp(prefix="hz-tmux-suite-")
+def _tmux_socket_dir(prefix: str) -> str:
+    """A fresh TMUX_TMPDIR whose socket path ($dir/tmux-<uid>/default) fits
+    the ~108-byte Unix socket limit. Made in this run's sandbox when it fits.
+    Nested sandboxes (a check's own TMPDIR since HZ-1091, then this run's,
+    then a child pytest's) can push it past the limit ("File name too
+    long"), and then it goes straight under /tmp. Either way
+    _stop_private_tmux removes it."""
+    path = tempfile.mkdtemp(prefix=prefix)
+    if len(os.path.join(path, f"tmux-{os.getuid()}", "default")) <= 100:
+        return path
+    os.rmdir(path)
+    return tempfile.mkdtemp(prefix=prefix, dir="/tmp")
+
+
+SUITE_TMUX_TMPDIR = _tmux_socket_dir("hz-tmux-suite-")
 os.environ["TMUX_TMPDIR"] = SUITE_TMUX_TMPDIR
 os.environ.pop("TMUX", None)
 
@@ -312,7 +326,7 @@ def fake_tmux(request, monkeypatch):
     # Short and in the run's sandbox: a tmux socket path
     # ($TMUX_TMPDIR/tmux-<uid>/default) must fit in ~108 bytes, which a pytest
     # tmp_path can exceed.
-    socket_dir = tempfile.mkdtemp(prefix="hz-tmux-", dir=tempfile.gettempdir())
+    socket_dir = _tmux_socket_dir("hz-tmux-")
     monkeypatch.setenv("TMUX_TMPDIR", socket_dir)
     monkeypatch.delenv("TMUX", raising=False)
     real = request.node.get_closest_marker("real_tmux") is not None
