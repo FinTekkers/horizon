@@ -335,7 +335,7 @@ test('policy mutation: dropping a negation from the file lets that negated phras
 })
 
 test('HZ-299 changed only g5.approve: every other rule parses as before', () => {
-  const others = policy.rules.filter((r) => r.id !== 'g5.approve')
+  const others = policy.rules.filter((r) => r.id !== 'g5.approve' && !r.id.startsWith('g10.trivial.'))
   assert.deepEqual(
     others.map(({ gateIndex, ...r }) => r),
     [
@@ -354,4 +354,125 @@ test('HZ-299 changed only g5.approve: every other rule parses as before', () => 
       { id: 'g15.ping', gate: 'Review the work & close', decision: 'ping_human' },
     ],
   )
+})
+
+// ---- gate 10, trivial lane (HZ-1077) ----
+//
+// The trivial lane skips "Summarize reviews & recommend", so its source
+// artifact is QA's review and facts.reviews holds the plan and QA runs.
+
+const TRIVIAL = 'trivial'
+const PLAN_LABEL = 'Draft implementation plan'
+const QA_LABEL = 'QA reviews the test plan'
+// `lane` given as undefined stays undefined: a default would hide that case.
+const trivialFacts = (qa, opts = {}) => {
+  const { planSummary = 'Drafted a two-line copy edit plan.', qaSummary = 'Found no negative impact.' } = opts
+  return facts({
+    artifact: qa,
+    lane: Object.hasOwn(opts, 'lane') ? opts.lane : TRIVIAL,
+    reviews: [
+      { label: PLAN_LABEL, summary: planSummary, artifact: fixture('trivial-plan.md') },
+      { label: QA_LABEL, summary: qa ? qaSummary : '', artifact: qa },
+    ],
+  })
+}
+const withVerdict = (verdict) => fixture('trivial-qa-pass.md').replace('**pass**', verdict)
+
+test('g10.trivial.approve: QA passed and no review raised a blocker approves, reason "trivial lane: QA passed"', () => {
+  const result = decide(G10, trivialFacts(fixture('trivial-qa-pass.md')), policy)
+  assert.equal(result.decision, 'approve')
+  assert.equal(result.ruleId, 'g10.trivial.approve')
+  assert.equal(result.reason, 'trivial lane: QA passed')
+})
+
+test('g10.trivial.send_back: QA said block sends back with that review\'s findings', () => {
+  const result = decide(G10, trivialFacts(fixture('trivial-qa-block.md')), policy)
+  assert.equal(result.decision, 'send_back')
+  assert.equal(result.ruleId, 'g10.trivial.send_back')
+  assert.equal(result.reason, 'trivial lane: QA said block')
+  for (const line of [
+    '## What could break',
+    '- `ui/e2e/14-board-empty.spec.js` line 22 asserts the old string. It will fail.',
+    '- The plan does not update that spec.',
+    '## What depends on it',
+    '- `docs/screens.md` quotes the old empty-state text.',
+  ]) {
+    assert.ok(result.comment.includes(line), `missing from the comment: ${line}`)
+  }
+})
+
+test('g10.trivial: QA passed but the plan\'s summary names a blocking finding pings, never approves', () => {
+  for (const planSummary of [
+    'Drafted the plan; the edit is not small (four files), so this is a blocking finding.',
+    'Input looked truncated: the guardrails stop mid-line.',
+  ]) {
+    const result = decide(G10, trivialFacts(fixture('trivial-qa-pass.md'), { planSummary }), policy)
+    assert.equal(result.decision, 'ping_human', planSummary)
+    assert.equal(result.ruleId, 'g10.trivial.ping')
+    assert.equal(result.reason, 'trivial lane: QA passed, but a review raised a blocker')
+  }
+})
+
+test('g10.trivial: QA passed but another review\'s verdict says block pings', () => {
+  const f = trivialFacts(fixture('trivial-qa-pass.md'))
+  f.reviews[0] = { label: PLAN_LABEL, summary: 'Drafted.', artifact: '## Verdict\n**block**\n' }
+  const result = decide(G10, f, policy)
+  assert.equal(result.decision, 'ping_human')
+  assert.equal(result.ruleId, 'g10.trivial.ping')
+})
+
+test('g10.trivial: a missing or unreadable QA review pings, never approves or sends back', () => {
+  const cases = [
+    ['missing', '', 'trivial lane: QA review missing'],
+    ['no verdict section', fixture('trivial-qa-pass.md').replace(/## Verdict[\s\S]*$/, ''), 'trivial lane: QA verdict unreadable'],
+    ['garbled verdict', withVerdict('looks fine to me'), 'trivial lane: QA verdict unreadable'],
+    ['block, input truncated', withVerdict('**block — input truncated**'), 'trivial lane: QA verdict unreadable'],
+  ]
+  for (const [name, qa, reason] of cases) {
+    const result = decide(G10, trivialFacts(qa), policy)
+    assert.equal(result.decision, 'ping_human', name)
+    assert.equal(result.ruleId, 'g10.trivial.ping', name)
+    assert.equal(result.reason, reason, name)
+  }
+})
+
+test('g10.trivial fails closed: pass-with-conditions pings; a verdict holding pass and block never approves', () => {
+  const conditions = decide(G10, trivialFacts(withVerdict('**pass-with-conditions**\n- update the spec')), policy)
+  assert.equal(conditions.decision, 'ping_human')
+  assert.equal(conditions.reason, 'trivial lane: QA passed with conditions')
+  for (const verdict of ['**pass** but also **block**', '**block** — not a **pass**']) {
+    assert.notEqual(decide(G10, trivialFacts(withVerdict(verdict)), policy).decision, 'approve', verdict)
+  }
+  // Punctuation inside the bold (the #1071 fix) still reads as a pass.
+  assert.equal(decide(G10, trivialFacts(withVerdict('**pass.**')), policy).ruleId, 'g10.trivial.approve')
+})
+
+test('g10.trivial fails closed: no lane or an unknown lane never uses a g10.trivial rule', () => {
+  for (const lane of [null, undefined, 'unknown']) {
+    for (const name of ['trivial-qa-pass.md', 'trivial-qa-block.md']) {
+      const result = decide(G10, trivialFacts(fixture(name), { lane }), policy)
+      assert.equal(result.decision, 'ping_human', `${lane} ${name}`)
+      assert.equal(result.ruleId, null, `${lane} ${name}`)
+    }
+  }
+})
+
+test('g10.trivial changes only gate 10: the pass fixture on the trivial lane at gates 13 and 15 uses no g10.trivial rule', () => {
+  for (const gate of [G13, G15]) {
+    const result = decide(gate, trivialFacts(fixture('trivial-qa-pass.md')), policy)
+    assert.ok(!String(result.ruleId).startsWith('g10.trivial.'), `${gate}: ${result.ruleId}`)
+  }
+})
+
+test('non-trivial items still go through g10.approve / g10.send_back; no ## Recommendation still pings', () => {
+  const none = decide(G10, facts({ artifact: '## Summary\nThe reviews look fine.\n' }), policy)
+  assert.equal(none.decision, 'ping_human')
+  assert.equal(none.ruleId, null)
+  assert.equal(none.reason, 'no rule matched; a human needs to look')
+  // A QA **pass** artifact on an item with no lane is not a trivial approval.
+  assert.equal(decide(G10, facts({ artifact: fixture('trivial-qa-pass.md') }), policy).ruleId, null)
+  const proceed = `${fixture('trivial-qa-pass.md')}\n## Recommendation\n**PROCEED** — fine.\n`
+  assert.equal(decide(G10, facts({ artifact: proceed }), policy).ruleId, 'g10.approve')
+  const back = `${fixture('trivial-qa-pass.md')}\n## Recommendation\n**SEND BACK**\n## Actions\n- fix it\n`
+  assert.equal(decide(G10, facts({ artifact: back }), policy).ruleId, 'g10.send_back')
 })

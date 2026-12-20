@@ -38,6 +38,12 @@ caretaker policy over them. The options artifact is kept because it says
 "Blocking finding" in prose with no `## Blockers` section, which must not send
 it back.
 
+HZ-1077: `trivial-qa-pass.md`, `trivial-qa-block.md` and `trivial-plan.md`
+follow the output shapes `farm/roles/qa_trivial.md` and
+`farm/roles/eng_plan_trivial.md` ask for (the plan has no `## Blockers` or
+`## Verdict`; it reports a blocking finding only in its summary). The rule,
+act and autopilot-off tests feed them to the trivial-lane gate-10 rules.
+
 ## owner-items-snapshot.json, farm-snapshot-enabled.json
 
 HZ-656: the owner's `GET /api/items?v=2` and the concierge's
