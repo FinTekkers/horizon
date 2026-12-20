@@ -28,6 +28,16 @@ scratch_worktree() like this module's own. The leftover sweep reaps both
 kinds, and only ever a run whose lock nobody holds.
 
 stdout is ONE JSON line: {ok, reason, detail, tail, workspace, seconds}.
+
+HZ-1084: the server's daily full run (server/src/fullSuiteRun.js) adds
+--full-suite, --no-wait and --log-since SHA. --full-suite runs every check
+line even after one fails (run_checks keep_going; never a suite selection)
+and adds `failed_suites`; a repo with no checks-map.json is not opted in and
+returns reason "no_map" without running. --no-wait takes a check slot only if
+one is free now and no run is queued for one, else returns reason
+"slot_busy" having run nothing, so the run never delays an item's checks.
+--log-since adds `merges`, the first-parent commits SHA..main as
+{sha, subject}, newest first.
 """
 
 import argparse
@@ -42,7 +52,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import workspaces
+from . import check_slots, suite_select, workspaces
 from .checks import CHECKS_WAIVERS, CheckFailure, run_checks
 from .config import WORKSPACES_DIR
 from .premerge import DEPLOYED_ROOTS, RESERVE_S, RUNNING_CHECKOUT, _git, _has_commit, _remove_scratch, _within, stderr_event
@@ -54,6 +64,10 @@ CHECKS_HOME_PREFIX = "horizon-validate-farm-home-"
 _REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 _RUN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# HZ-1084: --no-wait's slot ceiling — past at the first failed try, so the
+# run never queues (a queued marker would put item checks behind it).
+NO_WAIT_CEILING_S = 1e-6
+MERGES_MAX = 50
 
 
 class ValidateRefused(RuntimeError):
@@ -219,6 +233,9 @@ def validate_checks(
     log=print,
     on_slot_event=None,
     checks_waiver=None,
+    full_suite: bool = False,
+    no_wait: bool = False,
+    log_since: str | None = None,
 ) -> dict:
     """Never raises for an expected outcome: returns the CLI's result dict."""
     started = time.monotonic()
@@ -229,6 +246,10 @@ def validate_checks(
         return {**out, "reason": "bad_input", "detail": f"bad repo or run id: {repo_full!r} {run_id!r}"}
     if not _SHA_RE.match(main_sha or ""):
         return {**out, "reason": "bad_input", "detail": "main must be a full 40-character commit sha"}
+    if log_since is not None and not _SHA_RE.match(log_since):
+        return {**out, "reason": "bad_input", "detail": "--log-since must be a full 40-character commit sha"}
+    if full_suite:
+        out["failed_suites"] = []
 
     ws = validate_path(repo_full, run_id)
     out["workspace"] = str(ws)
@@ -241,6 +262,16 @@ def validate_checks(
     try:
         with scratch_worktree(repo_full, run_id, main_sha, forbidden, log=log) as ws:
             log(f"validate: running checks on main {main_sha[:12]} in {ws}")
+            if log_since is not None:
+                out["merges"] = merges_since(ws, log_since, main_sha)
+            if full_suite:
+                try:
+                    opted_in = suite_select.load_map(ws) is not None
+                except suite_select.MapError:
+                    opted_in = True
+                if not opted_in:
+                    return {**out, "reason": "no_map", "detail": f"no {suite_select.MAP_FILE} on main — not opted in"}
+            policy = check_slots.SlotPolicy(wait_ceiling_s=NO_WAIT_CEILING_S, fail_open=False) if no_wait else None
             try:
                 note = run_checks(
                     ws,
@@ -255,8 +286,16 @@ def validate_checks(
                     # HZ-406: this is main itself, so there is no branch copy
                     # to gate on — and the detached worktree may lack origin/main.
                     branch_gate=False,
+                    keep_going=full_suite,
+                    slot_policy=policy,
                 )
+            except check_slots.SlotWaitExpired as exc:
+                return {**out, "reason": "slot_busy", "detail": str(exc)}
             except CheckFailure as exc:
+                if no_wait and isinstance(exc.__cause__, check_slots.MemoryWaitExpired):
+                    return {**out, "reason": "slot_busy", "detail": str(exc)}
+                if full_suite:
+                    out["failed_suites"] = exc.failed_suites
                 if exc.reason == "timed_out":
                     return {**out, "reason": "timed_out", "failing_check": exc.command, "detail": str(exc)}
                 if exc.reason == "none_ran":
@@ -275,6 +314,21 @@ def validate_checks(
         shutil.rmtree(checks_home, ignore_errors=True)
 
 
+def merges_since(ws: Path, since: str, main_sha: str) -> list[dict] | None:
+    """HZ-1084: the first-parent commits since..main_sha, newest first, as
+    {sha, subject}; None when git can't say (e.g. `since` is not an ancestor
+    the hub has)."""
+    proc = _git(ws, "log", "--first-parent", f"-{MERGES_MAX}", "--format=%H%x09%s", f"{since}..{main_sha}", check=False)
+    if proc.returncode != 0:
+        return None
+    merges = []
+    for line in proc.stdout.splitlines():
+        sha, _, subject = line.partition("\t")
+        if sha:
+            merges.append({"sha": sha, "subject": subject[:200]})
+    return merges
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m farm.validate", description=__doc__.splitlines()[0])
     parser.add_argument("repo")
@@ -287,6 +341,9 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--checks-waiver", choices=CHECKS_WAIVERS, default=None, help="HZ-304: the repo is marked 'no checks' in Admin"
     )
+    parser.add_argument("--full-suite", action="store_true", help="HZ-1084: every line, keep going after a failure")
+    parser.add_argument("--no-wait", action="store_true", help="HZ-1084: run only if a check slot is free now")
+    parser.add_argument("--log-since", default=None, help="HZ-1084: list the merges since this main sha")
     args = parser.parse_args(argv)
 
     if args.reap_only:
@@ -318,6 +375,9 @@ def main(argv=None) -> int:
             log=log,
             on_slot_event=stderr_event,
             checks_waiver=args.checks_waiver,
+            full_suite=args.full_suite,
+            no_wait=args.no_wait,
+            log_since=args.log_since,
         )
     except Exception as exc:  # noqa: BLE001 — stdout must stay one JSON line
         result = {"ok": False, "reason": "crash", "detail": f"{type(exc).__name__}: {exc}"}

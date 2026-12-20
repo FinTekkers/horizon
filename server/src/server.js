@@ -18,6 +18,7 @@ import * as heldAccept from './heldAccept.js'
 import * as farmHealth from './farmHealth.js'
 import * as features from './features.js'
 import * as accountPurge from './accountPurge.js'
+import * as fullSuiteRun from './fullSuiteRun.js'
 import { linkSpawned, spawnItems } from './spawn.js'
 import { FARM_URL, POLL_INTERVAL_MS, PORT } from './config.js'
 
@@ -68,6 +69,9 @@ caretakerAsks.init(fastify.log, { spawnItems, linkSpawned })
 // HZ-641: the daily purge of cancelled customers' data. Off unless
 // ACCOUNT_PURGE=on.
 accountPurge.init(fastify.log)
+// HZ-1084: the daily off-peak run of every suite on main. Off with
+// FULL_SUITE_RUN=off; it never takes a check slot an item could use.
+fullSuiteRun.init(fastify.log)
 // Before polling starts, so the first tick already seeds main's head (HZ-235).
 autoResolve.startAutoResolve(fastify.log)
 forKind('github').tracker.startPolling(fastify.log)
