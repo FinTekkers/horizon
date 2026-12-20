@@ -2021,7 +2021,7 @@ def _agent_draining(session: str) -> bool:
 
 def _agent_secret_matches(supplied: str) -> bool:
     """FARM_AGENT_SECRET from this boot, or the one a web agent kept on
-    unchanged code still holds from the boot that launched it."""
+    unchanged code — or still draining — holds from the boot that launched it."""
     if _secret_matches(supplied, farm_config.FARM_AGENT_SECRET):
         return True
     with _lock:
@@ -2069,13 +2069,18 @@ def _reconcile_agent_code(session: str) -> None:
             print(f"farmd: {session} pid {pid} runs unchanged code — kept on {_agent_code['deployed_commit']}", flush=True)
             return
         print(f"farmd: a deploy changed {session}'s code ({len(stale)} file(s), e.g. {stale[0]}) — draining pid {pid}", flush=True)
+        if session == AGENT_SESSION:
+            # The turn it finishes may propose a change set with the older
+            # boot's credential, so farmd accepts that until the drain ends.
+            _start_drain(session, pid, farm_config.FARM_AGENT_DRAIN_LIMIT_S, version["secret_sha256"])
+            return
     _start_drain(session, pid, farm_config.FARM_AGENT_DRAIN_LIMIT_S)
 
 
-def _start_drain(session: str, pid: int | None, limit_s: int) -> None:
+def _start_drain(session: str, pid: int | None, limit_s: int, secret_sha256: str | None = None) -> None:
     record = _agents[session]
     with _lock:
-        record.update(state=agent_version.STATE_DRAINING, confirmed_pid=None, drain_started_at=_now())
+        record.update(state=agent_version.STATE_DRAINING, confirmed_pid=None, drain_started_at=_now(), kept_secret_sha256=secret_sha256)
     agent_version.request_drain(record["key"], pid)
     threading.Thread(target=_drain_agent, args=(session, pid, limit_s), name=f"farmd-drain-{record['key']}", daemon=True).start()
 
@@ -2099,7 +2104,7 @@ def _drain_agent(session: str, pid: int | None, limit_s: int) -> None:
     finally:
         with _lock:
             if _agents[session]["state"] == agent_version.STATE_DRAINING:
-                _agents[session].update(state=agent_version.STATE_CURRENT, drain_started_at=None)
+                _agents[session].update(state=agent_version.STATE_CURRENT, drain_started_at=None, kept_secret_sha256=None)
 
 
 def _force_stop_agent(session: str, pid: int | None) -> None:

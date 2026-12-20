@@ -11,7 +11,9 @@ R13  a forced stop fails only the stopped agent's claimed turns (guardrail 2).
 R14  with a drain requested, neither a WhatsApp message nor a web turn is
      claimed (guardrail 4).
 Metric 5 a web agent kept on unchanged code keeps proposing change sets with
-     the credential an older boot minted; a relaunch retires it."""
+     the credential an older boot minted; a relaunch retires it.
+Metric 2 a draining web agent's in-flight turn still proposes its change set
+     with that credential; the drain's end retires it."""
 
 import json
 import os
@@ -333,6 +335,41 @@ def test_metric_5_a_kept_web_agent_keeps_its_credential_until_it_is_relaunched(f
 
     # Any relaunch gives the new process this boot's credential only.
     assert farmd._maybe_launch_agent() is True
+    assert propose("older-boot-secret") == 401
+    assert propose(farmd.farm_config.FARM_AGENT_SECRET) == 200
+
+
+def test_metric_2_a_draining_web_agent_proposes_its_in_flight_change_set_until_the_drain_ends(fake_tmux, monkeypatch, tmp_path):
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setitem(farmd.state, "project", {"id": 1, "name": "FinTekkers"})
+    monkeypatch.setattr(farmd, "_session_in_this_farm", lambda name: True)
+    monkeypatch.setattr(farmd, "_relay_to_server", lambda *a, **k: {"ok": True})
+    drain = farmd._drain_agent
+    monkeypatch.setattr(farmd, "_drain_agent", lambda *a: None)
+    client = TestClient(farmd.app)
+
+    def propose(secret):
+        return client.post("/internal/projects/1/change-sets", json={"title": "t"}, headers={"x-farm-agent-secret": secret}).status_code
+
+    # The agent an older boot launched, mid-turn, on code a deploy then changed.
+    code = tmp_path / "agent_code.py"
+    code.write_text("A = 1\n")
+    fp = agent_version.fingerprint(files=(code,))
+    agent_version.write_version(agent_version.WEB, None, fp, time.time(), agent_version.secret_digest("older-boot-secret"))
+    code.write_text("A = 2\n")
+    fake_tmux.sessions.add(SESSION)
+    fake_tmux.pane_pids[SESSION] = [os.getpid()]
+
+    farmd._reconcile_agent_code(SESSION)
+
+    assert farmd._agents[SESSION]["state"] == agent_version.STATE_DRAINING
+    assert propose("older-boot-secret") == 200, "the turn it finishes still proposes its change set"
+    assert propose("a-guess") == 401
+
+    # It finished and exited: the relaunched agent holds this boot's credential only.
+    fake_tmux.sessions.discard(SESSION)
+    drain(SESSION, os.getpid(), 0)
+    assert farmd._agents[SESSION]["state"] == agent_version.STATE_CURRENT
     assert propose("older-boot-secret") == 401
     assert propose(farmd.farm_config.FARM_AGENT_SECRET) == 200
 
