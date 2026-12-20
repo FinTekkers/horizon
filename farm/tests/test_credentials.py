@@ -31,6 +31,18 @@ FARM_VALUE = "super-secret-farm-value"
 APPROVAL_VALUE = "super-secret-approval-value"
 
 
+@pytest.fixture(autouse=True)
+def restore_credential_names(monkeypatch):
+    """Tests here run the real drop_from_process_environ(). Record each name
+    first, so the drop never outlives the test: farmd mints FARM_AGENT_SECRET
+    into os.environ at import (HZ-1055), and later files rely on it."""
+    for name in credentials.GATE_APPROVING:
+        if name in os.environ:
+            monkeypatch.setenv(name, os.environ[name])
+        else:
+            monkeypatch.delenv(name, raising=False)
+
+
 # ---- the name list is shared, not copied ----
 
 
@@ -38,7 +50,7 @@ def test_the_tmux_boundary_and_the_process_boundary_use_the_same_list():
     """Three consumers, one frozenset. A second copy would drift the day
     someone adds a credential to only one of them."""
     assert tmux_mgr.NEVER_FORWARD is credentials.GATE_APPROVING
-    assert credentials.GATE_APPROVING == {"FARM_SHARED_SECRET", "WA_APPROVAL_SECRET"}
+    assert credentials.GATE_APPROVING == {"FARM_SHARED_SECRET", "WA_APPROVAL_SECRET", "FARM_AGENT_SECRET"}
 
 
 # ---- without_gate_credentials ----
@@ -84,8 +96,10 @@ def test_without_gate_credentials_defaults_to_this_process(monkeypatch):
 def test_drop_from_process_environ_removes_the_names_and_reports_them(monkeypatch):
     monkeypatch.setenv("WA_APPROVAL_SECRET", APPROVAL_VALUE)
     monkeypatch.setenv("FARM_SHARED_SECRET", FARM_VALUE)
+    monkeypatch.setenv("FARM_AGENT_SECRET", "agent-value")
     dropped = credentials.drop_from_process_environ()
-    assert dropped == ["FARM_SHARED_SECRET", "WA_APPROVAL_SECRET"]
+    assert dropped == ["FARM_AGENT_SECRET", "FARM_SHARED_SECRET", "WA_APPROVAL_SECRET"]
+    assert os.environ.get("FARM_AGENT_SECRET") is None
     assert os.environ.get("WA_APPROVAL_SECRET") is None
     assert os.environ.get("FARM_SHARED_SECRET") is None
     # A report of what was given up must name it, never quote it.
@@ -95,6 +109,7 @@ def test_drop_from_process_environ_removes_the_names_and_reports_them(monkeypatc
 def test_drop_from_process_environ_is_idempotent_and_reports_only_what_was_there(monkeypatch):
     monkeypatch.setenv("WA_APPROVAL_SECRET", APPROVAL_VALUE)
     monkeypatch.delenv("FARM_SHARED_SECRET", raising=False)
+    monkeypatch.delenv("FARM_AGENT_SECRET", raising=False)
     assert credentials.drop_from_process_environ() == ["WA_APPROVAL_SECRET"]
     assert credentials.drop_from_process_environ() == []
 
@@ -201,19 +216,21 @@ def test_the_concierge_drops_the_credential_before_it_runs_any_model(monkeypatch
     assert "WA_APPROVAL_SECRET" not in os.environ
 
 
-def test_with_whatsapp_off_the_agent_still_drops_the_credential(monkeypatch):
-    """HZ-1053: with WhatsApp off the same process serves the Agent screen, and
-    the scrub still happens first. One --once pass with an empty inbox."""
-    from farm import concierge_agent
+def test_the_web_agent_drops_its_credentials_before_any_model_runs(monkeypatch):
+    """HZ-1055: the web project agent serves the Agent screen, with WhatsApp
+    on or off, and the scrub still happens first. One --once pass with an
+    empty inbox."""
+    from farm import project_agent
 
-    monkeypatch.setenv("WA_APPROVAL_SECRET", APPROVAL_VALUE)
-    monkeypatch.setattr(concierge_agent.config, "FARM_WA_ENABLED", False)
-    monkeypatch.setattr(concierge_agent.config, "FARM_WA_ALLOWED_JIDS", [])
-    monkeypatch.setattr("sys.argv", ["concierge_agent", "--project", "horizon", "--once"])
+    monkeypatch.delenv("WA_APPROVAL_SECRET", raising=False)
+    monkeypatch.setenv("FARM_AGENT_SECRET", "agent-value")
+    monkeypatch.setenv("FARM_SHARED_SECRET", FARM_VALUE)
+    monkeypatch.setattr("sys.argv", ["project_agent", "--once"])
 
-    concierge_agent.main()
+    project_agent.main()
 
-    assert "WA_APPROVAL_SECRET" not in os.environ
+    assert "FARM_AGENT_SECRET" not in os.environ
+    assert "FARM_SHARED_SECRET" not in os.environ
 
 
 def test_the_value_survives_in_config_so_the_approval_still_works(monkeypatch):

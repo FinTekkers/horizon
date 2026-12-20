@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { createAgentPlan, getAgentHistory, getAgentTurn, sendAgentMessage, startNewAgentConversation } from '../api'
+import { approveGate, createAgentPlan, getAgentHistory, getAgentTurn, sendAgentMessage, sendItemFeedback, setItemPriority, startNewAgentConversation } from '../api'
 import { STEPS, gateStepIndexes } from '../../../domain/js/lifecycle.js'
 import { NO_REPLY, causeMessage } from '../domain/agentTurnCauses'
 import { ChangeSetDialog } from './ChangeSetDialog'
+import ConfirmGateDialog from './ConfirmGateDialog'
 import { ChatIcon } from './icons'
 
 // HZ-993: the Agent screen's conversation with the project's agent (HZ-992:
@@ -43,6 +44,10 @@ import { ChatIcon } from './icons'
 // text again as a new turn through the same send path, so it never calls an
 // action route. A later turn with the same text marks it retried, so a
 // reload shows the same.
+//
+// HZ-1055: a reply's proposed actions — set a priority, send feedback, open
+// a gate's approval — show on the reply as one row and button each. The agent
+// never acts; only the owner's click does, through the item's own owner route.
 
 const FIRST_GATE = STEPS[gateStepIndexes(STEPS, 'plan')[0]].label
 const POLL_MS = 2000
@@ -98,6 +103,182 @@ const CREATE_ERRORS = {
   scope_repo_not_in_project: 'that repository is not in this project',
 }
 const APPLY_ERROR = 'The change set was not applied.'
+
+// HZ-1055: the proposal types this screen acts on, by their row's chip. Any
+// other type is not shown. A proposal is data: every string in it renders as
+// text, and proposalRequest sends only the fields its route already takes.
+const PROPOSAL_CHIPS = { set_priority: 'Priority', feedback: 'Feedback', open_gate: 'Gate' }
+// The route's refusal, read for the owner; an unread one shows word for word.
+const ACTION_REASONS = {
+  item_changed: (id) => `${id} changed after this was proposed`,
+  stale_step: (id) => `${id} is no longer waiting at that gate`,
+  closed: (id) => `${id} is closed`,
+  abandoned: (id) => `${id} was abandoned`,
+  not_found: (id) => `${id} no longer exists`,
+  project_not_active: () => 'its project is disabled',
+  route_retired: (id) => `${id}’s agent step is running — retry it with the note from the item’s page`,
+  human_gate_key_required: () => 'the gate PIN was not accepted',
+  pin_needed: () => 'no gate PIN was entered',
+  not_in_view: (id) => `open ${id} to approve this gate`,
+}
+// A missing or wrong gate PIN refuses only that attempt: the row stays open
+// for the right PIN. Every other refusal locks it — the proposal is spent.
+const PIN_REFUSALS = new Set(['human_gate_key_required', 'pin_needed'])
+const OFFLINE = 'Not sent: Horizon could not be reached. Nothing was changed.'
+
+const isText = (value) => typeof value === 'string' && value.length > 0
+
+// The turn's proposals this screen can act on, in order.
+export function shownProposals(turn) {
+  const list = Array.isArray(turn?.proposals) ? turn.proposals : []
+  return list.filter(
+    (p) =>
+      p &&
+      Object.hasOwn(PROPOSAL_CHIPS, p.type) &&
+      [p.id, p.itemId, p.label, p.basis?.updatedAt].every(isText) &&
+      (p.type !== 'set_priority' || isText(p.priority)) &&
+      (p.type !== 'feedback' || isText(p.message)) &&
+      (p.type !== 'open_gate' || isText(p.stepKey)),
+  )
+}
+
+// The one request a priority or feedback click makes: the route's own
+// fields, and the basis the route checks. Nothing else in the proposal goes.
+export function proposalRequest(p, ifUpdatedAt = p.basis.updatedAt) {
+  if (p.type === 'set_priority') return () => setItemPriority(p.itemId, p.priority, { ifUpdatedAt })
+  if (p.type === 'feedback') return () => sendItemFeedback(p.itemId, p.message, { ifUpdatedAt })
+  return null
+}
+
+const clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+function doneText(p, at) {
+  if (p.type === 'set_priority') return `Priority is ${p.priority} · set by you at ${clock(at)}`
+  if (p.type === 'feedback') return `Feedback sent · by you at ${clock(at)}`
+  return `Approved · by you at ${clock(at)}`
+}
+
+function refusalReason(p, code) {
+  return Object.hasOwn(ACTION_REASONS, code) ? ACTION_REASONS[code](p.itemId) : code
+}
+
+function ProposalRow({ proposal: p, basis, done, onDone }) {
+  const [state, setState] = useState({ busy: false, refused: null, locked: false, offline: false })
+  const [confirming, setConfirming] = useState(false)
+
+  async function act(run) {
+    const refuse = (code) => setState({ busy: false, refused: refusalReason(p, code), locked: !PIN_REFUSALS.has(code), offline: false })
+    setState({ busy: true, refused: null, locked: false, offline: false })
+    try {
+      // approveGate answers rather than rejects: { ok: true } is the move; an
+      // error code is /move's refusal; neither is an item this tab has not loaded.
+      const result = await run()
+      if (result?.ok !== true) return refuse(isText(result?.error) ? result.error : 'not_in_view')
+      setState({ busy: false, refused: null, locked: false, offline: false })
+      onDone(p, result)
+    } catch (err) {
+      if (err.message === 'network') setState({ busy: false, refused: null, locked: false, offline: true })
+      else refuse(err.message)
+    }
+  }
+
+  const click = () => {
+    if (p.type === 'open_gate') setConfirming(true)
+    else act(proposalRequest(p, basis))
+  }
+  const approve = () => {
+    setConfirming(false)
+    act(() => approveGate(p.itemId, '', { from: p.stepKey }))
+  }
+  const working = p.type === 'set_priority' ? 'Setting…' : p.type === 'feedback' ? 'Sending…' : 'Approving…'
+  const chip = p.type === 'set_priority' ? 'priority' : p.type === 'feedback' ? 'feedback' : 'gate'
+
+  return (
+    <li className={`propose__act${done ? ' propose__act--done' : state.refused ? ' propose__act--refused' : ''}`} aria-label={`${PROPOSAL_CHIPS[p.type]} ${p.itemId}`}>
+      <div className="propose__act-row">
+        <div className="propose__act-what">
+          <div className="propose__act-line">
+            <span className={`chg chg--${chip}`}>{PROPOSAL_CHIPS[p.type]}</span>
+            <span className="propose__act-key">{p.itemId}</span>
+            {isText(p.title) ? p.title : null}
+          </div>
+          {done ? (
+            <div className="propose__act-status propose__act-status--done" role="status">
+              {doneText(p, done.at)}
+            </div>
+          ) : p.type === 'set_priority' ? (
+            <div className="propose__act-detail">
+              {isText(p.fromPriority) ? `${p.fromPriority} → ` : 'To '}
+              <b>{p.priority}</b>
+            </div>
+          ) : p.type === 'feedback' ? (
+            <div className="propose__act-quote">{p.message}</div>
+          ) : (
+            <div className="propose__act-detail">
+              Waiting at <b>{isText(p.gateLabel) ? p.gateLabel : p.stepKey}</b> · your PIN if the gate asks for it
+            </div>
+          )}
+        </div>
+        {!done && (
+          <button
+            type="button"
+            className={`btn-outline${p.type === 'open_gate' ? ' btn-outline--gate' : ''} propose__act-btn`}
+            disabled={state.busy || state.locked}
+            onClick={click}
+          >
+            {state.busy ? working : state.offline ? 'Try again' : p.label}
+          </button>
+        )}
+      </div>
+      {state.refused && (
+        <div className="banner banner--error" role="alert">
+          Not done: the server refused it. {p.itemId} is unchanged. <span className="banner__reason">{state.refused}</span>
+        </div>
+      )}
+      {state.offline && (
+        <div className="banner banner--error" role="alert">
+          {OFFLINE}
+        </div>
+      )}
+      {confirming && <ConfirmGateDialog itemId={p.itemId} gateLabel={isText(p.gateLabel) ? p.gateLabel : p.stepKey} onConfirm={approve} onCancel={() => setConfirming(false)} />}
+    </li>
+  )
+}
+
+// A reply that proposes nothing shows no card. `acted` holds the proposals
+// this tab already acted on, so they show done rather than offered again.
+// Horizon's stored thread keeps no proposal, so a reply read back from it
+// after a reload shows none. A click that wrote moves its item's updatedAt:
+// the card's other proposals for that item are rebased on the route's answer,
+// so the owner's own click never makes them stale. Any other change still does.
+function ProposedActions({ turn, acted, onActed }) {
+  const [rebased, setRebased] = useState({})
+  const proposals = shownProposals(turn)
+  if (proposals.length === 0) return null
+  const done = (p, result) => {
+    if (isText(result?.updatedAt)) setRebased((cur) => ({ ...cur, [p.itemId]: result.updatedAt }))
+    onActed(p.id)
+  }
+  return (
+    <section className="propose" aria-label="Proposed actions">
+      <div className="propose__title">
+        Proposed actions <span className="propose__sub">· {proposals.length}</span>
+      </div>
+      <ul className="propose__acts">
+        {proposals.map((p) => (
+          <ProposalRow
+            key={p.id}
+            proposal={p}
+            basis={Object.hasOwn(rebased, p.itemId) ? rebased[p.itemId] : p.basis.updatedAt}
+            done={acted && Object.hasOwn(acted, p.id) ? acted[p.id] : null}
+            onDone={done}
+          />
+        ))}
+      </ul>
+      <div className="propose__foot">Each button acts as you, through the item’s own route.</div>
+    </section>
+  )
+}
 
 // The thread older builds kept per tab; the server holds it now.
 function removeLegacyThreads() {
@@ -305,7 +486,7 @@ function TurnError({ code, cause, retried, onRetry }) {
   )
 }
 
-function Reply({ turn, retried, onRetry }) {
+function Reply({ turn, acted, onActed, retried, onRetry }) {
   if (!turn || turn.status === 'pending') {
     return (
       <div className="msg__body" aria-label="The agent is replying">
@@ -347,6 +528,7 @@ function Reply({ turn, retried, onRetry }) {
           ))}
         </ul>
       )}
+      <ProposedActions turn={turn} acted={acted} onActed={onActed} />
     </div>
   )
 }
@@ -680,6 +862,10 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
             <AgentWho />
             <Reply
               turn={turns[e.turnId]}
+              acted={e.acted}
+              onActed={(proposalId) =>
+                setEntries((cur) => cur.map((x) => (x.kind === 'turn' && x.turnId === e.turnId ? { ...x, acted: { ...x.acted, [proposalId]: { at: Date.now() } } } : x)))
+              }
               retried={retriedIds.has(e.turnId) || retriedRef.current.has(e.turnId)}
               onRetry={isOwner ? () => retry(e) : null}
             />

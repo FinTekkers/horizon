@@ -17,7 +17,8 @@
       "pr": 4242,
       "pr_mergeable": false,
       "paused": false,
-      "activeRun": null
+      "activeRun": null,
+      "updatedAt": "2026-12-02 10:05:00"
     },
     {
       "id": "SNA-5002",
@@ -40,7 +41,8 @@
         "step_index": 0,
         "attempt": 2,
         "started_at": "2026-12-02 10:00:00"
-      }
+      },
+      "updatedAt": "2026-12-02 10:05:00"
     }
   ],
   "detail": {

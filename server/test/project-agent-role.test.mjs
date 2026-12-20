@@ -93,7 +93,9 @@ test('concierge.md core and Web section never offer a numbered reply or send the
     assert.doesNotMatch(text, /WhatsApp-sized/, name)
   }
   assert.ok(!role.split('\n').some((line) => line.trimStart().startsWith('On an Agent-screen turn')), 'the old Agent-screen line is still there')
-  assert.match(web, /Always leave gate_options empty/)
+  // HZ-1055: a web turn's actions and gate offers come back as buttons.
+  assert.match(squash(web), /Your actions are offered as buttons, not run: .* only the owner's click acts\./)
+  assert.match(web, /Never offer a numbered choice/)
 })
 
 test('concierge.md says only the first "Channel:" line sets the channel', () => {

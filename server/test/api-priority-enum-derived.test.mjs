@@ -129,9 +129,10 @@ test('POST /api/items/:id/priority shares the enum and declares NO default — u
   // Creating an item without naming a priority is normal; changing an item's
   // priority to nothing is a 400. That difference predates HZ-135 and app.test.mjs
   // covers it behaviourally — this asserts the change route still derives its enum
-  // from the same binding rather than re-typing it.
+  // from the same binding rather than re-typing it. HZ-1055 added the optional
+  // ifUpdatedAt beside it.
   const appSource = readFileSync(join(REPO_ROOT, 'server/src/app.js'), 'utf8')
-  assert.match(appSource, /properties: \{ priority: \{ type: 'string', enum: PRIORITIES \} \}/)
+  assert.match(appSource, /properties: \{ priority: \{ type: 'string', enum: PRIORITIES \}, ifUpdatedAt: IF_UPDATED_AT \}/)
 })
 
 test('no priority value is hand-typed in server/src/app.js any more', () => {

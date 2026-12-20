@@ -108,8 +108,9 @@ def state_of(t=None):
 
 
 def run_turn(stub, project_id, text):
+    """HZ-1055: the web project agent drains the inbox, not the WhatsApp poll."""
     turn_id = inbox.enqueue(project_id, text, "web")
-    ca.poll_messages_once(FakeTransport(), state_of(), stub.url, farmd_url=stub.url)
+    ca.poll_inbox_once(ca.ConciergeState("_agent", None), stub.url, farmd_url=stub.url)
     return inbox.status(project_id, turn_id)
 
 
@@ -327,7 +328,7 @@ def test_hz1060_metric_4_a_turn_in_a_55_item_project_lists_exactly_the_light_sna
     assert len(expected) == 55
 
     inbox.enqueue(HZ, "What is waiting on me?", source)
-    ca.poll_messages_once(FakeTransport(), state_of(), stub.url, farmd_url=stub.url)
+    ca.poll_inbox_once(ca.ConciergeState("_agent", None), stub.url, farmd_url=stub.url)  # HZ-1055: the web agent drains the inbox
 
     [prompt] = model.prompts
     assert listed_lines(prompt) == expected

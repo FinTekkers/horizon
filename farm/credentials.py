@@ -1,16 +1,20 @@
 """HZ-140: the names of every credential that can approve a gate, in one place.
+HZ-1055 widened the set to every credential an agent session or model must not
+inherit: FARM_AGENT_SECRET only proposes a change set (the owner applies it
+with a PIN), but no step agent may propose one either.
 
 Three consumers, one list:
 
   farm/tmux_mgr.py         keeps them out of every agent tmux session
   farm/providers/*.py      keeps them out of every model subprocess
   farm/concierge_agent.py  drops the one it *is* granted from its own
-                           environment, once config.py has captured it, so the
+  farm/project_agent.py    environment, once config.py has captured it, so the
                            model it spawns cannot inherit it by any route
 
 The third consumer is the one that needs explaining. The concierge is the only
 agent session granted WA_APPROVAL_SECRET (it is the WhatsApp approval path),
-and it runs a model over attacker-controlled WhatsApp text. Passing env= at the
+and it runs a model over attacker-controlled WhatsApp text; the web project
+agent is the only one granted FARM_AGENT_SECRET, and runs a model too. Passing env= at the
 provider seam is not sufficient on its own: the default FARM_RUNNER is the
 claude SDK, whose transport builds the child environment as
 `{**os.environ, **options.env}` — options.env can override a name but can never
@@ -25,7 +29,7 @@ a tenant session's env — but only to farmd's 0600 spool, and never log one.
 import os
 import stat
 
-GATE_APPROVING = frozenset({"FARM_SHARED_SECRET", "WA_APPROVAL_SECRET"})
+GATE_APPROVING = frozenset({"FARM_SHARED_SECRET", "WA_APPROVAL_SECRET", "FARM_AGENT_SECRET"})
 
 
 def without_gate_credentials(environ: dict[str, str] | None = None) -> dict[str, str]:
