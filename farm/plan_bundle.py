@@ -91,9 +91,11 @@ def parse_scope(plan_scope) -> tuple[list[dict], list[str]]:
     return repos, outside
 
 
-def build(item_id: str, plan_scope) -> Bundle:
+def build(item_id: str, plan_scope, *, provision=None) -> Bundle:
     """Exports every in-scope repo into a fresh, read-only bundle for this
-    item. Raises AgentError naming a repo this farm has no hub for."""
+    item. HZ-1103: a repo with no hub yet is cloned first by
+    `provision(repo)`, which waits for a clone already in flight. Raises
+    AgentError naming a repo that has no hub and could not get one."""
     entries, outside = parse_scope(plan_scope)
     if not _ITEM.match(item_id):
         raise AgentError(f"item id {item_id!r} cannot name a bundle directory")
@@ -102,7 +104,7 @@ def build(item_id: str, plan_scope) -> Bundle:
     _remove_tree(root)
     (root / REFS_DIR).mkdir(parents=True)
     try:
-        exported = {entry["repo"]: _export(entry, root) for entry in entries}
+        exported = {entry["repo"]: _export(entry, root, provision) for entry in entries}
         _make_read_only(root)
     except BaseException:
         _remove_tree(root)
@@ -112,12 +114,20 @@ def build(item_id: str, plan_scope) -> Bundle:
     return Bundle(root, branches, tuple(outside), _manifest(root), shas)
 
 
-def _export(entry: dict, root: Path) -> tuple[str, str]:
+def _export(entry: dict, root: Path, provision=None) -> tuple[str, str]:
     """(the branch exported, the commit sha it was exported at)."""
     repo = entry["repo"]
     hub = workspaces.hub_path(repo)
-    if not (hub / ".git").exists():
-        raise AgentError(f"{repo} has no workspace on this farm, so it cannot be read — restart the farm with it connected")
+    if not workspaces.hub_ready(repo):
+        if provision is None:
+            raise AgentError(f"{repo} has no workspace on this farm")
+        # The scope holds the Plan's own project's repos only (the server's
+        # getPlanScope), so this never clones another project's repo. The
+        # error names the repo only.
+        try:
+            provision(repo)
+        except RuntimeError as exc:
+            raise AgentError(str(exc)) from None
     with workspaces.hub_lock(repo):
         fetch = vcs_git.plan_bundle_fetch(hub, timeout=GIT_TIMEOUT_S)
     branch = entry.get("default_branch")

@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$comment": "HZ-1058: the contract for a project agent's reply — every Agent-screen and WhatsApp turn of farm/concierge_agent.py. Like planReview.schema.json it is the contract for an agent's OUTPUT and pairs with no data file. The Claude provider hands it to the model as native structured output (--json-schema / output_format), so the model is held to it while it writes. The farm then runs the reply through parse_agent_reply and validate_reply exactly as before: those keep the business rules (the action allowlist, one change set per turn, length caps, dropped-action notes), so for the same reply the actions and the text are unchanged. Nested objects allow extra properties, so every reply validate_reply accepts still fits. proposed_owner_actions (HZ-1055) are offered for one-click approval by the owner; the agent never runs them.",
+  "$comment": "HZ-1058: the contract for a project agent's reply — every Agent-screen and WhatsApp turn of farm/concierge_agent.py. Like planReview.schema.json it is the contract for an agent's OUTPUT and pairs with no data file. The Claude provider hands it to the model as native structured output (--json-schema / output_format), so the model is held to it while it writes. The farm then runs the reply through parse_agent_reply and validate_reply exactly as before: those keep the business rules (the action allowlist, which actions a channel may use, one change set per turn, length caps, dropped-action notes), so for the same reply the actions and the text are unchanged. Nested objects allow extra properties, so every reply validate_reply accepts still fits. proposed_owner_actions (HZ-1055) are offered for one-click approval by the owner; the agent never runs them.",
   "title": "Horizon project agent reply",
   "type": "object",
   "required": ["reply"],
@@ -8,13 +8,17 @@
     "reply": { "type": "string", "minLength": 1 },
     "actions": {
       "type": "array",
-      "maxItems": 3,
+      "maxItems": 7,
       "items": {
         "type": "object",
-        "required": ["type", "item_id"],
+        "required": ["type"],
         "properties": {
-          "type": { "type": "string", "enum": ["set_priority", "feedback", "propose_change_set"] },
+          "type": {
+            "type": "string",
+            "enum": ["set_priority", "feedback", "propose_change_set", "read_attempts", "read_checks", "read_events", "read_run_log"]
+          },
           "item_id": { "type": "string", "minLength": 1 },
+          "run_id": { "type": "integer", "minimum": 1 },
           "priority": { "type": "string" },
           "message": { "type": "string" },
           "outcome": { "type": "string" },

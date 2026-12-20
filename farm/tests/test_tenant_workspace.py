@@ -278,7 +278,7 @@ def test_a_tenant_sessions_lock_and_state_paths_sit_under_its_own_farm_home(tmp_
         "print(json.dumps([\n"
         "  str(workspaces.hub_path('acme/demo') / '.git' / 'horizon-hub.lock'),\n"
         "  str(workspaces._item_lock_path('acme/demo', 'AC-1')),\n"
-        "  str(workspaces._tenant_provision_lock_path('acme/demo')),\n"
+        "  str(workspaces._provision_lock_path('acme/demo')),\n"
         "  str(workspaces.workspace_path('acme/demo', 'AC-1')),\n"
         "  str(config.STATE_DIR), str(config.QUEUE_DIR), str(config.LOGS_DIR), str(config.WORKSPACES_DIR),\n"
         "]))\n"
@@ -301,6 +301,8 @@ def farm_clones(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", SHARED_TOKEN)
     calls = {"ensure": [], "hub_token": 0, "prune": []}
     monkeypatch.setattr(farmd.workspaces, "ensure", lambda repo, token: calls["ensure"].append((repo, token)))
+    # HZ-1103: farmd's enqueue and knowledge clones go through ensure_hub.
+    monkeypatch.setattr(farmd.workspaces, "ensure_hub", lambda repo, *, token=None: calls["ensure"].append((repo, token)))
     monkeypatch.setattr(farmd.workspaces, "prune_worktrees", lambda repo: calls["prune"].append(repo))
     real_hub_token = farmd._hub_token
 

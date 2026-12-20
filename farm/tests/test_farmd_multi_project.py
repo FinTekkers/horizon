@@ -222,14 +222,15 @@ def test_a_task_for_an_unprovisioned_repo_waits_for_its_clone_and_the_token_neve
     farmd.state.update(status="running", project=dict(HORIZON))
     release, cloning, tokens = threading.Event(), threading.Event(), []
 
-    def fake_ensure(repo, token):
+    def fake_ensure(repo, *, token=None):
         tokens.append(token)
         cloning.set()
         release.wait(10)
         # git can echo the authenticated URL in its error.
         raise RuntimeError(f"clone of {repo} failed: https://x-access-token:{token}@github.com/{repo}.git")
 
-    monkeypatch.setattr(farmd.workspaces, "ensure", fake_ensure)
+    # HZ-1103: farmd's enqueue clone is ensure_hub, clone-only.
+    monkeypatch.setattr(farmd.workspaces, "ensure_hub", fake_ensure)
     try:
         first = client.post("/steps/run", json=make_task(401, FINTEKKERS, "FinTekkers/new-repo", "NR-1"))
         second = client.post("/steps/run", json=make_task(402, FINTEKKERS, "FinTekkers/new-repo", "NR-2"))
@@ -355,7 +356,8 @@ def test_the_watchdog_revive_retires_a_per_project_concierge_too(farm, fake_tmux
         farmd._watchdog()
 
     assert "farm-concierge-horizon" not in fake_tmux.sessions
-    assert list(launched(fake_tmux)) == ["farm-concierge-_shared"]
+    # HZ-1055: the web agent is revived beside it.
+    assert list(launched(fake_tmux)) == ["farm-agent-_shared", "farm-concierge-_shared"]
     assert {n for n in fake_tmux.sessions if n.startswith("farm-concierge-")} == {"farm-concierge-_shared"}
 
 

@@ -477,6 +477,29 @@ def test_a_web_turn_counts_under_web_with_its_project_name(stats, monkeypatch):
     assert got["events"][0]["project"] == "Sample Shop"
 
 
+def test_the_schema_lets_a_project_turn_ask_for_its_reads():
+    # HZ-1063's reads are actions too: a schema without them would hold the
+    # model to a reply that can never read.
+    actions = ca.REPLY_SCHEMA["properties"]["actions"]
+    assert set(actions["items"]["properties"]["type"]["enum"]) == set(ca.PROJECT_TURN_ACTIONS)
+    assert actions["maxItems"] == ca.MAX_ACTIONS + ca.MAX_READS_PER_ROUND
+    assert actions["items"]["required"] == ["type"]
+
+
+def test_each_read_rounds_retry_counts_and_every_call_carries_the_schema(stats, monkeypatch):
+    monkeypatch.setattr(ca, "run_reads", lambda *a, **k: "read_attempts HZ-7: {}")
+    reading = json.dumps({"reply": "Reading.", "actions": [{"type": "read_attempts", "item_id": "HZ-7"}]})
+    calls = _replies(monkeypatch, "nope", reading, "still nope", VALID)
+
+    value, _notes, _ = ca._ask_model("p", ca.ConciergeState("rounds", None), 3, {}, channel="web", reads=True, project="Sample Shop")
+
+    assert value[0] == "ok after retry"
+    assert len(calls) == 4
+    assert all(kw.get("json_schema") is ca.REPLY_SCHEMA for kw in calls)
+    got = agent_reply_stats.read()
+    assert (got["count"], got["invalid"], got["failed"], got["turns"]["web"]) == (2, 2, 0, 1)
+
+
 # ---- the stats file ----
 
 

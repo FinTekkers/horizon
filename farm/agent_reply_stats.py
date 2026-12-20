@@ -59,16 +59,18 @@ def record_turn(
     why: str | None = None,
     retry_why: str | None = None,
     failed: bool = False,
+    later_invalid: int = 0,
     path: Path | None = None,
     now: datetime | None = None,
 ) -> None:
     """Counts one turn that reached the model and got a reply. `why` is set
     when the first reply took the retry; `retry_why` when the retried reply
-    broke too. Each one is one invalid reply. `failed`: the turn answered with
-    an error. Never raises."""
+    broke too; `later_invalid` counts the replies of the turn's later read
+    rounds (HZ-1063) that took their own retry. Each one is one invalid reply.
+    `failed`: the turn answered with an error. Never raises."""
     target = Path(path) if path is not None else STATS_PATH
     at = now or datetime.now(timezone.utc)
-    invalid = int(why is not None) + int(retry_why is not None)
+    invalid = int(why is not None) + int(retry_why is not None) + later_invalid
     tmp = target.with_name(target.name + ".tmp")
     try:
         data = _load(target) or {"count": 0, "last_at": None, "days": {}, "events": []}

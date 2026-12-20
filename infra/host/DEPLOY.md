@@ -74,6 +74,31 @@ Diagnosing a failed approval without reading code:
 - **Silence, no reply at all** — the sender is missing from the farm's own
   `FARM_WA_ALLOWED_JIDS`, which drops the message before it is ever read.
 
+### The web project agent (HZ-1055)
+
+The Agent screen's turns run in their own tmux session, `farm-agent-_shared`
+(`farm/project_agent.py`), separate from the WhatsApp concierge:
+
+| Session | Runs when | Holds |
+|---|---|---|
+| `farm-agent-_shared` | always, on a farm with a project (`FARM_WA_ENABLED` does not matter) | `FARM_AGENT_SECRET` only — never `WA_APPROVAL_SECRET` or `FARM_SHARED_SECRET` |
+| `farm-concierge-_shared` | only with `FARM_WA_ENABLED=1` | `WA_APPROVAL_SECRET` |
+
+- `FARM_AGENT_SECRET` has **no env-file entry**. farmd mints a new one at
+  every start and relaunches `farm-agent-_shared` with it, so restarting
+  `horizon-farm` rotates it. It only lets that session propose a change set
+  (the owner applies it with a PIN).
+- A web turn writes nothing else. Its priority, feedback and gate offers come
+  back as buttons; the owner's click calls the item's own route with the
+  owner's session, and a gate keeps its PIN.
+- After this release, farmd kills a `farm-concierge-_shared` it finds with
+  WhatsApp off (an HZ-1053 farm ran one to serve the Agent screen), so only
+  `farm-agent-_shared` drains the Agent screen's inbox.
+- **Rollback.** Deploy order is the server first, then the farm. After
+  rolling the farm back to `last-good-tag`, kill the agent session by hand,
+  or it keeps draining the inbox beside the old concierge:
+  `tmux kill-session -t =farm-agent-_shared`.
+
 HZ-786: a WhatsApp note on an item whose agent step is running re-runs that
 step through `POST /api/items/:id/retry-via-whatsapp`, which uses the same
 credential and the same approver list — the same 503/401/403 above apply, and
@@ -101,6 +126,16 @@ still get detail for one a message names. `scope=enabled` and the default are
 unchanged for every other caller. Deploy the server before the farm: an old
 server answers `400` to `scope=agent`, and every agent turn fails until it is
 upgraded.
+
+HZ-1063: an Agent-screen turn may read an item's attempts, checks and events
+and a run's log tail, through farmd's `/internal/projects/{id}/...` relays to
+`GET /api/farm/projects/:id/items/:itemId/{attempts,checks,events}` and
+`GET /api/farm/projects/:id/runs/:runId/log-tail`. All are read-only and scoped
+by the turn's project; another project's item or run reads empty. The log tail
+is redacted, then cut to the last 200 lines and 16 KB. After a farmd restart a
+finished run's log no longer resolves and reads empty. Deploy the server before
+the farm: on an old server the reads answer 404 and the agent answers without
+them.
 
 After deploying, restart `horizon-server`, then restart farmd. Existing tmux
 sessions keep the environment they were launched with, so a pre-upgrade
@@ -909,9 +944,10 @@ The tmux server the old unit started still holds `CLAUDE_CODE_OAUTH_TOKEN`,
 concierge — so do it only when none is live:
 
 ```bash
-tmux ls -F '#{session_name}' | grep -E '^farm-(run|job|pm|concierge)-'
+tmux ls -F '#{session_name}' | grep -E '^farm-(run|job|pm|concierge|agent)-'
 # Expect no output. A farm-concierge-* session may be acceptable to lose:
-# farmd relaunches it when FARM_WA_ENABLED=1.
+# farmd relaunches it when FARM_WA_ENABLED=1. farm-agent-_shared is safe to
+# lose: farmd relaunches it at every start (HZ-1055).
 tmux kill-server
 sudo systemctl restart horizon-farm    # farmd starts a clean server
 ```
@@ -925,6 +961,8 @@ restart what reads them:
   `/etc/horizon/farm.env`.
 - `WA_APPROVAL_SECRET`: one new value in `server.env`, `farm.env` and the
   bridge's env (§2b, §2d).
+- `FARM_AGENT_SECRET` (HZ-1055) is in no file: restarting `horizon-farm`
+  mints a new one.
 
 Then restart `horizon-server`, `horizon-farm` and the bridge.
 

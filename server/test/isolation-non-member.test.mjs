@@ -284,6 +284,12 @@ const READ_CASES = {
   // session's unowned route answers 404 not_found.
   'GET /api/farm/projects/:id/items/:itemId': { expect: 'exempt', url: `/api/farm/projects/${A}/items/ISOA-1`, own: { headers: FARM, status: 200 } },
   'GET /api/farm/unowned-items/:itemId': { expect: 'exempt', url: '/api/farm/unowned-items/ISOA-1', own: { headers: FARM, status: 404 } },
+  // HZ-1063: the project agent's reads. Another project's or no item or run
+  // is a 200 empty shape, never a 404.
+  'GET /api/farm/projects/:id/items/:itemId/attempts': { expect: 'exempt', url: `/api/farm/projects/${A}/items/ISOA-1/attempts`, own: { headers: FARM, status: 200 } },
+  'GET /api/farm/projects/:id/items/:itemId/checks': { expect: 'exempt', url: `/api/farm/projects/${A}/items/ISOA-1/checks`, own: { headers: FARM, status: 200 } },
+  'GET /api/farm/projects/:id/items/:itemId/events': { expect: 'exempt', url: `/api/farm/projects/${A}/items/ISOA-1/events`, own: { headers: FARM, status: 200 } },
+  'GET /api/farm/projects/:id/runs/:runId/log-tail': { expect: 'exempt', url: `/api/farm/projects/${A}/runs/999999/log-tail`, own: { headers: FARM, status: 200 } },
   // HZ-992: owner:strict, as /api/project-imports — every non-owner gets 403.
   // The owner's read reaches the stubbed farm, which answers 200.
   'GET /api/project-agents/:id/messages/:turnId': { expect: 'self', url: `/api/project-agents/${A}/messages/t_iso001`, self: { session: 403, token: 403 }, owner: 200 },
@@ -325,6 +331,8 @@ const WRITE_CASES = {
   'POST /api/project-imports': { expect: 'self', url: '/api/project-imports', body: { sourceProjectId: A, targetProjectId: A }, self: { session: 403, token: 403 }, owner: 400 },
   // HZ-992: owner:strict too; the owner's message is relayed to the stubbed farm.
   'POST /api/project-agents/:id/messages': { expect: 'self', url: `/api/project-agents/${B}/messages`, body: { text: 'iso hello' }, self: { session: 403, token: 403 }, owner: 200 },
+  // HZ-1060: owner:strict; the owner's reset is relayed to the stubbed farm.
+  'POST /api/project-agents/:id/conversations': { expect: 'self', url: `/api/project-agents/${B}/conversations`, body: {}, self: { session: 403, token: 403 }, owner: 200 },
   'POST /api/sync/token': { expect: '404', url: '/api/sync/token', body: { token: 'iso-not-a-real-token' }, owner: 400 }, // GitHub is unreachable here
   // member:*
   'POST /api/items': { expect: '404', url: '/api/items', body: { title: 'Iso new item', outcome: 'An outcome', metric: 'A metric', repo: REPO_A }, owner: 502 }, // GitHub is unreachable: no issue is created

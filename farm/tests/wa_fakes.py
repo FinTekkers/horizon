@@ -95,6 +95,11 @@ class StubHorizon:
       {"items": items}.
     snapshot_failures: how many snapshot reads answer 500 before the stub
       serves the snapshot again.
+    reads: HZ-1063's project agent reads, {(project_id, "HZ-7", "checks"):
+      body} for /internal/projects/<pid>/items/<id>/<attempts|checks|events>
+      and {(project_id, "812", "log-tail"): body} for .../runs/<id>/log-tail
+      (and their server twins); any other read answers 200 {"empty": true},
+      as the server answers an empty shape for another project's.
 
     HZ-1015: GETs route on the URL's path; `requests` records the path and
     `queries` records (path, parsed query) for each GET.
@@ -120,6 +125,7 @@ class StubHorizon:
         details=None,
         snapshot=None,
         snapshot_failures=0,
+        reads=None,
     ):
         self.items = items or []
         self.feedback_rerun = feedback_rerun
@@ -149,6 +155,7 @@ class StubHorizon:
         self.details = details or {}
         self.snapshot = snapshot
         self.snapshot_failures = snapshot_failures
+        self.reads = reads or {}
         self.queries: list[tuple[str, dict[str, list[str]]]] = []
         self._create_seq = 0
         stub = self
@@ -190,6 +197,9 @@ class StubHorizon:
                 # /internal/unowned-items/<id> (and its server twin)
                 if len(parts) in (3, 4) and parts[-2] == "unowned-items":
                     return self._reply(*stub._detail((None, parts[-1])))
+                # HZ-1063: /internal/projects/<pid>/<items|runs>/<id>/<read> (and its server twin)
+                if len(parts) in (6, 7) and parts[-5] == "projects" and parts[-1] in ("attempts", "checks", "events", "log-tail"):
+                    return self._reply(200, stub.reads.get((int(parts[-4]), parts[-2], parts[-1]), {"empty": True}))
                 # /internal/projects/<pid>/items/<id>/plan (and its server twin)
                 if len(parts) in (6, 7) and parts[-5] == "projects" and parts[-3] == "items" and parts[-1] == "plan":
                     key = (int(parts[-4]), parts[-2])
@@ -247,7 +257,7 @@ class StubHorizon:
         self._thread.start()
         self.url = f"http://127.0.0.1:{self._server.server_port}"
 
-    CREDENTIAL_HEADERS = ("x-farm-secret", "x-wa-approval-secret", "x-human-key", "authorization")
+    CREDENTIAL_HEADERS = ("x-farm-secret", "x-wa-approval-secret", "x-farm-agent-secret", "x-human-key", "authorization")
 
     @staticmethod
     def _header_names(headers) -> list[str]:
