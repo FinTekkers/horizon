@@ -127,6 +127,16 @@ unchanged for every other caller. Deploy the server before the farm: an old
 server answers `400` to `scope=agent`, and every agent turn fails until it is
 upgraded.
 
+HZ-1063: an Agent-screen turn may read an item's attempts, checks and events
+and a run's log tail, through farmd's `/internal/projects/{id}/...` relays to
+`GET /api/farm/projects/:id/items/:itemId/{attempts,checks,events}` and
+`GET /api/farm/projects/:id/runs/:runId/log-tail`. All are read-only and scoped
+by the turn's project; another project's item or run reads empty. The log tail
+is redacted, then cut to the last 200 lines and 16 KB. After a farmd restart a
+finished run's log no longer resolves and reads empty. Deploy the server before
+the farm: on an old server the reads answer 404 and the agent answers without
+them.
+
 After deploying, restart `horizon-server`, then restart farmd. Existing tmux
 sessions keep the environment they were launched with, so a pre-upgrade
 session still holds the old credential until farmd's teardown kills it.

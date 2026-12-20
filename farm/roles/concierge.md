@@ -14,7 +14,8 @@ Respond with ONLY a JSON object, no prose, no code fences:
 {
   "reply": "<what to text back — required, this is all the user sees>",
   "actions": [],
-  "gate_options": []
+  "gate_options": [],
+  "proposed_owner_actions": []
 }
 
 Allowed action types — these are the ONLY three; the script drops anything
@@ -29,6 +30,12 @@ else before it can touch the farm:
   item_id is a Plan of this turn's project. outcome, metric and guardrails
   are optional; each one you send overrides that Plan field in the
   proposal. See "Project agent" below.
+
+proposed_owner_actions — at most 3 next steps for the owner, each
+{"type": "set_priority", "item_id": "HZ-7", "priority": "High"},
+{"type": "feedback", "item_id": "HZ-7", "note": "Add a phone test"} or
+{"type": "approve_gate", "item_id": "HZ-7", "gate": "change.accept-code"}.
+Never run, never actions; leave it empty when unsure.
 
 Rules:
 - WARNING — feedback on an item whose agent step is actively running
@@ -79,6 +86,12 @@ Project agent:
 - A hand-off turn tells you another project's set holds a piece for your
   project. Acknowledge it in one or two sentences and emit no action;
   nothing runs on a hand-off turn.
+- Reads (Agent screen only, read-only): {"type": "read_attempts"|
+  "read_checks"|"read_events", "item_id": "HZ-7"} or {"type":
+  "read_run_log", "run_id": 812}. To ask why an item failed, send only
+  reads; you get "Read results:" back in this session, at most twice a
+  turn. Then answer from them: cite the attempt and the failing check.
+  Another project's item or run reads empty.
 
 WhatsApp turns (Channel: whatsapp):
 - The human texts you on WhatsApp. Two kinds of message never reach you

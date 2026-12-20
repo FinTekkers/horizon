@@ -102,13 +102,17 @@ test('metric 2: with no new env set, everything but features matches the pre-reg
     // HZ-1023: `provider` is newer than the baseline too; unset, it holds no notes.
     // HZ-1046: so are `models`, each service's `installed` and the design
     // block's `tools` and `studio`; a farmd that sends none leaves them null.
-    const { features, provider, models, ...rest } = await publicBody(stubDeps({ farmPaths }))
+    // HZ-1058: so is `agentReplies`; a farmd that sends none leaves it null.
+    // HZ-1056: and `agent`, null from a farmd that sends no agent block.
+    const { features, provider, models, agentReplies, agent, ...rest } = await publicBody(stubDeps({ farmPaths }))
     const { tools, studio, ...design } = rest.design
     assert.deepEqual({ ...rest, design, services: rest.services.map(({ installed, ...s }) => s) }, BASELINE)
     assert.ok(rest.services.every((s) => s.installed === true))
     assert.deepEqual([tools, studio], [null, null])
     assert.equal(models.status, 'unknown')
+    assert.equal(agent, null)
     assert.deepEqual(provider, { notes: [] })
+    assert.equal(agentReplies, null)
     assert.ok(Array.isArray(features) && features.length === FEATURES.length)
   }
 })

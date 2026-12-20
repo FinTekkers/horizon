@@ -411,6 +411,40 @@ export function sweepGateActions({ bootedAt = BOOTED_AT, now = new Date() } = {}
   return moved
 }
 
+// HZ-1075: why a pre-merge row a restart orphaned ends. Its checks ran in the
+// old process: nothing left can record their result or merge the PR.
+export const RESTART_INTERRUPTED_REASON = 'server restarted while the checks ran'
+
+// HZ-1075: boot only. Ends every pre-merge row still running from before this
+// process started as `interrupted` at once, not when its lease runs out an
+// hour on, and says so on the item. The run_token is rotated, as
+// interruptGateActionsForDeploy does. Returns the item ids it moved.
+export function interruptOrphanedPremerge({ bootedAt = BOOTED_AT } = {}) {
+  const orphans = db
+    .prepare("SELECT item_id FROM gate_action WHERE kind = 'premerge' AND state = 'running' AND started_at < ?")
+    .all(bootedAt)
+  const end = db.prepare(
+    `UPDATE gate_action SET state = 'interrupted', reason = ?, finished_at = ?, run_token = ?
+      WHERE item_id = ? AND kind = 'premerge' AND state = 'running' AND started_at < ?`,
+  )
+  const at = new Date().toISOString()
+  const moved = db.transaction(() =>
+    orphans
+      .filter(({ item_id: itemId }) => end.run(RESTART_INTERRUPTED_REASON, at, `restart:${randomUUID()}`, itemId, bootedAt).changes > 0)
+      .map(({ item_id: itemId }) => {
+        addEvent(itemId, {
+          who: 'Horizon',
+          text: `pre-merge checks were stopped: ${RESTART_INTERRUPTED_REASON} — nothing was merged; click Accept again`,
+          color: '#9C333E',
+          initials: 'HZ',
+        })
+        return itemId
+      }),
+  )()
+  if (moved.length > 0) notify()
+  return moved
+}
+
 function gateActionView(row) {
   if (!row) return null
   return {
@@ -3484,6 +3518,11 @@ function forwardedReview(row) {
     attempt: run?.attempt ?? null,
     artifact: run ? run.artifact || run.output || null : null,
   }
+}
+
+// HZ-1063: an item's latest 20 events, newest first (the item view's list).
+export function itemEvents(itemId) {
+  return selectEvents.all(itemId)
 }
 
 export function getItem(id) {

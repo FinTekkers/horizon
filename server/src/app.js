@@ -95,6 +95,7 @@ import * as planRevision from './planRevision.js'
 import * as planChangeSet from './planChangeSet.js'
 import * as changeSetApproval from './changeSetApproval.js'
 import * as projectAgent from './projectAgent.js'
+import * as agentReads from './agentReads.js'
 import { applyChangeSet, checkSet, previewChangeSet } from './changeSetApply.js'
 import * as screenshots from './screenshots.js'
 import { fileHeld, filedMap, holdPlan, outsideScope } from './planFiling.js'
@@ -6899,6 +6900,55 @@ export function buildApp({
       return agentItemDetail(reply, request.params.itemId, null)
     },
   )
+  // HZ-1063: the project agent's read-only reads of an item of its project —
+  // attempts, checks, events — and a run's log tail (agentReads.js). Scoped by
+  // the URL's project: another project's, an unowned or a missing item or
+  // run, or a disabled project, is the same 200 empty shape, never a 404.
+  const agentItemParams = {
+    type: 'object',
+    required: ['id', 'itemId'],
+    properties: { id: { type: 'integer', minimum: 1 }, itemId: agentItemIdParam },
+  }
+  const AGENT_ITEM_READS = {
+    attempts: (projectId, itemId) => agentReads.itemAttempts(projectId, itemId),
+    checks: (projectId, itemId) => agentReads.itemChecks(projectId, itemId),
+    events: (projectId, itemId) => agentReads.itemEvents(projectId, itemId),
+  }
+  for (const [name, read] of Object.entries(AGENT_ITEM_READS)) {
+    fastify.get(
+      `/api/farm/projects/:id/items/:itemId/${name}`,
+      { config: { scope: 'farm' }, schema: { params: agentItemParams } },
+      async (request, reply) => {
+        if (!farmAuthorized(request, reply)) return
+        return read(request.params.id, request.params.itemId)
+      },
+    )
+  }
+  fastify.get(
+    '/api/farm/projects/:id/runs/:runId/log-tail',
+    {
+      config: { scope: 'farm' },
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id', 'runId'],
+          properties: { id: { type: 'integer', minimum: 1 }, runId: { type: 'integer', minimum: 1 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!farmAuthorized(request, reply)) return
+      const { id, runId } = request.params
+      try {
+        return await agentReads.runLogTail(id, runId, async (run) => {
+          if (!FARM_URL) throw new Error('farm unavailable')
+          return orchestrator.fetchRunLogTail(run, agentReads.LOG_TAIL_FETCH_BYTES)
+        })
+      } catch {
+        return reply.code(503).send({ error: 'farm unavailable' })
+      }
+    },
+  )
   fastify.post(
     '/api/farm/projects/:id/change-sets',
     {
@@ -7124,6 +7174,26 @@ export function buildApp({
     return { ...body, artifacts }
   }
 
+  // HZ-1075: farmd retries a spooled result until it gets an answer, so a
+  // replay for a run that already closed must change nothing. The run's own
+  // close is guarded in the orchestrator; this guards its flakes.
+  function runIsActive(runId) {
+    return db.prepare('SELECT status FROM step_run WHERE id = ?').get(runId)?.status === 'active'
+  }
+
+  function recordActiveRunFlakes(request) {
+    if (runIsActive(request.params.runId)) checkFlakes.recordRunFlakes(request.params.runId, request.body.flakes, { log: request.log })
+  }
+
+  // HZ-1075: a farm step's result that reaches a booting server, before the
+  // farm is running again, is answered 503 so farmd keeps it and retries,
+  // rather than being taken for a stale run and superseded.
+  function resultMustWait(request, reply) {
+    if (!orchestrator.farmResultMustWait(request.params.runId)) return false
+    reply.code(503).send({ error: 'farm_not_running', retry: true })
+    return true
+  }
+
   fastify.post(
     '/api/farm/steps/:runId/complete',
     {
@@ -7150,7 +7220,8 @@ export function buildApp({
     },
     async (request, reply) => {
       if (!farmAuthorized(request, reply)) return
-      checkFlakes.recordRunFlakes(request.params.runId, request.body.flakes, { log: request.log })
+      if (resultMustWait(request, reply)) return
+      recordActiveRunFlakes(request)
       // Stamped before the run closes, so no drain or review sees it done
       // without its upload pending.
       testResults.markUploadPending(request.params.runId, request.body.test_runs_expected)
@@ -7185,7 +7256,8 @@ export function buildApp({
     },
     (request, reply) => {
       if (!farmAuthorized(request, reply)) return
-      checkFlakes.recordRunFlakes(request.params.runId, request.body.flakes, { log: request.log })
+      if (resultMustWait(request, reply)) return
+      recordActiveRunFlakes(request)
       const { reset_at: resetAt, provider, model } = request.body
       const limit = provider && model ? { provider, model, reset_at: resetAt ?? null } : null
       return orchestrator.failFarmRun(
@@ -7276,7 +7348,8 @@ export function buildApp({
     },
     (request, reply) => {
       if (!farmAuthorized(request, reply)) return
-      checkFlakes.recordRunFlakes(request.params.runId, request.body.flakes, { log: request.log })
+      if (resultMustWait(request, reply)) return
+      recordActiveRunFlakes(request)
       return orchestrator.blockFarmRun(request.params.runId, request.body)
     },
   )

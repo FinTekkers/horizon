@@ -499,6 +499,7 @@ def run_agent(
     overlay: dict | None = None,
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
+    json_schema: dict | None = None,
     _tried_unavailable: frozenset | None = None,
 ) -> dict:
     """Returns {"result": <final text>, "session_id": <id>, "provider": <name>,
@@ -557,6 +558,11 @@ def run_agent(
     implement run). Only a provider declaring READS_PLUGIN_DIRS (Claude) can
     load them, so any other provider is refused rather than run without the
     skills. They reach the provider only when set.
+
+    json_schema (HZ-1058) is the JSON schema the final reply must follow. It
+    reaches a provider declaring ACCEPTS_JSON_SCHEMA (Claude) only, and only
+    when set. Any other provider runs without it, never refused: the schema
+    helps the reply's shape, the caller's parser still checks it.
     """
     name, provider_module = _selected_provider(provider, provider_locked=provider_locked)
     _refuse_unavailable(provider_module)
@@ -591,6 +597,7 @@ def run_agent(
             **({"disallowed_tools": disallowed_tools} if disallowed_tools else {}),
             **({"add_dirs": add_dirs} if add_dirs else {}),
             **({"plugin_dirs": plugin_dirs} if plugin_dirs else {}),
+            **({"json_schema": json_schema} if json_schema and getattr(provider_module, "ACCEPTS_JSON_SCHEMA", False) else {}),
         )
     except AgentModelUnavailableError as exc:
         # The model, not the step, differs between boxes: retry the same
@@ -629,6 +636,7 @@ def run_agent(
             overlay=overlay,
             add_dirs=add_dirs,
             plugin_dirs=plugin_dirs,
+            json_schema=json_schema,
             _tried_unavailable=tried,
         )
     except AgentExhaustedError as exc:
