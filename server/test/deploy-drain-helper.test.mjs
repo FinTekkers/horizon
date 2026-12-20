@@ -98,14 +98,17 @@ test('release lifts the block', async () => {
 // ---- HZ-321: agent steps ----
 
 const { STEPS, IMPLEMENT_STEP_INDEX } = await import('../../domain/js/lifecycle.js')
+// HZ-1075: a PM-lane step, which the drain still waits for (a `farm` step
+// such as the implement step survives the restart and is not waited for).
+const DRAINED_STEP_INDEX = STEPS.findIndex((s) => s.runsIn === 'pm' && s.label === 'Summarize reviews & recommend')
 
 function runningStep() {
   const id = `HLP-${++seq}`
-  db.prepare('INSERT INTO work_item (id, title, priority, cursor, repo) VALUES (?, ?, ?, ?, ?)').run(id, id, 'Medium', IMPLEMENT_STEP_INDEX, 'acme/demo')
+  db.prepare('INSERT INTO work_item (id, title, priority, cursor, repo) VALUES (?, ?, ?, ?, ?)').run(id, id, 'Medium', DRAINED_STEP_INDEX, 'acme/demo')
   const runId = Number(
     db
       .prepare("INSERT INTO step_run (item_id, step_index, attempt, agent, status) VALUES (?, ?, 1, ?, 'active')")
-      .run(id, IMPLEMENT_STEP_INDEX, STEPS[IMPLEMENT_STEP_INDEX].agent).lastInsertRowid,
+      .run(id, DRAINED_STEP_INDEX, STEPS[DRAINED_STEP_INDEX].agent).lastInsertRowid,
   )
   return { id, runId }
 }
@@ -134,9 +137,9 @@ test('line 3: a step past its wait is checkpointed through the real route and na
   const lines = []
   await helper.drain(cfg({ HORIZON_DEPLOY_DRAIN_STEP_TIMEOUT_S: '0.5', HORIZON_DEPLOY_DRAIN_POLL_S: '0.2' }), (l) => lines.push(l))
   assert.deepEqual(lines, [
-    `DRAIN waiting up to 0.5s for 1 agent step(s): ${step.id} specialist-agent-implements`,
+    `DRAIN waiting up to 0.5s for 1 agent step(s): ${step.id} summarize-reviews-recommend`,
     // No farm in this test: nothing was running on it to save.
-    `DRAIN timed out: ${step.id} specialist-agent-implements — nothing to checkpoint, requeued after deploy`,
+    `DRAIN timed out: ${step.id} summarize-reviews-recommend — nothing to checkpoint, requeued after deploy`,
   ])
   const row = db.prepare('SELECT status, deploy_interrupted FROM step_run WHERE id = ?').get(step.runId)
   assert.deepEqual({ ...row }, { status: 'cancelled', deploy_interrupted: 1 })

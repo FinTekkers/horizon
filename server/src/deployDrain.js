@@ -64,12 +64,13 @@ import { STEPS } from '../../domain/js/lifecycle.js'
 
 // HZ-469: what the restart test observed for each runsIn kind.
 //   job     the farmd job poll keeps a result until the server takes it (HZ-408)
-//   farm    a result that comes back while the server is down is dropped, and
-//   pm      the step runs again from the start after the restart
+//   farm    farmd spools the result until the server takes it (HZ-1075)
+//   pm      a result that comes back while the server is down is dropped, and
+//           the step runs again from the start after the restart
 //   server  runs inside the server process itself
 export const RESTART_SURVIVAL = Object.freeze({
   job: 'survives',
-  farm: 'lost',
+  farm: 'survives',
   pm: 'lost',
   server: 'lost',
 })
