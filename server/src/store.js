@@ -2021,6 +2021,11 @@ export function listStepAttempts(itemId, stepIndex, substepId = null) {
 
 // `id` rides along so the UI can tail the run's live log (HZ-5).
 const selectActiveRun = db.prepare(
+  "SELECT id, step_index, attempt, started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+)
+// HZ-1078: itemView's activeRun also carries when the farm started it, so the
+// Board's usual-time hint counts from the run's start, not from its dispatch.
+const selectActiveRunForView = db.prepare(
   "SELECT id, step_index, attempt, started_at, agent_started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
 )
 
@@ -3309,7 +3314,7 @@ function stepViewsFor(kind) {
 
 function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
   const noProject = hasNoProject(db, row.project_id)
-  const activeRun = withRunState(selectActiveRun.get(row.id) || null)
+  const activeRun = withRunState(selectActiveRunForView.get(row.id) || null)
   const overlay = projectOverlayFor(row.project_id)
   const personas = personasFromRow(row, overlay)
   const gateFields = itemGateFields(row)
