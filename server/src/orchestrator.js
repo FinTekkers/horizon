@@ -65,6 +65,7 @@ import {
   finishGateAction,
   getConflictRun as conflictRunOf,
   sweepGateActions,
+  interruptOrphanedPremerge,
   recoverLegacyRejected,
   dispatchHold,
   requestChanges,
@@ -4432,6 +4433,17 @@ function resultNamesAnotherStep(run, stepKey) {
 // after it is refused by the status check.
 const completing = new Set()
 
+// HZ-1075: farmd delivers a farm step's spooled result as soon as this
+// server answers, which can be while it boots and the farm is not yet
+// `running`. The stale guards below would then supersede a run that is not
+// stale at all, so its result waits instead (a 503 in app.js keeps farmd's
+// file for a retry). PM-lane and job results keep today's path.
+export function farmResultMustWait(runId) {
+  if (farm.status === 'running') return false
+  const run = db.prepare('SELECT status, step_index FROM step_run WHERE id = ?').get(runId)
+  return run?.status === 'active' && STEPS[run.step_index]?.runsIn === 'farm'
+}
+
 export async function completeFarmRun(runId, body) {
   if (completing.has(runId)) return { ok: true, stale: true }
   completing.add(runId)
@@ -5865,6 +5877,9 @@ export async function init(log) {
   // restart left active is closed here, before the farm re-arm below would
   // take it for a farm run and hold its item. Resume runs the step again.
   closeOrphanedServerRuns()
+  // HZ-1075: a pre-merge run from before this boot has lost its owner, so it
+  // ends now and says so on the item, rather than an hour on by its lease.
+  interruptOrphanedPremerge()
   // HZ-216: end gate actions whose lease ran out — one a restart orphaned
   // becomes `interrupted` and its gate re-opens — now and every minute.
   sweepGateActions()
