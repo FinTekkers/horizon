@@ -118,7 +118,7 @@ test('the Agent card shows the agent commit and whether it matches the deploy, a
     startedCommit: OLDER,
     deployedCommit: DEPLOYED,
     match: true,
-    whatsapp: false,
+    whatsapp: null,
     drainStartedAt: null,
     drainLimitS: 600,
   }

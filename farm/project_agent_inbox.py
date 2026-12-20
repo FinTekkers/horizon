@@ -8,14 +8,14 @@ Two sources queue a turn for one project's agent session:
            project. It is stored `held` by the change-set builder; the turn
            only tells this project's session about it, and runs no action.
 
-The concierge process drains the inbox on every poll tick
-(config.FARM_WA_POLL_S), after the WhatsApp messages. One file per turn, at
+The web project agent (farm/project_agent.py, HZ-1055) drains the inbox on
+every poll tick (config.FARM_WA_POLL_S). One file per turn, at
 STATE_DIR/project-agent/<pid>/<turnId>.json, so a turn is only ever found
 under its own project: status() for a turn id of another project is None.
 
 A turn is claimed before any action runs, so a crash never replays one. A
-turn with no reply PENDING_LIMIT_S after it was queued — the concierge is
-not running, or died mid-turn — reads as failed, never pending forever.
+turn with no reply PENDING_LIMIT_S after it was queued — the agent is not
+running, or died mid-turn — reads as failed, never pending forever.
 
 HZ-1059: a web turn holds at most TEXT_MAX characters, the same limit the
 server's route states (server/src/projectAgent.js MESSAGE_TEXT_MAX). Longer
@@ -23,7 +23,11 @@ web text is refused, never cut; a handoff turn is not checked.
 
 HZ-1061: a web turn may carry `history`, the thread so far as Horizon stores
 it (oldest first, at most HISTORY_MAX turns). It is kept on the turn file for
-the concierge's prompt and never returned by status().
+the agent's prompt and never returned by status().
+
+HZ-1055: a done turn also carries `proposals`, the actions the agent offers
+the owner (concierge_agent.build_proposals). They are data: only the owner's
+click on the Agent screen acts on one, through the item's own owner route.
 """
 
 import json
@@ -133,6 +137,7 @@ def enqueue(project_id: int, text: str, source: str, history: list[dict] | None 
         "reply": None,
         "notes": [],
         "changeSetId": None,
+        "proposals": [],
         "error": None,
     }
     if history is not None:
@@ -175,11 +180,27 @@ def claimed() -> list[dict]:
 
 
 def finish(
-    project_id: int, turn_id: str, reply: str, notes: list[str], change_set_id: int | None, rolled_over_at: float | None = None
+    project_id: int,
+    turn_id: str,
+    reply: str,
+    notes: list[str],
+    change_set_id: int | None,
+    rolled_over_at: float | None = None,
+    proposals: list[dict] | None = None,
 ) -> None:
     """rolled_over_at (HZ-1060): when the turn's session was rolled over to a
-    fresh one before it ran, else None."""
-    _update(project_id, turn_id, status="done", reply=reply, notes=list(notes), changeSetId=change_set_id, rolledOverAt=rolled_over_at)
+    fresh one before it ran, else None. proposals (HZ-1055): the actions the
+    agent offers the owner."""
+    _update(
+        project_id,
+        turn_id,
+        status="done",
+        reply=reply,
+        notes=list(notes),
+        changeSetId=change_set_id,
+        rolledOverAt=rolled_over_at,
+        proposals=list(proposals or []),
+    )
 
 
 def fail(project_id: int, turn_id: str, error: str) -> None:
@@ -204,6 +225,7 @@ def status(project_id: int, turn_id: str) -> dict | None:
         "reply": turn.get("reply"),
         "notes": turn.get("notes") or [],
         "changeSetId": turn.get("changeSetId"),
+        "proposals": turn.get("proposals") or [],
         "error": error,
         "rolledOverAt": turn.get("rolledOverAt"),
     }

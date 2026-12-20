@@ -440,12 +440,11 @@ export const AGENT_STATES = Object.freeze(['current', 'draining', 'not_running']
 const COMMIT_SHAPE = /^[0-9a-f]{7,40}$/
 const commitOf = (v) => (typeof v === 'string' && COMMIT_SHAPE.test(v) ? v : null)
 
-// The agent block of farmd's /farm/status, field by field, or null: farmd
-// down, or older than HZ-1056. `commit` is the effective commit — the
-// deployed one once farmd confirmed the agent's code is unchanged. `match`
-// is re-checked here, so it is never true for a draining agent or unequal
-// commits. The agent's pid never reaches the snapshot.
-export function agentOf(raw) {
+// One agent process's code, field by field: `commit` is the effective commit
+// — the deployed one once farmd confirmed the process's code is unchanged.
+// `match` is re-checked here, so it is never true for a draining process or
+// unequal commits. Its pid never reaches the snapshot.
+function agentProcessOf(raw) {
   if (!raw || typeof raw !== 'object' || !AGENT_STATES.includes(raw.state)) return null
   const commit = commitOf(raw.commit)
   const deployedCommit = commitOf(raw.deployed_commit)
@@ -455,7 +454,18 @@ export function agentOf(raw) {
     startedCommit: commitOf(raw.started_commit),
     deployedCommit,
     match: raw.match === true && raw.state === 'current' && commit !== null && commit === deployedCommit,
-    whatsapp: raw.whatsapp === true,
+  }
+}
+
+// The agent block of farmd's /farm/status, or null: farmd down, or older
+// than HZ-1056. It is the web project agent; `whatsapp` is the WhatsApp
+// concierge's own process (HZ-1055), null when WhatsApp is off.
+export function agentOf(raw) {
+  const web = agentProcessOf(raw)
+  if (!web) return null
+  return {
+    ...web,
+    whatsapp: agentProcessOf(raw.whatsapp),
     drainStartedAt: typeof raw.drain_started_at === 'string' ? raw.drain_started_at.slice(0, 40) : null,
     drainLimitS: Number.isInteger(raw.drain_limit_s) && raw.drain_limit_s >= 0 ? raw.drain_limit_s : null,
   }
@@ -806,7 +816,7 @@ const pubFeatures = (rows) =>
   }))
 
 // The snapshot's agent block, through agentOf's checks again.
-const pubAgent = (a) =>
+const pubAgentProcess = (a) =>
   a && typeof a === 'object' && AGENT_STATES.includes(a.state)
     ? {
         state: a.state,
@@ -814,11 +824,13 @@ const pubAgent = (a) =>
         startedCommit: commitOf(a.startedCommit),
         deployedCommit: commitOf(a.deployedCommit),
         match: a.match === true && a.state === 'current' && commitOf(a.commit) !== null && a.commit === a.deployedCommit,
-        whatsapp: a.whatsapp === true,
-        drainStartedAt: str(a.drainStartedAt, 40),
-        drainLimitS: num(a.drainLimitS),
       }
     : null
+
+const pubAgent = (a) => {
+  const web = pubAgentProcess(a)
+  return web && { ...web, whatsapp: pubAgentProcess(a.whatsapp), drainStartedAt: str(a.drainStartedAt, 40), drainLimitS: num(a.drainLimitS) }
+}
 
 export function toPublic(snapshot) {
   const s = snapshot || {}

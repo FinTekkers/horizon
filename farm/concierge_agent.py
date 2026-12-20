@@ -43,8 +43,12 @@ project's own repo worktrees (tool_fence). Its one write is
 propose_change_set, which only stores a change set for the owner to apply
 with a PIN (HZ-990); a piece for another project is stored held and handed
 to that project's session through project_agent_inbox. The inbox also
-carries the owner's Agent-screen messages, drained after WhatsApp on every
-poll tick.
+carries the owner's Agent-screen messages.
+
+HZ-1055: this process serves WhatsApp only. The inbox is drained by the web
+project agent (farm/project_agent.py, session farm-agent-_shared), which runs
+process_turn below with no WhatsApp credential: a web turn proposes, and only
+the owner's click acts.
 """
 
 import argparse
@@ -56,6 +60,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -88,13 +93,31 @@ PRIORITIES = priorities.PRIORITIES
 # HZ-992: propose_change_set is the project agent's one write. It only
 # proposes: a stored set does nothing until the owner applies it with a PIN.
 ALLOWED_ACTIONS = ("set_priority", "feedback", "propose_change_set")
+# HZ-1063: a project turn's read-only reads of its own project — an item's
+# attempts, checks and failing tests, event log, and a run's log tail. A
+# reply that asks for reads is answered with their results in the same
+# session (_ask_model), and is never executed: the reads go through farmd to
+# the server, which scopes each by the turn's project.
+READ_ACTIONS = ("read_attempts", "read_checks", "read_events", "read_run_log")
+WRITE_ACTIONS = ("propose_change_set",)
+# The project agent's registered tools: every read, and its one write.
+PROJECT_AGENT_TOOLS = {**{name: "read" for name in READ_ACTIONS}, **{name: "write" for name in WRITE_ACTIONS}}
+# What a project turn's reply may carry: its reads as well as the actions a
+# WhatsApp message may, which a web turn only proposes (HZ-1055).
+PROJECT_TURN_ACTIONS = ALLOWED_ACTIONS + READ_ACTIONS
+READ_PATHS = {"read_attempts": "attempts", "read_checks": "checks", "read_events": "events"}
+MAX_READ_ROUNDS = 2
+MAX_READS_PER_ROUND = 4
+READ_RESULTS_MAX_CHARS = 24000
+ITEM_ID_MAX = 40
 CHANGE_SET_FIELDS = ("outcome", "metric", "guardrails")
 CHANGE_SET_FIELD_MAX = 20000
 # How much of each Plan field a project turn's prompt shows.
 PLAN_PROMPT_CHARS = 2000
-# The WhatsApp-only actions: each needs the sender's approver jid, which a
-# web or hand-off turn does not have.
-WHATSAPP_ACTIONS = ("set_priority", "feedback")
+# HZ-1055: the actions a web turn proposes instead of running. Each comes
+# back on the turn as data the Agent screen shows as one button; only the
+# owner's click acts, through the item's own owner route.
+PROPOSED_ACTIONS = ("set_priority", "feedback")
 # Tools a project turn may never use. With no Bash the model cannot reach
 # farmd's all-projects snapshot; with no write tool it cannot change a repo.
 FENCE_DENIED_TOOLS = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch")
@@ -103,6 +126,7 @@ REPO_RE = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]*/[\w.-]+)")
 PROCESSED_KEEP = 500  # msg_id dedupe window persisted across restarts
 MAX_ACTIONS = 3
 MAX_GATE_OPTIONS = 9
+MAX_PROPOSALS = MAX_ACTIONS + MAX_GATE_OPTIONS
 # HZ-709: a step key, as domain/steps.json declares it (e.g. change.accept-code).
 STEP_KEY_SHAPE = re.compile(r"^[a-z]+\.[a-z0-9-]+$")
 # HZ-209: the one concierge's state-file key, whatever the active project.
@@ -117,15 +141,16 @@ LEGACY_STATE_FILES = (
     "concierge-wizard-{}.json",
     "concierge-choice-{}.json",
 )
-# HZ-1056: the commit this process started on, set by main(). Each inbox
-# turn's claim records it with the pid, so a turn says which code ran it.
-RUNNING = {"commit": None}
+# HZ-1056: this process's agent_version key and the commit it started on,
+# set by main() here or in farm/project_agent.py. Each inbox turn's claim
+# records the commit with the pid, so a turn says which code ran it.
+RUNNING = {"key": None, "commit": None}
 
 
 def draining() -> bool:
     """HZ-1056: farmd asked this process to stop for a code update. Checked
     before each message or turn is claimed, never in the middle of one."""
-    return agent_version.drain_requested(os.getpid())
+    return RUNNING["key"] is not None and agent_version.drain_requested(RUNNING["key"], os.getpid())
 
 
 # HZ-1054: line 1 of every turn prompt names its channel, so the role file
@@ -164,8 +189,8 @@ class ConciergeState:
 
     A missing cursor file baselines to the transport's latest position so a
     first run never replays the whole chat history as fresh commands. With
-    WhatsApp off (no transport, HZ-1053) the cursor stays 0 and unwritten, so
-    a later first WhatsApp start still baselines.
+    no transport (the web project agent, HZ-1055) the cursor stays 0 and
+    unwritten, so a later first WhatsApp start still baselines.
     """
 
     def __init__(self, slug: str, transport: Transport | None):
@@ -550,8 +575,37 @@ def scoped_context(project_id: int | None, text: str, snapshot: dict, farmd_url:
 # ---- reply validation & action execution ----
 
 
-def validate_reply(parsed: dict) -> tuple[str, list[dict], list[str], list[dict]]:
+def _run_id(value) -> int | None:
+    """A run id the model passed, as a positive int; None for anything else."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip()) or None
+    return None
+
+
+def _validate_read(a_type: str, action: dict, notes: list[str]) -> dict | None:
+    if a_type == "read_run_log":
+        run_id = _run_id(action.get("run_id"))
+        if run_id is None:
+            notes.append(f"(dropped {a_type}: run_id must be a run number)")
+            return None
+        return {"type": a_type, "run_id": run_id}
+    item_id = str(action.get("item_id", "")).strip()
+    if not item_id or len(item_id) > ITEM_ID_MAX:
+        notes.append(f"(dropped {a_type}: it needs an item id)")
+        return None
+    return {"type": a_type, "item_id": item_id}
+
+
+def validate_reply(parsed: dict, allowed: tuple[str, ...] = ALLOWED_ACTIONS) -> tuple[str, list[dict], list[str], list[dict]]:
     """Returns (reply, executable actions, notes about dropped ones, gate_options).
+
+    `allowed` is ALLOWED_ACTIONS for a WhatsApp message, where a read action
+    is dropped as unsupported; a project turn passes PROJECT_TURN_ACTIONS,
+    and its reads come back in `actions` for _ask_model to run.
 
     gate_options is a sibling field to actions, not part of it: the model can
     only *offer* a numbered list of gates awaiting approval when it lists
@@ -564,13 +618,27 @@ def validate_reply(parsed: dict) -> tuple[str, list[dict], list[str], list[dict]
     actions: list[dict] = []
     notes: list[str] = []
     proposed = False
+    reads = 0
+    reads_allowed = any(a in READ_ACTIONS for a in allowed)
     raw = parsed.get("actions")
-    for action in (raw if isinstance(raw, list) else [])[:MAX_ACTIONS]:
+    limit = MAX_ACTIONS + (MAX_READS_PER_ROUND if reads_allowed else 0)
+    for action in (raw if isinstance(raw, list) else [])[:limit]:
         if not isinstance(action, dict):
             continue
         a_type = str(action.get("type", ""))
         item_id = str(action.get("item_id", "")).strip()
-        if a_type not in ALLOWED_ACTIONS:
+        if a_type in READ_ACTIONS and a_type in allowed:
+            if reads >= MAX_READS_PER_ROUND:
+                notes.append(f"(dropped {a_type} — at most {MAX_READS_PER_ROUND} reads at a time)")
+                continue
+            read = _validate_read(a_type, action, notes)
+            if read:
+                reads += 1
+                actions.append(read)
+            continue
+        if len(actions) - reads >= MAX_ACTIONS:
+            continue
+        if a_type not in allowed:
             # The prompt-injection / gate-bypass line of defense: nothing
             # outside the whitelist ever reaches the farm.
             notes.append(f"(dropped unsupported action '{a_type or 'unknown'}' — gates and merges need the Horizon UI)")
@@ -735,15 +803,19 @@ def _priority_via_whatsapp(base_url: str, item_id: str, priority: str, sender: s
 
 
 def _propose_change_set(
-    farmd_url: str, project_id: int, action: dict, turn_id: str, snapshot: dict
+    farmd_url: str, project_id: int, action: dict, turn_id: str, snapshot: dict, *, credential: tuple[str, str]
 ) -> tuple[list[str], int | None]:
     """HZ-992: stores one change set for a Plan of the project, through
     farmd, and hands each held piece to its project's session. Returns the
     reply lines and the set's id. It never applies the set: the owner does,
-    with a PIN. The write proves itself with the concierge's approval
-    credential, which farmd checks, so no other local process can propose."""
+    with a PIN. The write proves itself with the calling process's own
+    credential, a (header, value) pair farmd checks, so no other local
+    process can propose: the concierge's WA_APPROVAL_SECRET, or (HZ-1055) the
+    web project agent's FARM_AGENT_SECRET. No default: each caller names its
+    own, so a web turn can never send the WhatsApp one."""
     plan = action["item_id"]
-    if not config.WA_APPROVAL_SECRET:
+    header, secret = credential
+    if not secret:
         return [f"✗ change set for {plan} not proposed (the agent credential isn't configured on this host)"], None
     body = {name: action[name] for name in CHANGE_SET_FIELDS if name in action}
     body.update(plan=plan, source={"kind": "project-agent", "turnId": turn_id[:80]})
@@ -751,7 +823,7 @@ def _propose_change_set(
         res = httpx.post(
             f"{farmd_url}/internal/projects/{project_id}/change-sets",
             json=body,
-            headers={"x-wa-approval-secret": config.WA_APPROVAL_SECRET},
+            headers={header: secret},
             timeout=30,
         )
     except httpx.HTTPError as exc:
@@ -807,9 +879,72 @@ def _run_actions(
         if project_id is None:
             notes.append(f"✗ change set for {action['item_id']} not proposed — name the project it belongs to")
             continue
-        lines, set_id = _propose_change_set(farmd_url, project_id, action, turn_id, snapshot)
+        lines, set_id = _propose_change_set(
+            farmd_url, project_id, action, turn_id, snapshot, credential=("x-wa-approval-secret", config.WA_APPROVAL_SECRET)
+        )
         notes += lines
     return notes, set_id
+
+
+def _basis(item: dict | None) -> dict | None:
+    updated = item.get("updatedAt") if item else None
+    return {"updatedAt": updated} if isinstance(updated, str) and updated else None
+
+
+def build_proposals(actions: list[dict], gate_options: list[dict], scoped: dict) -> tuple[list[dict], list[str]]:
+    """HZ-1055: a web turn's set_priority and feedback actions and its gate
+    offers, as proposals for the Agent screen — data, never run here. Returns
+    the proposals and a note for each one dropped.
+
+    Each is built by the script: the action's own validated fields, the rest
+    from the scoped snapshot, and a label of the script's own words, never the
+    model's text. Its basis is the item's updatedAt as the snapshot showed it;
+    the owner's click sends it back as ifUpdatedAt, and the route refuses an
+    item that has changed since. A gate offer is kept only while the snapshot
+    shows the item parked at that very gate, by step key: the click opens
+    that gate's own /move approval, PIN and all."""
+    by_id = {str(it.get("id", "")).upper(): it for it in scoped.get("items") or [] if isinstance(it, dict)}
+    proposals: list[dict] = []
+    notes: list[str] = []
+
+    def add(proposal: dict) -> None:
+        proposals.append({"id": f"p{len(proposals) + 1}", **proposal})
+
+    for action in actions:
+        item = by_id.get(action["item_id"].upper())
+        basis = _basis(item)
+        if basis is None:
+            notes.append(f"(dropped {action['type']} for {action['item_id']} — not in this turn's list of items)")
+            continue
+        common = {"type": action["type"], "itemId": item["id"], "title": str(item.get("title") or ""), "basis": basis}
+        if action["type"] == "set_priority":
+            add({**common, "priority": action["priority"], "fromPriority": item.get("priority"), "label": f"Set priority {action['priority']}"})
+        else:
+            add({**common, "message": action["message"], "label": "Send feedback"})
+    offered: set[tuple[str, str]] = set()
+    for opt in gate_options:
+        item = by_id.get(opt["item_id"].upper())
+        step_key = opt.get("step_key")
+        basis = _basis(item)
+        if basis is None or not step_key or _gate_ref(item) != step_key:
+            notes.append(f"(dropped the approval offer for {opt['item_id']} — it is not waiting at that gate)")
+            continue
+        if (item["id"], step_key) in offered:
+            continue
+        offered.add((item["id"], step_key))
+        step = item.get("currentStep") or {}
+        add(
+            {
+                "type": "open_gate",
+                "itemId": item["id"],
+                "title": str(item.get("title") or ""),
+                "stepKey": step_key,
+                "gateLabel": str(step.get("label") or step_key),
+                "label": "Open approval…",
+                "basis": {**basis, "stepKey": step_key},
+            }
+        )
+    return proposals[:MAX_PROPOSALS], notes
 
 
 def execute_actions(
@@ -883,6 +1018,48 @@ def _fail(msg: Inbound, transport: Transport, state: ConciergeState, exc: Except
     _send_safely(transport, msg.chat_jid, "Sorry — I hit an error handling that message. Nothing was changed; please try again.")
 
 
+def run_reads(reads: list[dict], project_id: int, farmd_url: str = FARMD) -> str:
+    """HZ-1063: runs a round's read actions through farmd and returns their
+    results as one text block, at most READ_RESULTS_MAX_CHARS. Every URL is
+    built from the turn's `project_id`; the model's item id is only a quoted
+    path segment and its run id only an int, so neither can reach another
+    project's route. Only GETs: a read never writes."""
+    blocks: list[str] = []
+    used = 0
+    for read in reads[:MAX_READS_PER_ROUND]:
+        a_type = read.get("type")
+        if a_type == "read_run_log":
+            run_id = read.get("run_id")
+            if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+                continue
+            target = f"run {run_id}"
+            path = f"/internal/projects/{project_id}/runs/{run_id}/log-tail"
+        elif a_type in READ_PATHS:
+            item_id = str(read.get("item_id", "")).strip()
+            if not item_id or len(item_id) > ITEM_ID_MAX:
+                continue
+            target = item_id
+            path = f"/internal/projects/{project_id}/items/{quote(item_id, safe='')}/{READ_PATHS[a_type]}"
+        else:
+            continue
+        try:
+            res = httpx.get(f"{farmd_url}{path}", timeout=15)
+            body = res.json() if res.status_code == 200 else {"error": f"the read failed ({res.status_code})"}
+        except (httpx.HTTPError, ValueError) as exc:
+            log(f"{a_type} for {target} errored: {exc}")
+            body = {"error": "the read failed (Horizon could not be reached)"}
+        block = f"{a_type} {target}: {json.dumps(body, ensure_ascii=False)}"
+        room = READ_RESULTS_MAX_CHARS - used
+        if room <= 0:
+            blocks.append(f"{a_type} {target}: (skipped — the read results limit was reached)")
+            continue
+        if len(block) > room:
+            block = block[:room] + " …(cut at the read results limit)"
+        blocks.append(block)
+        used += len(block)
+    return "\n".join(blocks)
+
+
 def _keep_session(state: ConciergeState, project_id: int | None, channel: str, started_at: float | None, prompt: str, raw: dict) -> None:
     """Saves the call's session id and, on the web channel, its size
     (HZ-1060). A web turn that started before the owner's latest "New
@@ -906,56 +1083,90 @@ def _ask_model(
     channel: str = CHANNEL_WHATSAPP,
     started_at: float | None = None,
     fresh: bool = False,
+    *,
+    farmd_url: str = FARMD,
+    reads: bool = False,
 ):
     """One resumed model call in the project's session on `channel` (the
     shared one for None), with one lossless retry. Returns ((reply, actions,
     notes, gate_options), parse_notes); raises when no valid reply came back.
 
     HZ-1061: `fresh` (a web turn carrying Horizon's stored thread) resumes
-    no session and saves none, so the project's session file is untouched."""
+    no session and saves none, so the project's session file is untouched.
+
+    HZ-1063: with `reads` (a project turn), a reply that asks for read
+    actions is answered: they run with the turn's project id and the same
+    session is asked again with their results, at most MAX_READ_ROUNDS
+    times. A fresh turn's read rounds resume the session its own first call
+    started, which is never saved. Each round's reply gets its own lossless
+    retry; a read round never spends it. Only the last reply's actions are
+    returned, reads removed."""
 
     def session_id():
         return None if fresh else state.session_id(project_id, channel)
 
-    def save(raw: dict) -> None:
+    def save(raw: dict, sent: str) -> None:
         if not fresh:
-            _keep_session(state, project_id, channel, started_at, prompt, raw)
+            _keep_session(state, project_id, channel, started_at, sent, raw)
 
-    reply_raw = run_agent(
-        prompt,
-        agent=CONCIERGE_MODEL_AGENT,
-        session_id=session_id(),
-        append_system=ROLE_PROMPT,
-        cwd=fence.get("cwd"),
-        add_dirs=fence.get("add_dirs"),
-        allowed_tools=fence.get("allowed_tools"),
-        disallowed_tools=fence.get("disallowed_tools"),
-    )
-    save(reply_raw)
-
-    # The session save stays inside the closure, where it was before the
-    # parse path moved into agent_runner — session continuity across the
-    # retry is unchanged. validate_reply is handed to the helper rather
-    # than called after it so a reply that parses but is missing 'reply'
-    # still takes the lossless retry, as it always has.
-    def retry_once(prompt: str) -> str:
-        log("invalid concierge reply; retrying once")
-        retry = run_agent(
-            prompt,
+    def call(sent: str, resume: str | None) -> dict:
+        raw = run_agent(
+            sent,
             agent=CONCIERGE_MODEL_AGENT,
-            session_id=session_id(),
+            session_id=resume,
             append_system=ROLE_PROMPT,
             cwd=fence.get("cwd"),
             add_dirs=fence.get("add_dirs"),
             allowed_tools=fence.get("allowed_tools"),
             disallowed_tools=fence.get("disallowed_tools"),
         )
-        save(retry)
-        return retry["result"]
+        save(raw, sent)
+        return raw
 
-    (reply, actions, notes, gate_options), parse_notes = parse_agent_reply(
-        reply_raw["result"], retry_once, validate=validate_reply
-    )
+    allowed = PROJECT_TURN_ACTIONS if reads and project_id is not None else ALLOWED_ACTIONS
+    parse_notes: list[str] = []
+    asked: list[dict] = []
+    turn_session = None
+    for round_ in range(MAX_READ_ROUNDS + 1):
+        sent = prompt
+        resume = session_id()
+        if round_ > 0:
+            sent = f"Read results:\n{run_reads(asked, project_id, farmd_url)}\n\nAnswer the owner's message from these results."
+            resume = turn_session if fresh else resume
+        reply_raw = call(sent, resume)
+        turn_session = reply_raw.get("session_id")
+
+        # The session save stays inside the closure, where it was before the
+        # parse path moved into agent_runner — session continuity across the
+        # retry is unchanged. validate_reply is handed to the helper rather
+        # than called after it so a reply that parses but is missing 'reply'
+        # still takes the lossless retry, as it always has.
+        def retry_once(retry_prompt: str, sent: str = sent, in_turn: bool = fresh and round_ > 0) -> str:
+            log("invalid concierge reply; retrying once")
+            retry = run_agent(
+                retry_prompt,
+                agent=CONCIERGE_MODEL_AGENT,
+                session_id=turn_session if in_turn else session_id(),
+                append_system=ROLE_PROMPT,
+                cwd=fence.get("cwd"),
+                add_dirs=fence.get("add_dirs"),
+                allowed_tools=fence.get("allowed_tools"),
+                disallowed_tools=fence.get("disallowed_tools"),
+            )
+            save(retry, sent)
+            return retry["result"]
+
+        (reply, actions, notes, gate_options), more = parse_agent_reply(
+            reply_raw["result"], retry_once, validate=lambda parsed: validate_reply(parsed, allowed)
+        )
+        parse_notes = parse_notes + more
+        asked = [a for a in actions if a["type"] in READ_ACTIONS]
+        if not asked:
+            break
+    left = [a for a in actions if a["type"] in READ_ACTIONS]
+    if left:
+        notes = notes + [f"(dropped {a['type']} — at most {MAX_READ_ROUNDS} read rounds per turn)" for a in left]
+        actions = [a for a in actions if a["type"] not in READ_ACTIONS]
     return (reply, actions, notes, gate_options), parse_notes
 
 
@@ -1035,10 +1246,14 @@ def process_message(
 
 
 def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> None:
-    """HZ-992: one inbox turn in its project's session. A web turn may only
-    propose a change set — set_priority and feedback need a WhatsApp
-    approver. A hand-off turn runs no action at all: it only puts the held
-    piece in the receiving session's history."""
+    """HZ-992: one inbox turn in its project's session. HZ-1055: a web turn
+    proposes; only the owner's click acts. Its set_priority, feedback and
+    gate offers come back on the turn as proposals (build_proposals) for the
+    Agent screen to show as buttons — nothing here runs them, and no WhatsApp
+    route or credential is ever used. Its one write is propose_change_set,
+    proved with the web agent's own FARM_AGENT_SECRET, which only stores a set
+    for the owner's PIN. A hand-off turn runs and proposes nothing: it only
+    puts the held piece in the receiving session's history."""
     project_id, turn_id = turn["projectId"], turn["turnId"]
     # HZ-1056: claimed before the model call, with this process's pid and
     # commit. A relaunch that has to stop this process mid-turn fails the
@@ -1078,8 +1293,8 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
             rolled_over_at = time.time()
             extra = [*carry_over(project_id), *extra]
         prompt = build_turn_prompt(turn, project, scoped, extra)
-        (reply, actions, notes, _gates), parse_notes = _ask_model(
-            prompt, state, project_id, tool_fence(project_id, snapshot), CHANNEL_WEB, started_at, fresh=fresh
+        (reply, actions, notes, gates), parse_notes = _ask_model(
+            prompt, state, project_id, tool_fence(project_id, snapshot), CHANNEL_WEB, started_at, fresh=fresh, farmd_url=farmd_url, reads=True
         )
     except Exception as exc:
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
@@ -1088,16 +1303,20 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
     dropped: list[str] = []
     if turn["source"] == "handoff":
         dropped += [f"(dropped {a['type']} — a hand-off turn runs no action)" for a in actions]
-        actions = []
-    else:
-        dropped += [f"(dropped {a['type']} for {a['item_id']} — it needs WhatsApp)" for a in actions if a["type"] in WHATSAPP_ACTIONS]
-        actions = [a for a in actions if a["type"] not in WHATSAPP_ACTIONS]
-    actions, _, outside = concierge_routing.filter_to_items(actions, [], {it["id"] for it in scoped["items"]})
+        actions, gates = [], []
+    actions, gates, outside = concierge_routing.filter_to_items(actions, gates, {it["id"] for it in scoped["items"]})
+    proposals, unproposed = build_proposals([a for a in actions if a["type"] in PROPOSED_ACTIONS], gates, scoped)
     for note in parse_notes:
         log(f"turn {turn_id}: parser note — {note}")
-    results, set_id = _run_actions(actions, base_url, farmd_url, snapshot=snapshot, project_id=project_id, turn_id=turn_id)
+    results: list[str] = []
+    set_id = None
+    for action in [a for a in actions if a["type"] == "propose_change_set"]:
+        lines, set_id = _propose_change_set(
+            farmd_url, project_id, action, turn_id, snapshot, credential=("x-farm-agent-secret", config.FARM_AGENT_SECRET)
+        )
+        results += lines
     project_agent_inbox.finish(
-        project_id, turn_id, reply, results + refusals + notes + dropped + outside + parse_notes, set_id, rolled_over_at
+        project_id, turn_id, reply, results + refusals + notes + dropped + outside + unproposed + parse_notes, set_id, rolled_over_at, proposals
     )
 
 
@@ -1176,27 +1395,16 @@ def poll_messages_once(
         log(f"processing {msg.msg_id} from {normalize_jid(msg.sender_jid)}: {msg.text[:80]!r}")
         process_message(msg, transport, state, base_url, farmd_url)
         handled += 1
-    return handled + poll_inbox_once(state, base_url, farmd_url)
+    return handled
 
 
-def poll_turns_once(transport: Transport | None, state: ConciergeState) -> None:
-    """One pass of the agent loop. HZ-1053: with WhatsApp off (no transport)
-    only the Agent screen's inbox is served; WhatsApp is never polled."""
-    if transport is None:
-        try:
-            poll_inbox_once(state)
-        except Exception as exc:
-            log(f"project agent inbox error: {exc}")
-        return
+def poll_turns_once(transport: Transport, state: ConciergeState) -> None:
+    """One pass of the concierge loop: WhatsApp only. HZ-1055: the Agent
+    screen's turns are the web project agent's (farm/project_agent.py)."""
     try:
         poll_messages_once(transport, state)
     except TransportError as exc:
         log(f"transport error (bridge down or re-pair needed?): {exc}")
-        # HZ-992: the Agent screen's turns do not wait on the bridge.
-        try:
-            poll_inbox_once(state)
-        except Exception as inbox_exc:
-            log(f"project agent inbox error: {inbox_exc}")
     except Exception as exc:
         log(f"poll error: {exc}")
 
@@ -1235,23 +1443,20 @@ def main() -> None:
         log(f"dropped from this process's environment before running any model: {', '.join(dropped)}")
 
     ensure_dirs()
+    # HZ-1055: WhatsApp only. farmd launches this process with WhatsApp on;
+    # the Agent screen's turns are farm/project_agent.py's either way.
+    if not config.FARM_WA_ENABLED:
+        raise SystemExit("FARM_WA_ENABLED is off — the concierge serves WhatsApp only (the Agent screen runs farm.project_agent)")
+    if not config.FARM_WA_ALLOWED_JIDS:
+        # Deny-all would just burn polls; refuse to start so the
+        # misconfiguration is visible in the tmux pane and the log.
+        raise SystemExit("FARM_WA_ALLOWED_JIDS is empty — set the allowlist before enabling the concierge")
+    transport = make_transport()
     # HZ-1056: what this process loaded, for farmd to compare with the
     # checkout when a deploy restarts it.
-    started_at = time.time()
-    RUNNING["commit"] = agent_version.repo_head()
-    loaded = agent_version.fingerprint(files=(ROLE_PATH,))
-    agent_version.write_version(RUNNING["commit"], loaded, started_at)
-    # HZ-1053: this process is the project agent; WhatsApp is an optional
-    # adapter on it. Off, it serves the Agent screen's turns only.
-    transport: Transport | None = None
-    if config.FARM_WA_ENABLED:
-        if not config.FARM_WA_ALLOWED_JIDS:
-            # Deny-all would just burn polls; refuse to start so the
-            # misconfiguration is visible in the tmux pane and the log.
-            raise SystemExit("FARM_WA_ALLOWED_JIDS is empty — set the allowlist before enabling the concierge")
-        transport = make_transport()
-    else:
-        log("WhatsApp off — serving Agent-screen turns only")
+    RUNNING["key"] = agent_version.WHATSAPP
+    loaded = agent_version.Loaded(agent_version.WHATSAPP, files=(ROLE_PATH,))
+    RUNNING["commit"] = loaded.commit
     migrated = migrate_legacy_state(slugify(args.legacy_slug) if args.legacy_slug else "")
     if migrated:
         log(f"copied legacy concierge state from '{args.legacy_slug}': {', '.join(p.name for p in migrated)}")
@@ -1266,12 +1471,7 @@ def main() -> None:
             log("drained for a code update — exiting; farmd relaunches the agent on the new code")
             return 0
         poll_turns_once(transport, state)
-        # A module imported since the last pass is added; one already
-        # recorded is never re-read (agent_version.fingerprint).
-        seen = agent_version.fingerprint(loaded, started_at)
-        if seen != loaded:
-            loaded = seen
-            agent_version.write_version(RUNNING["commit"], loaded, started_at)
+        loaded.refresh()
         if args.once:
             return
         time.sleep(config.FARM_WA_POLL_S)

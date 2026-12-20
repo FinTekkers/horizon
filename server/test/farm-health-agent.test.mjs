@@ -1,7 +1,8 @@
 // HZ-1056 metric 4 (API): GET /api/admin/farm-health carries the project
 // agent's effective commit and whether it matches the deployed commit.
 //   - farmd's agent block reaches the body as {state, commit, startedCommit,
-//     deployedCommit, match, whatsapp, drainStartedAt, drainLimitS};
+//     deployedCommit, match, whatsapp, drainStartedAt, drainLimitS}, where
+//     whatsapp is the WhatsApp concierge's own process (HZ-1055) or null;
 //   - match is true only for a current agent on the deployed commit, never
 //     while it drains, and is re-checked rather than trusted;
 //   - with farmd down, or an older farmd with no agent key, agent is null;
@@ -65,7 +66,7 @@ const farmdAgent = (over = {}) => ({
   started_commit: OLDER,
   deployed_commit: DEPLOYED,
   match: true,
-  whatsapp: false,
+  whatsapp: null,
   drain_started_at: null,
   drain_limit_s: 600,
   command: SECRET,
@@ -89,7 +90,7 @@ test('an agent kept on unchanged code reads the deployed commit and matches', as
     startedCommit: OLDER,
     deployedCommit: DEPLOYED,
     match: true,
-    whatsapp: false,
+    whatsapp: null,
     drainStartedAt: null,
     drainLimitS: 600,
   })
@@ -107,6 +108,16 @@ test('an agent behind the deploy, or draining, does not match', async () => {
   // A match flag farmd got wrong is not passed on.
   assert.equal((await bodyFor(farmdAgent({ commit: OLDER, match: true }))).agent.match, false)
   assert.equal((await bodyFor(farmdAgent({ state: 'draining', match: true }))).agent.match, false)
+})
+
+test('the WhatsApp concierge is its own process, with its own commit and match', async () => {
+  const concierge = { state: 'draining', pid: PID + 1, commit: OLDER, started_commit: OLDER, deployed_commit: DEPLOYED, match: true, command: SECRET }
+  const { agent } = await bodyFor(farmdAgent({ whatsapp: concierge }))
+  assert.equal(agent.match, true, 'the web agent matches on its own')
+  assert.deepEqual(agent.whatsapp, { state: 'draining', commit: OLDER, startedCommit: OLDER, deployedCommit: DEPLOYED, match: false })
+  const current = (await bodyFor(farmdAgent({ whatsapp: { ...concierge, state: 'current', commit: DEPLOYED } }))).agent
+  assert.equal(current.whatsapp.match, true)
+  assert.equal((await bodyFor(farmdAgent({ whatsapp: { state: SECRET } }))).agent.whatsapp, null)
 })
 
 test('farmd down, an older farmd with no agent key, or a malformed block reads null', async () => {

@@ -95,6 +95,7 @@ import * as planRevision from './planRevision.js'
 import * as planChangeSet from './planChangeSet.js'
 import * as changeSetApproval from './changeSetApproval.js'
 import * as projectAgent from './projectAgent.js'
+import * as agentReads from './agentReads.js'
 import { applyChangeSet, checkSet, previewChangeSet } from './changeSetApply.js'
 import * as screenshots from './screenshots.js'
 import { fileHeld, filedMap, holdPlan, outsideScope } from './planFiling.js'
@@ -547,6 +548,26 @@ function requireAdmin(request, reply) {
 function actorOf(request) {
   if (request.auth?.via === 'token') return `${request.user.name} (token: ${request.auth.tokenName})`
   return request.user.name
+}
+
+// HZ-1055: an Agent-screen proposal's basis. A click sends the item's
+// updated_at as the agent saw it; /priority and /feedback refuse it 409
+// item_changed, writing nothing, when the item has changed since. Absent, or
+// an unknown item (the route's own 404 follows), it never refuses. The check
+// and the write run in one synchronous handler, so nothing lands in between.
+const IF_UPDATED_AT = { type: 'string', minLength: 1, maxLength: 64 }
+function itemChangedSince(id, ifUpdatedAt) {
+  if (ifUpdatedAt === undefined) return false
+  const item = store.getItem(id)
+  return !!item && item.updated_at !== ifUpdatedAt
+}
+// A successful write that sent ifUpdatedAt answers with the item's updated_at
+// after it, so the Agent screen can rebase the same reply's other proposals
+// for that item on its own click — and only on that. Callers that send no
+// basis keep the route's response exactly as before.
+function withUpdatedAt(id, ifUpdatedAt, result) {
+  if (ifUpdatedAt === undefined || result.error) return result
+  return { ...result, updatedAt: store.getItem(id)?.updated_at ?? null }
 }
 
 // HZ-786: the WhatsApp caller ladder — 503 with no WA_APPROVAL_SECRET on this
@@ -3383,6 +3404,7 @@ export function buildApp({
           properties: {
             message: { type: 'string', minLength: 1, maxLength: 2000 },
             target: { type: 'string', maxLength: 40 },
+            ifUpdatedAt: IF_UPDATED_AT,
           },
         },
         response: { 200: OK_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 410: ERROR_OBJECT },
@@ -3390,7 +3412,8 @@ export function buildApp({
     },
     (request, reply) => {
       const { id } = request.params
-      const { message, target = '' } = request.body
+      const { message, target = '', ifUpdatedAt } = request.body
+      if (itemChangedSince(id, ifUpdatedAt)) return reply.code(409).send({ error: 'item_changed' })
       // The view, not the raw row: it carries activeRun.
       const item = store.itemViewById(id)
       const running =
@@ -3403,9 +3426,9 @@ export function buildApp({
         !item.paused &&
         item.activeRun?.step_index === item.cursor
       if (running) return sendRetired(reply)
-      const result = store.addFeedback(id, { message, target, source: 'ui' })
+      const result = store.addFeedback(id, { message, target, source: 'ui', actor: actorOf(request) })
       if (!result.error) mirrorFeedback(id, item, message, 'Human')
-      return send(reply, result)
+      return send(reply, withUpdatedAt(id, ifUpdatedAt, result))
     },
   )
 
@@ -3862,7 +3885,8 @@ export function buildApp({
   )
 
   // Reprioritize from the UI (the concierge uses priority-via-whatsapp below).
-  // Bad enum values 400 at the schema layer.
+  // Bad enum values 400 at the schema layer. HZ-1055: the event names the
+  // session user, and a stale ifUpdatedAt is refused before the write.
   fastify.post(
     '/api/items/:id/priority',
     {
@@ -3872,12 +3896,16 @@ export function buildApp({
         body: {
           type: 'object',
           required: ['priority'],
-          properties: { priority: { type: 'string', enum: PRIORITIES } },
+          properties: { priority: { type: 'string', enum: PRIORITIES }, ifUpdatedAt: IF_UPDATED_AT },
         },
         response: { 200: OK_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT },
       },
     },
-    (request, reply) => send(reply, applyPriority(request.params.id, request.body.priority)),
+    (request, reply) => {
+      const { id } = request.params
+      if (itemChangedSince(id, request.body.ifUpdatedAt)) return reply.code(409).send({ error: 'item_changed' })
+      return send(reply, withUpdatedAt(id, request.body.ifUpdatedAt, applyPriority(id, request.body.priority, actorOf(request))))
+    },
   )
 
   // HZ-790: the WhatsApp concierge's reprioritize. /priority needs a login
@@ -3909,9 +3937,9 @@ export function buildApp({
 
   // The priority write both routes above share: the store, then the GitHub
   // label mirror (best-effort, never blocks).
-  function applyPriority(id, priority) {
+  function applyPriority(id, priority, actor) {
     const item = store.getItem(id)
-    const result = store.setPriority(id, priority)
+    const result = store.setPriority(id, priority, { actor })
     if (!result.error && !result.unchanged && hasGithubIssue(item)) {
       forRepo(item.repo).tracker.setPriorityLabel(item, priority).catch(() => {})
     }
@@ -6870,6 +6898,55 @@ export function buildApp({
     (request, reply) => {
       if (!farmAuthorized(request, reply)) return
       return agentItemDetail(reply, request.params.itemId, null)
+    },
+  )
+  // HZ-1063: the project agent's read-only reads of an item of its project —
+  // attempts, checks, events — and a run's log tail (agentReads.js). Scoped by
+  // the URL's project: another project's, an unowned or a missing item or
+  // run, or a disabled project, is the same 200 empty shape, never a 404.
+  const agentItemParams = {
+    type: 'object',
+    required: ['id', 'itemId'],
+    properties: { id: { type: 'integer', minimum: 1 }, itemId: agentItemIdParam },
+  }
+  const AGENT_ITEM_READS = {
+    attempts: (projectId, itemId) => agentReads.itemAttempts(projectId, itemId),
+    checks: (projectId, itemId) => agentReads.itemChecks(projectId, itemId),
+    events: (projectId, itemId) => agentReads.itemEvents(projectId, itemId),
+  }
+  for (const [name, read] of Object.entries(AGENT_ITEM_READS)) {
+    fastify.get(
+      `/api/farm/projects/:id/items/:itemId/${name}`,
+      { config: { scope: 'farm' }, schema: { params: agentItemParams } },
+      async (request, reply) => {
+        if (!farmAuthorized(request, reply)) return
+        return read(request.params.id, request.params.itemId)
+      },
+    )
+  }
+  fastify.get(
+    '/api/farm/projects/:id/runs/:runId/log-tail',
+    {
+      config: { scope: 'farm' },
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id', 'runId'],
+          properties: { id: { type: 'integer', minimum: 1 }, runId: { type: 'integer', minimum: 1 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!farmAuthorized(request, reply)) return
+      const { id, runId } = request.params
+      try {
+        return await agentReads.runLogTail(id, runId, async (run) => {
+          if (!FARM_URL) throw new Error('farm unavailable')
+          return orchestrator.fetchRunLogTail(run, agentReads.LOG_TAIL_FETCH_BYTES)
+        })
+      } catch {
+        return reply.code(503).send({ error: 'farm unavailable' })
+      }
     },
   )
   fastify.post(

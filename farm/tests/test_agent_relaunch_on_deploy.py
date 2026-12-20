@@ -1,5 +1,9 @@
 """HZ-1056: a deploy that changes the agent's code relaunches the agent.
 
+The agent here is the web project agent (farm-agent-_shared, HZ-1055), the
+one that answers the Agent screen. The WhatsApp concierge follows the same
+rule through the same farmd code; test_agent_version.py covers its guards.
+
 Each test runs a real farmd subprocess, and the real agent it launches,
 against real tmux (a private socket, never the host's server), in its own
 FARM_HOME, from a throwaway git checkout of farm/ and domain/. A deploy is
@@ -45,7 +49,7 @@ pytestmark = pytest.mark.real_tmux
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROJECT = {"id": 1, "name": "FinTekkers"}
 SNAPSHOT = {"projects": [{"id": 1, "name": "FinTekkers", "enabled": True, "repos": []}], "items": []}
-SESSION = "farm-concierge-_shared"
+SESSION = "farm-agent-_shared"
 AGENT_MODULE = "farm/concierge_routing.py"
 SECRET = {"x-farm-secret": config.SHARED_SECRET}
 DRAIN_KILLED_ERROR = "No reply: the agent restarted for a deploy before this turn finished"
@@ -248,7 +252,7 @@ class Farm:
 
     def version(self) -> dict | None:
         try:
-            return json.loads((self.home / "state" / "concierge" / "version.json").read_text())
+            return json.loads((self.home / "state" / "agent-code" / "agent-version.json").read_text())
         except (OSError, ValueError):
             return None
 
@@ -262,7 +266,7 @@ class Farm:
 
     @property
     def drain_file(self) -> Path:
-        return self.home / "state" / "concierge" / "drain"
+        return self.home / "state" / "agent-code" / "agent-drain"
 
     def model_calls(self) -> list[dict]:
         try:

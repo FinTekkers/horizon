@@ -150,7 +150,7 @@ const deps = {
         started_commit: SECRET,
         deployed_commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6',
         match: true,
-        whatsapp: true,
+        whatsapp: { state: 'current', pid: 4546, commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6', started_commit: null, deployed_commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6', match: true, command: SECRET },
         drain_started_at: null,
         drain_limit_s: 600,
         command: SECRET,
@@ -287,7 +287,16 @@ const SHAPE = {
   // HZ-1023: a list of strings.
   provider: { notes: null },
   // HZ-1056
-  agent: ['commit', 'deployedCommit', 'drainLimitS', 'drainStartedAt', 'match', 'startedCommit', 'state', 'whatsapp'],
+  agent: {
+    commit: null,
+    deployedCommit: null,
+    drainLimitS: null,
+    drainStartedAt: null,
+    match: null,
+    startedCommit: null,
+    state: null,
+    whatsapp: ['commit', 'deployedCommit', 'match', 'startedCommit', 'state'],
+  },
 }
 
 // Walks the body against SHAPE: an object's keys must equal the allowlist

@@ -923,7 +923,7 @@ export async function getFarmHealth() {
       startedCommit: 'a41c9e2d4f6b8a0c2e4d6f8b0a2c4e6d8f0b2a4c',
       deployedCommit: '7f3d1b0c2e4a6b8d0f1e3c5a7b9d2f4e6a8c0b1d',
       match: true,
-      whatsapp: false,
+      whatsapp: null,
       drainStartedAt: null,
       drainLimitS: 600,
     },
@@ -1147,6 +1147,15 @@ export async function startNewAgentConversation() {
 
 export async function getAgentHistory() {
   return { turns: [], resets: [] }
+}
+
+// HZ-1055: mock mode has no turn, so no proposal is ever clicked.
+export async function setItemPriority() {
+  throw new Error('Proposed actions are read-only in mock mode — run the server to act on one')
+}
+
+export async function sendItemFeedback() {
+  throw new Error('Proposed actions are read-only in mock mode — run the server to act on one')
 }
 
 // HZ-509: mock mode has no published screenshots, so no panel shows.

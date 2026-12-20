@@ -1,19 +1,23 @@
-"""HZ-1056: which code the project agent runs, and farmd's request that it stop.
+"""HZ-1056: which code each agent process runs, and farmd's request that it stop.
 
-Every deploy restarts farmd, but KillMode=process leaves the agent's tmux
-session (farm-concierge-_shared) running on the code it loaded. So the agent
-records what it loaded, and farmd compares that with the checkout when it
-boots:
+Every deploy restarts farmd, but KillMode=process leaves the agents' tmux
+sessions running on the code they loaded: the web project agent
+(farm-agent-_shared, HZ-1055) and, with WhatsApp on, the WhatsApp concierge
+(farm-concierge-_shared). So each records what it loaded, and farmd compares
+that with the checkout when it boots. Each process has its own key (WEB,
+WHATSAPP) and its own two files:
 
-  version.json  written by the agent: {pid, commit, started_at, fingerprint}.
-                The fingerprint maps every repo module the agent has imported
-                to the sha256 it loaded.
-  drain         written by farmd: {pid, requested_at}. The agent with that
+  <key>-version.json  written by the agent: {pid, commit, started_at,
+                fingerprint, secret_sha256}. The fingerprint maps every repo
+                module the agent has imported to the sha256 it loaded.
+                secret_sha256 is the web agent's FARM_AGENT_SECRET, hashed —
+                never the value — so a farmd that keeps it can still check it.
+  <key>-drain   written by farmd: {pid, requested_at}. The agent with that
                 pid finishes its current turn, claims no new one, and exits.
                 farmd then launches the agent on the new code.
 
-Both live in STATE_DIR/concierge. This module owns their formats; the agent
-and farmd only call it.
+Both live in STATE_DIR/agent-code. This module owns their formats; the
+agents and farmd only call it.
 """
 
 import hashlib
@@ -26,15 +30,17 @@ from pathlib import Path
 
 from .config import STATE_DIR
 
-AGENT_DIR = STATE_DIR / "concierge"
-VERSION_FILE = AGENT_DIR / "version.json"
-DRAIN_FILE = AGENT_DIR / "drain"
+AGENT_DIR = STATE_DIR / "agent-code"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # The agent's state as /farm/status reports it, and Farm health reads it.
 STATE_CURRENT = "current"
 STATE_DRAINING = "draining"
 STATE_NOT_RUNNING = "not_running"
+
+# Each agent process's key: the web project agent and the WhatsApp concierge.
+WEB = "agent"
+WHATSAPP = "concierge"
 
 # The hash of a module first imported after its file changed on disk: the
 # agent may have loaded code it never started on, so it never matches.
@@ -114,33 +120,73 @@ def _read_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def write_version(commit: str | None, fp: dict, started_at: float) -> None:
-    _write_json(VERSION_FILE, {"pid": os.getpid(), "commit": commit, "started_at": started_at, "fingerprint": fp})
+def version_file(key: str) -> Path:
+    return AGENT_DIR / f"{key}-version.json"
 
 
-def read_version() -> dict | None:
+def drain_file(key: str) -> Path:
+    return AGENT_DIR / f"{key}-drain"
+
+
+def secret_digest(secret: str) -> str | None:
+    """sha256 of an agent's credential, so farmd can check it with no copy
+    of the value on disk. None for no credential."""
+    return hashlib.sha256(secret.encode()).hexdigest() if secret else None
+
+
+def write_version(key: str, commit: str | None, fp: dict, started_at: float, secret_sha256: str | None = None) -> None:
+    _write_json(
+        version_file(key),
+        {"pid": os.getpid(), "commit": commit, "started_at": started_at, "fingerprint": fp, "secret_sha256": secret_sha256},
+    )
+
+
+def read_version(key: str) -> dict | None:
     """The agent's record, or None if it is missing or malformed."""
-    data = _read_json(VERSION_FILE)
+    data = _read_json(version_file(key))
     if data is None or not isinstance(data.get("pid"), int) or not isinstance(data.get("fingerprint"), dict):
         return None
     return data
 
 
-def request_drain(pid: int | None) -> None:
+def request_drain(key: str, pid: int | None) -> None:
     """Asks the agent with this pid to finish its turn and exit. An agent
     from before HZ-1056 (pid None) never reads it; farmd's limit ends it."""
-    _write_json(DRAIN_FILE, {"pid": pid, "requested_at": time.time()})
+    _write_json(drain_file(key), {"pid": pid, "requested_at": time.time()})
 
 
-def drain_requested(pid: int) -> bool:
-    """True only when the drain file names this pid, so an agent launched
-    after a drain never exits on a file left behind."""
-    data = _read_json(DRAIN_FILE)
+def drain_requested(key: str, pid: int) -> bool:
+    """True only when the key's drain file names this pid, so an agent
+    launched after a drain never exits on a file left behind."""
+    data = _read_json(drain_file(key))
     return data is not None and data.get("pid") == pid
 
 
-def clear_drain() -> None:
-    DRAIN_FILE.unlink(missing_ok=True)
+def clear_drain(key: str) -> None:
+    drain_file(key).unlink(missing_ok=True)
+
+
+class Loaded:
+    """What one agent process loaded: written to its version record at start,
+    and again when refresh() finds a module imported since."""
+
+    def __init__(self, key: str, files=(), secret: str = ""):
+        self.key = key
+        self.started_at = time.time()
+        self.commit = repo_head()
+        self.secret_sha256 = secret_digest(secret)
+        self.fp = fingerprint(files=files)
+        self._write()
+
+    def refresh(self) -> None:
+        # A path already recorded is never re-read (fingerprint()).
+        seen = fingerprint(self.fp, self.started_at)
+        if seen != self.fp:
+            self.fp = seen
+            self._write()
+
+    def _write(self) -> None:
+        write_version(self.key, self.commit, self.fp, self.started_at, self.secret_sha256)
 
 
 def _read_text(path: Path) -> str | None:

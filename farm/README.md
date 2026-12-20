@@ -252,31 +252,36 @@ executor and every test above the transport carry over unchanged.
 
 ### Deploys relaunch the agent (HZ-1056)
 
-Every deploy restarts farmd, but `KillMode=process` leaves the agent's
-`farm-concierge-_shared` session running on the code it loaded. So the agent
-writes `$FARM_HOME/state/concierge/version.json` at start-up — its pid, the
-commit it started on, and the sha256 of every repo module it imported — and
-farmd compares those hashes with the checkout when it boots:
+Every deploy restarts farmd, but `KillMode=process` leaves the agents' tmux
+sessions running on the code they loaded: the web project agent
+(`farm-agent-_shared`) and, with WhatsApp on, the WhatsApp concierge
+(`farm-concierge-_shared`). Each follows the same rule. At start-up it writes
+`$FARM_HOME/state/agent-code/<key>-version.json` (`agent` or `concierge`) —
+its pid, the commit it started on, and the sha256 of every repo module it
+imported — and farmd compares those hashes with the checkout when it boots:
 
-- **Unchanged:** the agent keeps its pid. Farm health shows it on the
+- **Unchanged:** the process keeps its pid. Farm health shows it on the
   deployed commit (`commit` is the deployed one; `started_commit` stays).
-- **Changed:** farmd writes `state/concierge/drain` naming the agent's pid.
-  The agent finishes its current turn, claims no new WhatsApp message or
+  The web agent also records its `FARM_AGENT_SECRET` hashed (never the
+  value); farmd keeps accepting that older boot's credential from it until
+  it is relaunched, so it can still propose change sets.
+- **Changed:** farmd writes `state/agent-code/<key>-drain` naming its pid.
+  It finishes its current turn, claims no new WhatsApp message or
   Agent-screen turn, and exits; farmd relaunches it at once. Turns queued
   meanwhile stay pending and run on the new code.
-- **Past `FARM_AGENT_DRAIN_LIMIT_S`:** farmd kills the agent's process tree
-  (its model call too) and only that session, fails the turns that agent
-  had claimed, and relaunches. A failed turn never runs again. A WhatsApp
-  message being handled at that moment gets no reply (it is already
-  claimed); farmd logs the stop.
+- **Past `FARM_AGENT_DRAIN_LIMIT_S`:** farmd kills that session's process
+  tree (its model call too) and only that session, fails the turns that
+  process had claimed, and relaunches. A failed turn never runs again. A
+  WhatsApp message being handled at that moment gets no reply (it is
+  already claimed); farmd logs the stop.
 
 The two 600 s limits overlap: an Agent-screen turn already reads failed to
 the owner once `PENDING_LIMIT_S` (600 s from when it was queued) passes, so
 a turn that runs into the drain limit has usually shown as failed already.
 
-**First deploy of HZ-1056:** the agent running then predates it — no
-`version.json`, and it never reads `drain` — so farmd waits out the whole
-limit once and then stops it. Ship it in a quiet period with
+**First deploy of HZ-1056:** the agents running then predate it — no
+version record, and they never read a drain file — so farmd waits out the
+whole limit once and then stops them. Ship it in a quiet period with
 `FARM_AGENT_DRAIN_LIMIT_S=60` in `/etc/horizon/farm.env` for that deploy.
 
 ## Guardrail checks (implement step)

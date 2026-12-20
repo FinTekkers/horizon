@@ -707,23 +707,27 @@ export function FeaturesCard({ features }) {
 }
 
 // HZ-1056: which code the project agent runs, from the approved design
-// canvas. The web agent and the WhatsApp adapter are one process, so they
-// share a commit and relaunch together; WhatsApp off reads Off, not a fault.
+// canvas. The web agent and, with WhatsApp on, the WhatsApp concierge are two
+// processes (HZ-1055) that relaunch by the same rule, so each row has its own
+// commit and Match; WhatsApp off reads Off, not a fault.
 const AGENT_BADGES = {
   match: ['green', 'On the deployed commit'],
   behind: ['red', 'Stale'],
-  draining: ['amber', 'Relaunch pending'],
   not_running: ['red', 'Not running'],
+  draining: ['amber', 'Relaunch pending'],
 }
+// The card's badge is its worst row's, in this order.
+const AGENT_KINDS = Object.keys(AGENT_BADGES)
 const shortSha = (sha) => (typeof sha === 'string' && sha ? sha.slice(0, 7) : '—')
+const processKind = (p) => (p.state === 'draining' ? 'draining' : p.state === 'not_running' ? 'not_running' : p.match ? 'match' : 'behind')
 
 function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-function AgentProcess({ name, agent, kind, off, adapter }) {
-  if (off) {
+function AgentProcess({ name, proc }) {
+  if (!proc) {
     return (
       <div className="farm-health__agent-proc">
         <span className="farm-health__agent-proc-name">
@@ -737,9 +741,10 @@ function AgentProcess({ name, agent, kind, off, adapter }) {
       </div>
     )
   }
+  const kind = processKind(proc)
   const running = kind !== 'not_running'
   const tone = !running || kind === 'behind' ? 'red' : kind === 'draining' ? 'amber' : 'green'
-  const sameCode = !adapter && kind === 'match' && agent.startedCommit && agent.startedCommit !== agent.commit
+  const sameCode = kind === 'match' && proc.startedCommit && proc.startedCommit !== proc.commit
   return (
     <div className="farm-health__agent-proc">
       <span className="farm-health__agent-proc-name">
@@ -748,8 +753,8 @@ function AgentProcess({ name, agent, kind, off, adapter }) {
       </span>
       {running ? (
         <span>
-          Running <code>{shortSha(agent.commit)}</code>{' '}
-          <span className={`farm-health__tag farm-health__tag--${agent.match ? 'green' : 'red'}`}>{agent.match ? 'Match' : 'No match'}</span>
+          Running <code>{shortSha(proc.commit)}</code>{' '}
+          <span className={`farm-health__tag farm-health__tag--${proc.match ? 'green' : 'red'}`}>{proc.match ? 'Match' : 'No match'}</span>
         </span>
       ) : (
         <span>
@@ -758,18 +763,20 @@ function AgentProcess({ name, agent, kind, off, adapter }) {
       )}
       {sameCode && (
         <span className="farm-health__agent-proc-meta">
-          Same agent code as <code>{shortSha(agent.commit)}</code> · started on <code>{shortSha(agent.startedCommit)}</code>
+          Same agent code as <code>{shortSha(proc.commit)}</code> · started on <code>{shortSha(proc.startedCommit)}</code>
         </span>
       )}
-      {adapter && running && <span className="farm-health__agent-proc-meta">Same process; relaunches with the web agent</span>}
-      {!adapter && kind === 'draining' && <span className="farm-health__agent-proc-meta">Taking no new turns</span>}
+      {kind === 'draining' && <span className="farm-health__agent-proc-meta">Taking no new turns</span>}
     </div>
   )
 }
 
 export function AgentCard({ agent, now }) {
   if (!agent) return null
-  const kind = agent.state === 'draining' ? 'draining' : agent.state === 'not_running' ? 'not_running' : agent.match ? 'match' : 'behind'
+  const kind = [agent, agent.whatsapp]
+    .filter(Boolean)
+    .map(processKind)
+    .reduce((worst, k) => (AGENT_KINDS.indexOf(k) > AGENT_KINDS.indexOf(worst) ? k : worst), 'match')
   const [tone, label] = AGENT_BADGES[kind]
   const limit = agent.drainLimitS
   const drained = agent.drainStartedAt ? (now - Date.parse(agent.drainStartedAt)) / 1000 : null
@@ -803,8 +810,8 @@ export function AgentCard({ agent, now }) {
         />
       )}
       <div className="farm-health__agent-procs">
-        <AgentProcess name="Web agent" agent={agent} kind={kind} />
-        <AgentProcess name="WhatsApp adapter" agent={agent} kind={kind} off={!agent.whatsapp} adapter />
+        <AgentProcess name="Web agent" proc={agent} />
+        <AgentProcess name="WhatsApp adapter" proc={agent.whatsapp} />
       </div>
       <p className="farm-health__foot">
         {limit != null && `Drain limit ${limit >= 60 ? `${Math.round(limit / 60)} min` : `${limit} s`}. `}A deploy that changes no agent code leaves the

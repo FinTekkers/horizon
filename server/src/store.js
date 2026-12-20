@@ -2878,7 +2878,7 @@ export function itemStepOutputs(id, viewer = null) {
 // listItems with stepOutputs took 3.2 s and made 58 MB, and blocked the one
 // server process while it ran. Detail for a named item is the per-item route.
 const selectAgentItems = db.prepare(
-  'SELECT id, title, priority, kind, cursor, project_id, pr, pr_mergeable, paused, abandoned_at FROM work_item ORDER BY id',
+  'SELECT id, title, priority, kind, cursor, project_id, pr, pr_mergeable, paused, abandoned_at, updated_at FROM work_item ORDER BY id',
 )
 export function listAgentItems() {
   const inScope = scopeFilter('enabled')
@@ -2898,6 +2898,9 @@ export function listAgentItems() {
       // itemView's activeRun, without withRunState: the concierge only asks
       // whether a run is active. One indexed lookup per open item only.
       activeRun: selectActiveRun.get(row.id) || null,
+      // HZ-1055: the basis of a web turn's proposed action — the owner's
+      // click sends it back as ifUpdatedAt, and a changed item refuses it.
+      updatedAt: row.updated_at,
     }))
 }
 
@@ -3478,6 +3481,11 @@ function forwardedReview(row) {
     attempt: run?.attempt ?? null,
     artifact: run ? run.artifact || run.output || null : null,
   }
+}
+
+// HZ-1063: an item's latest 20 events, newest first (the item view's list).
+export function itemEvents(itemId) {
+  return selectEvents.all(itemId)
 }
 
 export function getItem(id) {
@@ -4384,7 +4392,10 @@ export function setPersona(id, agent, persona) {
 // is domain/priorities.json's; its one caller (the POST /api/items/:id/priority
 // body enum in app.js) now reads the binding directly, so there is no re-export
 // to keep in step.
-export function setPriority(id, priority) {
+//
+// HZ-1055: `actor` names who set it in the event log — the session user from
+// /priority; without one the event says 'You', as the WhatsApp route's does.
+export function setPriority(id, priority, { actor = 'You' } = {}) {
   const it = getItem(id)
   if (!it) return { error: 'not_found' }
   if (disabledProject(it)) return { error: 'project_not_active' }
@@ -4396,7 +4407,7 @@ export function setPriority(id, priority) {
 
   db.prepare(`UPDATE work_item SET priority = ?, ${touch} WHERE id = ?`).run(priority, id)
   addEvent(id, {
-    who: 'You',
+    who: actor,
     text: `set the priority to ${priority} (was ${it.priority})`,
     color: '#5E4380',
     initials: 'YOU',
