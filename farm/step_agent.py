@@ -1,6 +1,7 @@
 """Ephemeral step agent: executes exactly one lifecycle step, reports, exits.
 
-Spawned by farmd in tmux session farm-run-<item>-s<step>-a<attempt>. Planning
+Spawned by farmd in tmux session farm-run-<item>-s<step>-a<attempt>[-round]
+(the suffix marks a sub-step run, HZ-1064). Planning
 steps (Ensemble / Eng plan / Architect review / QA) read the workspace when
 one exists and produce a markdown artifact. The implement step works on the
 item's branch in the workspace; the *script* owns git (branch, commit, push)
@@ -95,7 +96,7 @@ from .rules import render_rules_section
 from .vcs.git import step_agent_git as git
 from .vcs.git import deploy_wait_git
 from .vcs.git import step_agent_git_bytes as git_bytes
-from .workspaces import ItemBusy, checkout_detached, default_branch, ensure_item_worktree, ensure_tenant_hub, hub_lock, item_lock, tenant_task_clone_path
+from .workspaces import ItemBusy, checkout_detached, default_branch, ensure_hub, ensure_item_worktree, ensure_tenant_hub, hub_lock, hub_ready, item_lock, tenant_task_clone_path
 
 FARMD = f"http://127.0.0.1:{FARM_PORT}"
 ROLES = Path(__file__).parent / "roles"
@@ -374,6 +375,13 @@ def _is_read_only(kind: str, label: str) -> bool:
 def _reads_bundle(kind: str, label: str) -> bool:
     """HZ-447: whether this step reads the item's repo bundle."""
     return label in BUNDLE_LABELS_BY_KIND.get(kind, frozenset())
+
+
+def _hub_provider(task: dict):
+    """HZ-1103: how this step gets a hub it finds missing — a tenant's run
+    user clones its own (HZ-758), an internal step clones the farm's through
+    workspaces.ensure_hub. Either returns at once when the hub exists."""
+    return ensure_tenant_hub if is_tenant_project(task.get("project")) else ensure_hub
 
 
 def _spawn_field(kind: str, label: str) -> str | None:
@@ -4450,9 +4458,17 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
         try:
             ws = ensure_item_worktree(item["repo"], item["id"])
         except RuntimeError:
-            # Hub not provisioned for this repo (e.g. farm never started
-            # cleanly against it) — same "no workspace" fallback as before.
             ws = None
+        if ws is None and label == IMPLEMENT_LABEL and not hub_ready(item["repo"]):
+            # HZ-1103: no hub yet (ensure_item_worktree already waited out
+            # a clone in flight), and implement cannot run without one — it
+            # clones it. HubCloneFailed propagates and fails the step, naming
+            # the repo only. Other steps keep running with no worktree.
+            _hub_provider(task)(item["repo"])
+            try:
+                ws = ensure_item_worktree(item["repo"], item["id"])
+            except RuntimeError:
+                ws = None
     # HZ-379: a step that waited for its spawned code runs on the deployed
     # commit the server names. Checked out here, before the read-only guard
     # below takes its baseline, so the checkout is never read as a violation.
@@ -4467,7 +4483,7 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
     if label == IMPLEMENT_LABEL:
         if ws is None:
             if item.get("repo"):
-                raise RuntimeError("workspace not provisioned for this repo — restart the farm")
+                raise RuntimeError("workspace not provisioned for this repo")
             return {"summary": "no repository attached — implementation skipped (demo item)"}
         # HZ-930: before prepare_branch, so a host without the pinned copy
         # fails before the branch is touched. None on an unmarked repo, which
@@ -4973,7 +4989,7 @@ def _execute(task: dict, guard: HandoffGuard) -> dict:
             if wants_page:
                 validate = _page_reply_validator(validate)
             if bundle_step:
-                bundle = plan_bundle.build(item["id"], task.get("plan_scope"))
+                bundle = plan_bundle.build(item["id"], task.get("plan_scope"), provision=_hub_provider(task))
                 (allowed_tools, disallowed_tools), cwd = plan_bundle.tool_rules(bundle), str(bundle.root)
                 prompt_extra = _bundle_section(bundle)
                 watch = stack.enter_context(plan_bundle.guard(bundle, effective_provider(provider_override)))

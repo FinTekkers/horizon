@@ -30,6 +30,14 @@ process; this module makes ownership explicit instead.
   sweep_check_orphans() runs next to it on the same tick and stops those by
   where they run instead: the same kinds, in an item or pre-merge workspace
   whose item no task file, active lease or item lock holds.
+- **Temp dir (HZ-1091).** Test suites make temp dirs with mkdtemp(tmpdir())
+  and never remove them: on 19 Dec 2026 /tmp gained ~10,600 entries a day.
+  run_checks() runs its commands with TMPDIR/TMP/TEMP set to a fresh
+  /tmp/horizon-chk-tmp-* dir of the run's own (run_tmp_scope()), and removes
+  it when the run ends, after the reap. Its marker names this farm's RUNS_DIR
+  and the owner, as a lease does. farmd's sweep removes such a dir only when
+  its marker names this RUNS_DIR and its owner is gone (or its run's lease
+  says the run ended) — never one without a marker, never another farm's.
 
 Ownership is the tag plus a lease in *this* farm's RUNS_DIR, never a name or
 a port. A tag with no lease here (another farm home's run, a test's) is never
@@ -47,11 +55,14 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
+import stat
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterator, MutableMapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,6 +81,12 @@ PLAYWRIGHT_CLI_SCRIPTS = ("/playwright/cli.js", "/@playwright/test/cli.js")
 BROWSER_COMMS = ("headless_shell", "chrome-headless", "chrome", "chromium", "chromium-browse", "chrome_crashpad")
 KINDS = ("capture_worker", "browser", "e2e_server", "playwright_runner")
 KILL_WAIT_S = 2.0
+# HZ-1091: a check run's own temp dir, ROOT/horizon-chk-tmp-*, and its marker.
+RUN_TMP_PREFIX = "horizon-chk-tmp-"
+RUN_TMP_MARKER = ".horizon-run-tmp.json"
+TMP_ENV_KEYS = ("TMPDIR", "TMP", "TEMP")
+# Where run temp dirs are made and swept: None is this process's temp dir.
+RUN_TMP_ROOT: Path | None = None
 
 # Run ids whose lease this process wrote and has not reaped yet.
 _OWNED: set[str] = set()
@@ -359,6 +376,108 @@ def run_scope(
             log(f"run_reaper: could not reap run {run_id} ({type(exc).__name__}: {exc})")
 
 
+# ---- run temp dirs (HZ-1091) ----
+
+
+def _run_tmp_root(root: Path | None) -> Path:
+    if root is not None:
+        return Path(root)
+    return Path(RUN_TMP_ROOT) if RUN_TMP_ROOT is not None else Path(tempfile.gettempdir())
+
+
+class RunTmp:
+    """A run's temp dir and its marker. `path` is None when it could not be
+    made: the run then keeps the temp dir it inherited."""
+
+    def __init__(self, path: Path | None, runs_dir: Path, log: Callable[[str], None]):
+        self.path = path
+        self._runs_dir = runs_dir
+        self._log = log
+
+    def bind(self, run_id: str | None) -> None:
+        """(Re)writes the marker: this farm's RUNS_DIR, this process as the
+        owner, and the run id. Never raises — a dir with no marker is only
+        ever removed by its own run."""
+        if self.path is None:
+            return
+        try:
+            me = procfs.stat(os.getpid())
+            if me is None:
+                raise OSError(f"cannot read /proc/{os.getpid()}/stat")
+            marker = {"runs_dir": str(self._runs_dir), "owner_pid": os.getpid(), "owner_start": me.start, "run_id": run_id}
+            tmp = self.path / f".{RUN_TMP_MARKER}.tmp"
+            tmp.write_text(json.dumps(marker) + "\n", encoding="utf-8")
+            os.replace(tmp, self.path / RUN_TMP_MARKER)
+        except OSError as exc:
+            self._log(f"run_reaper: no marker in {self.path} ({exc}) — if this process dies, the sweep leaves it")
+
+
+def _make_writable(path: Path) -> None:
+    """u+rwx on every folder under `path`, so a read-only one (a test's 0500
+    dir, a tool's cache) can be emptied. Errors are ignored: rmtree reports
+    what is still left."""
+    def add_rwx(p: str) -> None:
+        with suppress(OSError):
+            st = os.lstat(p)
+            if stat.S_ISDIR(st.st_mode):
+                os.chmod(p, stat.S_IMODE(st.st_mode) | stat.S_IRWXU)
+
+    add_rwx(str(path))
+    for dirpath, dirnames, _files in os.walk(path):
+        for name in dirnames:
+            add_rwx(os.path.join(dirpath, name))
+
+
+def remove_run_tmp(path: Path, log: Callable[[str], None] = _stderr) -> bool:
+    """Removes a run temp dir. Never raises: what cannot be removed even after
+    making every folder writable gets one log line. Returns whether it is gone."""
+    try:
+        errors: list[str] = []
+        shutil.rmtree(path, onexc=lambda _fn, _failed, _exc: errors.append(""))
+        if errors and os.path.lexists(path):
+            errors.clear()
+            _make_writable(path)
+            shutil.rmtree(path, onexc=lambda _fn, failed, exc: errors.append(f"{failed}: {exc}"))
+        if errors and os.path.lexists(path):
+            log(f"run_reaper: could not fully remove {path} ({len(errors)} errors, first: {errors[0]})")
+        return not os.path.lexists(path)
+    except Exception as exc:  # noqa: BLE001 — cleanup never changes a run's outcome
+        log(f"run_reaper: could not fully remove {path} ({type(exc).__name__}: {exc})")
+        return False
+
+
+@contextmanager
+def run_tmp_scope(
+    env: MutableMapping[str, str],
+    *,
+    root: Path | None = None,
+    runs_dir: Path | None = None,
+    log: Callable[[str], None] = _stderr,
+) -> Iterator[RunTmp]:
+    """Makes a fresh 0700 dir RUN_TMP_PREFIX* under `root`, marks it as this
+    farm's and this process's, points TMPDIR/TMP/TEMP in `env` (the run's
+    children's environment, never os.environ) at it, and removes it on exit —
+    on return, exception and KeyboardInterrupt alike. Enter it before
+    run_scope(), so the run's processes are reaped before their dir goes.
+
+    When the dir cannot be made, `env` is left as it was and the run goes on."""
+    runs_dir = _runs_dir(runs_dir)
+    try:
+        path = Path(tempfile.mkdtemp(prefix=RUN_TMP_PREFIX, dir=_run_tmp_root(root)))
+    except OSError as exc:
+        log(f"run_reaper: no run temp dir ({exc}) — this run's commands keep the inherited temp dir")
+        yield RunTmp(None, runs_dir, log)
+        return
+    run_tmp = RunTmp(path, runs_dir, log)
+    try:
+        run_tmp.bind(None)
+        for key in TMP_ENV_KEYS:
+            env[key] = str(path)
+        yield run_tmp
+    finally:
+        remove_run_tmp(path, log)
+
+
 # ---- farmd's sweep ----
 
 
@@ -452,6 +571,62 @@ def sweep(*, runs_dir: Path | None = None, grace_s: float = 1.0, log: Callable[[
         if run_id not in left:
             remove_lease(run_id, runs_dir)
     return kills
+
+
+def _run_tmp_marker(path: Path) -> dict | None:
+    try:
+        marker = json.loads((path / RUN_TMP_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return marker if isinstance(marker, dict) else None
+
+
+def _run_tmp_dead(marker: dict, runs_dir: Path) -> bool:
+    """Its owner is gone, or its run's lease says the run has ended. A missing
+    lease means nothing: the marker is written before the run id exists, and a
+    run whose lease write failed still runs."""
+    if not lease_active(marker):
+        return True
+    run_id = marker.get("run_id")
+    lease = read_lease(run_id, runs_dir) if isinstance(run_id, str) else None
+    return bool(lease and lease.get("ended_at"))
+
+
+def sweep_run_tmp(
+    *,
+    root: Path | None = None,
+    runs_dir: Path | None = None,
+    log: Callable[[str], None] = _stderr,
+) -> list[Path]:
+    """Removes the run temp dirs directly under `root` that are this farm's
+    and whose run is over; returns them. Only a real dir named RUN_TMP_PREFIX*,
+    owned by this uid, whose marker names this RUNS_DIR is ever a candidate:
+    no marker, another farm home's marker, a symlink — all left alone."""
+    root = _run_tmp_root(root)
+    runs_dir = _runs_dir(runs_dir)
+    try:
+        names = sorted(os.listdir(root))
+    except OSError as exc:
+        log(f"run_reaper: cannot list {root} ({exc})")
+        return []
+    removed: list[Path] = []
+    for name in names:
+        if not name.startswith(RUN_TMP_PREFIX):
+            continue
+        path = root / name
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            continue
+        marker = _run_tmp_marker(path)
+        if marker is None or marker.get("runs_dir") != str(runs_dir) or not _run_tmp_dead(marker, runs_dir):
+            continue
+        if remove_run_tmp(path, log):
+            removed.append(path)
+            log(f"run_reaper: removed run temp dir {path} (run={marker.get('run_id')})")
+    return removed
 
 
 # ---- metric 5's evidence ----

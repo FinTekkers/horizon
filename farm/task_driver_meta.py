@@ -1,7 +1,7 @@
 """HO-883: the real Task driver: Meta Tasks (GSD), through the `meta` CLI.
 
 TASK_DRIVER=tasks picks it (task_driver.driver_for). It keeps the TaskDriver
-interface and the /api/farm/tasks wire contract that HO-875 pinned. The four
+interface and the /api/farm/tasks wire contract that HO-875 pinned. The five
 driver methods map to these CLI calls, each with `-o json`:
 
     create   meta tasks.task create --title=… --description=- --external-identifier=…
@@ -9,6 +9,7 @@ driver methods map to these CLI calls, each with `-o json`:
     close    meta tasks.task close --task=T<n> --outcome=… --outcome-comment=<summary>
     list     meta tasks.task list --task-is=T<n>,… (one call per 50 Tasks), then
              meta tasks.comment list --task=T<n> for each open Task
+    retitle  meta tasks.task edit --task=T<n> --title=… (HZ-1066: the title only)
 
 The route's close reasons map to the closest `--outcome` values:
 completed -> resolved, not_planned -> unresolved. The summary goes through
@@ -412,6 +413,16 @@ class MetaTasksDriver:
             if json.dumps(self._state, sort_keys=True) != before:
                 self._save()
             return tasks, sorted(comments, key=lambda c: c["id"])
+
+    def retitle(self, repo, number, title):
+        with self._lock:
+            record = self._record(repo, number)
+            # The title flag only: no description, tag or status flag, so the
+            # rest of the Task is never touched.
+            self._call(["tasks.task", "edit", f"--task=T{number}", f"--title={title}"], number=number)
+            record["title"] = title
+            self._save()
+            return {**self._task(number, record, None), "title": title}
 
     def _comments_of(self, number: int) -> list[dict] | None:
         try:

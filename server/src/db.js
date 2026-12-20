@@ -352,7 +352,7 @@ db.exec(`
   -- tree the run tested — "the same commit" for flake detection, since the
   -- implement step tests uncommitted work on an unchanged HEAD. check_run
   -- groups one run_checks() call; attempt 2 is the farm's one rerun. repo is
-  -- always the item row's. Pruned after 90 days (testResults.js).
+  -- always the item row's. Passes kept 30 days, fails and flake evidence 90 (testResults.js).
   CREATE TABLE IF NOT EXISTS test_result (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     repo          TEXT NOT NULL,
@@ -471,10 +471,13 @@ db.exec(`
 // command_patch_json (HO-843): the owner patch in flight — its mode, command
 // index, old and new command text, the patched artifact and its hash, and
 // whether the Run plan check passed. NULL once approved, failed or sent back.
-// autopilot_off (HZ-544): 1 while the issue carries the `autopilot-off` label,
-// written only by the GitHub sync (store.upsertFromGithub) — a cache of the
-// label, like `priority`. 0 for every existing row: no item is off until a
-// sync reads the label.
+// autopilot_off (HZ-544): on a GitHub item, 1 while the issue carries the
+// `autopilot-off` label, written only by the GitHub sync
+// (store.upsertFromGithub) — a cache of the label, like `priority`. 0 for
+// every existing row: no item is off until a sync reads the label. HZ-1049: on
+// a Task-backed (sl) item the row is the state itself — seeded from the Task's
+// labels at filing (store.recordTask), then written only by
+// store.setItemAutopilotOff; no Task sync rewrites it.
 // lane (HZ-435): the lane overlay its issue label selects (domain/steps.json's
 // `lanes`), e.g. 'trivial'. NULL = the kind's full pipeline, so existing rows
 // need no backfill. No CHECK: laneOf() reads an undeclared value as no lane.
@@ -499,6 +502,11 @@ db.exec(`
 // a sync that does not see it yet never clears an agent's flag. All default
 // to "not UI work", so existing rows need no backfill.
 //
+// HZ-1066: title_code_pending is 1 while an issue or Task Horizon filed still
+// waits for its item code in front of its title (trackerTitles.js). Only
+// store.recordFiled sets it; it defaults to 0 with no backfill, so an issue
+// filed earlier or opened by hand is never renamed.
+//
 // HZ-446: the kind constraint, built from ITEM_KINDS like PRIORITY_CHECK is
 // from PRIORITIES. Interpolating is safe because every kind is checked against
 // /^[a-z]+$/ first — a kind that fails it stops the boot, never reaches SQL.
@@ -506,13 +514,15 @@ for (const kind of ITEM_KINDS) {
   if (!/^[a-z]+$/.test(kind)) throw new Error(`db: item kind ${JSON.stringify(kind)} is not lowercase letters only`)
 }
 const KIND_CHECK = `CHECK (kind IN (${ITEM_KINDS.map((kind) => `'${kind}'`).join(',')}))`
-for (const column of ['pr INTEGER', 'pr_url TEXT', 'pr_mergeable INTEGER', 'release_tag TEXT', 'release_url TEXT', 'repo TEXT', 'project_id INTEGER', 'persona TEXT', 'personas_json TEXT', 'review_cycle_count INTEGER NOT NULL DEFAULT 0', 'abandoned_at TEXT', 'abandoned_reason TEXT', 'abandoned_by TEXT', 'notified_step INTEGER', 'last_reviewed_sha TEXT', 'fix_pass INTEGER NOT NULL DEFAULT 0', 'fix_findings_json TEXT', 'forwarded_review_run_id INTEGER', 'forwarded_by TEXT', 'forwarded_sha TEXT', 'rule_block_json TEXT', 'provider_choices_json TEXT', `kind TEXT NOT NULL DEFAULT 'change' ${KIND_CHECK}`, 'approved_plan_hash TEXT', 'lane TEXT', 'paused_at TEXT', 'scope_repos_json TEXT', 'approved_runner TEXT', 'autopilot_off INTEGER NOT NULL DEFAULT 0', 'substeps_json TEXT', 'substep_cursor INTEGER', 'approved_command_hashes_json TEXT', 'approved_frame_hash TEXT', 'command_patch_json TEXT', 'substep_pending_json TEXT', 'ui INTEGER NOT NULL DEFAULT 0', "ui_source TEXT CHECK (ui_source IS NULL OR ui_source IN ('intake','agent','owner','github'))", 'ui_reason TEXT', 'ui_label_seen INTEGER NOT NULL DEFAULT 0']) {
+for (const column of ['pr INTEGER', 'pr_url TEXT', 'pr_mergeable INTEGER', 'release_tag TEXT', 'release_url TEXT', 'repo TEXT', 'project_id INTEGER', 'persona TEXT', 'personas_json TEXT', 'review_cycle_count INTEGER NOT NULL DEFAULT 0', 'abandoned_at TEXT', 'abandoned_reason TEXT', 'abandoned_by TEXT', 'notified_step INTEGER', 'last_reviewed_sha TEXT', 'fix_pass INTEGER NOT NULL DEFAULT 0', 'fix_findings_json TEXT', 'forwarded_review_run_id INTEGER', 'forwarded_by TEXT', 'forwarded_sha TEXT', 'rule_block_json TEXT', 'provider_choices_json TEXT', `kind TEXT NOT NULL DEFAULT 'change' ${KIND_CHECK}`, 'approved_plan_hash TEXT', 'lane TEXT', 'paused_at TEXT', 'scope_repos_json TEXT', 'approved_runner TEXT', 'autopilot_off INTEGER NOT NULL DEFAULT 0', 'substeps_json TEXT', 'substep_cursor INTEGER', 'approved_command_hashes_json TEXT', 'approved_frame_hash TEXT', 'command_patch_json TEXT', 'substep_pending_json TEXT', 'ui INTEGER NOT NULL DEFAULT 0', "ui_source TEXT CHECK (ui_source IS NULL OR ui_source IN ('intake','agent','owner','github'))", 'ui_reason TEXT', 'ui_label_seen INTEGER NOT NULL DEFAULT 0', 'title_code_pending INTEGER NOT NULL DEFAULT 0']) {
   try {
     db.exec(`ALTER TABLE work_item ADD COLUMN ${column}`)
   } catch {
     // column already exists
   }
 }
+// HZ-1066: each poll reads its repo's pending rows (trackerTitles.js).
+db.exec('CREATE INDEX IF NOT EXISTS idx_work_item_title_code_pending ON work_item(repo) WHERE title_code_pending = 1')
 // HZ-446: SQLite cannot widen a CHECK in place, so a work_item whose stored
 // kind CHECK is not KIND_CHECK (a database from before the plan kind) is
 // rebuilt once, by SQLite's 12-step procedure: the new table's DDL is the
@@ -2202,6 +2212,65 @@ db.exec(`
   CREATE TRIGGER IF NOT EXISTS plan_hold_no_delete BEFORE DELETE ON plan_hold
     WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = OLD.plan_id)
     BEGIN SELECT RAISE(ABORT, 'plan_hold is append-only'); END;
+`)
+
+// HZ-1061: the owner's conversation with a project's agent
+// (server/src/projectAgent.js), per project and channel. A turn is one
+// turn_id: its 'owner' row (the owner's text, written once farmd queued it)
+// and at most one outcome row ('reply' or 'failed', text = the reply or the
+// error). Only 'web' is written; 'whatsapp' is accepted for later. Nothing is
+// ever deleted: reads return the newest projectAgent.HISTORY_LIMIT turns.
+// change_set_id is a plain integer, no FK, so the table stays out of the
+// work_item purge chain. Append-only: the triggers refuse every UPDATE, and
+// every DELETE except an account purge's — accountPurge.applyDeletes lists
+// each project it removes in purge_release as 'project:<id>' (the column is
+// named item_id; no item id starts with 'project:').
+db.exec(`
+  CREATE TABLE IF NOT EXISTS project_agent_turn (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id    INTEGER NOT NULL REFERENCES project(id),
+    channel       TEXT    NOT NULL CHECK (channel IN ('web','whatsapp')),
+    turn_id       TEXT    NOT NULL,
+    kind          TEXT    NOT NULL CHECK (kind IN ('owner','reply','failed')),
+    text          TEXT    NOT NULL,
+    notes_json    TEXT    NOT NULL DEFAULT '[]',
+    change_set_id INTEGER,
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_project_agent_turn_owner
+    ON project_agent_turn(project_id, channel, turn_id) WHERE kind = 'owner';
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_project_agent_turn_outcome
+    ON project_agent_turn(project_id, channel, turn_id) WHERE kind <> 'owner';
+  CREATE INDEX IF NOT EXISTS idx_project_agent_turn_thread
+    ON project_agent_turn(project_id, channel, id);
+  CREATE TRIGGER IF NOT EXISTS project_agent_turn_no_update BEFORE UPDATE ON project_agent_turn
+    BEGIN SELECT RAISE(ABORT, 'project_agent_turn is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS project_agent_turn_no_delete BEFORE DELETE ON project_agent_turn
+    WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = 'project:' || OLD.project_id)
+    BEGIN SELECT RAISE(ABORT, 'project_agent_turn is append-only'); END;
+`)
+
+// HZ-1060: each "New conversation" the owner started in a project's thread
+// (server/src/projectAgent.js resetConversation). after_turn_row is the
+// newest project_agent_turn id when it was started: the project's turns with
+// a higher id are the new conversation, the only ones sent to the agent as
+// its history, and the thread shows the marker after the turns at or below
+// it. Append-only and purged with its project, as project_agent_turn.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS project_agent_reset (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id     INTEGER NOT NULL REFERENCES project(id),
+    channel        TEXT    NOT NULL CHECK (channel IN ('web','whatsapp')),
+    after_turn_row INTEGER NOT NULL,
+    created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_project_agent_reset_thread
+    ON project_agent_reset(project_id, channel, id);
+  CREATE TRIGGER IF NOT EXISTS project_agent_reset_no_update BEFORE UPDATE ON project_agent_reset
+    BEGIN SELECT RAISE(ABORT, 'project_agent_reset is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS project_agent_reset_no_delete BEFORE DELETE ON project_agent_reset
+    WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = 'project:' || OLD.project_id)
+    BEGIN SELECT RAISE(ABORT, 'project_agent_reset is append-only'); END;
 `)
 
 // HZ-990: the owner's one-PIN approval of a change set

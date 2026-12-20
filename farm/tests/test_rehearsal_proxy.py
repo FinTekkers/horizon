@@ -292,7 +292,12 @@ def test_a_timed_out_run_still_reads_and_logs_the_refusals_before_teardown(tmp_p
 def test_no_auth_or_body_in_the_stored_result_the_reply_or_the_farm_log(tmp_path, monkeypatch, capsys):
     repo = make_repo(tmp_path)
     monkeypatch.setenv("FAKE_PODMAN_EGRESS_LOG", f"{REFUSAL}\n")
-    dry_run = f"curl -s -H 'Authorization: Bearer {AUTH}' --data {BODY} http://{HOST}/x || echo {AUTH} {BODY}"
+    # HZ-1073: fake_podman runs the dry run on the host, where the sandbox's
+    # proxy address is unroutable: curl's own limits end the connect in 1 s,
+    # not the kernel's ~130 s. The fallback's raw output is also kept (tee),
+    # so the test proves both values were printed before redaction.
+    raw = tmp_path / "raw-output.txt"
+    dry_run = f"curl -s --connect-timeout 1 -m 2 -H 'Authorization: Bearer {AUTH}' --data {BODY} http://{HOST}/x || echo {AUTH} {BODY} | tee {raw}"
     block = plan(dry_run, services=SERVICES)
     artifact = "## Run plan block\n" + run_plan.render(block) + "\n"
     task = {
@@ -302,6 +307,7 @@ def test_no_auth_or_body_in_the_stored_result_the_reply_or_the_farm_log(tmp_path
     monkeypatch.setenv("FARM_REHEARSAL_IMAGE", FAKE_IMAGE)
     result = farmd._rehearse(task)
     assert result["reason"] == rehearsal.WRITE_REFUSED, result
+    assert raw.read_text().split() == [AUTH, BODY], "the dry run printed both values, so redaction had work to do"
     texts = [json.dumps(result), json.dumps({"rehearsal": result}), rehearsal.render(result), rehearsal.summary(result), json.dumps(command_checks._rehearsal_summary(result)), capsys.readouterr().out]
     for text in texts:
         assert AUTH not in text and BODY not in text

@@ -17,6 +17,7 @@ item may not add sl.py itself.
 """
 
 import json
+import os
 import re
 import shutil
 from collections.abc import Mapping
@@ -28,7 +29,7 @@ from fastapi.testclient import TestClient
 
 from farm import farmd, workspaces
 from farm.config import QUEUE_DIR
-from farm.tests.vcs_spy import GitRecorder, SpawnTripwire
+from farm.tests.vcs_spy import CloningGitRecorder, SpawnTripwire
 
 client = TestClient(farmd.app)
 
@@ -74,11 +75,13 @@ def farm_up(monkeypatch):
     finally:
         farmd.state.update(saved)
         (QUEUE_DIR / "pm" / f"{RUN_ID}.json").unlink(missing_ok=True)
+        # HZ-1103: the stubbed clone is renamed into place as a hub.
+        shutil.rmtree(hub, ignore_errors=True)
 
 
 def _post_without_backend(monkeypatch):
     # Stubbed: the clone would otherwise reach github.com.
-    recorder = GitRecorder(monkeypatch, stub=True)
+    recorder = CloningGitRecorder(monkeypatch)
     res = client.post("/steps/run", json=request_body())
     assert res.status_code == 200, res.text
     assert res.json() == {"ok": True, "queued": "pm"}
@@ -86,21 +89,34 @@ def _post_without_backend(monkeypatch):
     return recorder
 
 
+def _hub_clone_spawns(hub: Path) -> list[list[str]]:
+    """HZ-1103: workspaces.ensure_hub's clone — the bare URL, the hub helper as
+    the only credential helper, into a temp dir renamed into place — then the
+    helper written to its config and the remote URL read."""
+    helper, tmp = workspaces.hub_credential_helper(), str(hub.with_name(f".{hub.name}.cloning"))
+    return [
+        ["git", "-c", "credential.helper=", "-c", f"credential.helper={helper}", "clone", f"https://github.com/{REPO}.git", tmp],
+        ["git", "-C", tmp, "config", "--replace-all", "credential.helper", ""],
+        ["git", "-C", tmp, "config", "--add", "credential.helper", helper],
+        ["git", "-C", str(hub), "config", "--get", "remote.origin.url"],
+    ]
+
+
 def test_no_backend_clone_argv_unchanged(farm_up, monkeypatch):
     recorder = _post_without_backend(monkeypatch)
-    assert [(s.argv, s.kwargs) for s in recorder.spawns] == [
-        (
-            ["git", "clone", f"https://github.com/{REPO}.git", str(farm_up)],
-            dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600),
+    text = dict(capture_output=True, text=True, encoding="utf-8", errors="replace")
+    clone_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    assert [(s.argv, s.kwargs) for s in recorder.spawns] == list(
+        zip(
+            _hub_clone_spawns(farm_up),
+            [dict(text, timeout=600, env=clone_env, check=True), dict(text, timeout=300), dict(text, timeout=300), dict(text, timeout=300)],
         )
-    ]
+    )
 
 
 def test_no_backend_runs_through_vcs_git(farm_up, monkeypatch):
     recorder = _post_without_backend(monkeypatch)
-    assert [(s.argv, s.module) for s in recorder.spawns] == [
-        (["git", "clone", f"https://github.com/{REPO}.git", str(farm_up)], "farm.vcs.git")
-    ]
+    assert [(s.argv, s.module) for s in recorder.spawns] == [(argv, "farm.vcs.git") for argv in _hub_clone_spawns(farm_up)]
     queued = json.loads((QUEUE_DIR / "pm" / f"{RUN_ID}.json").read_text())
     assert "backend" not in queued
 

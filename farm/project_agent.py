@@ -1,0 +1,70 @@
+"""HZ-1055: the web project agent. Runs inside tmux session farm-agent-_shared.
+
+It drains project_agent_inbox — the owner's Agent-screen messages and the
+hand-offs between projects — through concierge_agent.process_turn, one model
+session per project. farmd launches it on every farm with a project, whether
+or not WhatsApp is on, and relaunches it at every boot.
+
+A web turn proposes; only the owner's click acts. Its set_priority, feedback
+and gate offers go back on the turn as proposals. Its one write, a change-set
+proposal through farmd, proves itself with FARM_AGENT_SECRET: farmd mints it
+per boot and tmux_mgr grants it to this session alone. WA_APPROVAL_SECRET is
+never in this process — `env -u` strips it from the session, and main()
+refuses to start if it is there anyway — so no web turn can call a
+*-via-whatsapp route.
+"""
+
+import argparse
+import os
+import sys
+import time
+
+# Imported before credentials.drop_from_process_environ() runs in main(), and
+# that order matters: config captures FARM_AGENT_SECRET at import, and the
+# drop then takes the name out of os.environ so the model never inherits it.
+from . import config
+from . import concierge_agent
+from . import credentials
+from .config import ensure_dirs
+
+# This process's state-file key. A leading "_" is something slugify() never
+# emits, and it is not the concierge's key, so neither touches the other's.
+AGENT_KEY = "_agent"
+
+
+def log(msg: str) -> None:
+    concierge_agent.log(msg)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--once", action="store_true", help="one poll pass and exit (testing)")
+    args = parser.parse_args()
+
+    if "WA_APPROVAL_SECRET" in os.environ:
+        raise SystemExit("WA_APPROVAL_SECRET is in this process's environment — the web project agent must never hold it")
+    dropped = credentials.drop_from_process_environ()
+    if dropped:
+        log(f"dropped from this process's environment before running any model: {', '.join(dropped)}")
+    if not config.FARM_AGENT_SECRET:
+        log("FARM_AGENT_SECRET is not set — change sets cannot be proposed (farmd mints it at boot)")
+
+    ensure_dirs()
+    state = concierge_agent.ConciergeState(AGENT_KEY, None)
+    log(f"project agent up for the Agent screen (poll every {config.FARM_WA_POLL_S}s)")
+    while True:
+        try:
+            concierge_agent.poll_inbox_once(state)
+        except Exception as exc:
+            log(f"project agent inbox error: {exc}")
+        if args.once:
+            return
+        time.sleep(config.FARM_WA_POLL_S)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        log("interrupted — exiting (farmd's watchdog will restart this agent)")
+        sys.exit(130)

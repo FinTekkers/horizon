@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from farm import concierge_agent as ca
+from farm import concierge_routing as routing
 from farm import config, project_agent_inbox as inbox
 from farm.config import STATE_DIR, ensure_dirs
 from wa_fakes import FakeTransport, StubHorizon
@@ -65,7 +66,7 @@ def clean_state(monkeypatch):
     def wipe():
         for path in inbox.INBOX_DIR.glob("*/t_*.json"):
             path.unlink()
-        for path in STATE_DIR.glob("concierge-session-_p*.txt"):
+        for path in STATE_DIR.glob("concierge-session-_p*"):
             path.unlink()
         for pattern in ca.LEGACY_STATE_FILES:
             (STATE_DIR / pattern.format(ca.CONCIERGE_KEY)).unlink(missing_ok=True)
@@ -107,8 +108,9 @@ def state_of(t=None):
 
 
 def run_turn(stub, project_id, text):
+    """HZ-1055: the web project agent drains the inbox, not the WhatsApp poll."""
     turn_id = inbox.enqueue(project_id, text, "web")
-    ca.poll_messages_once(FakeTransport(), state_of(), stub.url, farmd_url=stub.url)
+    ca.poll_inbox_once(ca.ConciergeState("_agent", None), stub.url, farmd_url=stub.url)
     return inbox.status(project_id, turn_id)
 
 
@@ -295,3 +297,41 @@ def test_guardrail_3_a_failed_detail_read_is_made_once_and_the_turn_still_replie
     assert status["status"] == "done"
     assert "- HZ-1 [High] First" in model.prompts[0]
     assert "HZ-1 outcome text" not in model.prompts[0]
+
+
+# ---- HZ-1060 metric 4: a turn's prompt lists the light snapshot only ----
+
+BIG = {
+    "projects": PROJECTS,
+    "activeProjectId": HZ,
+    "items": [
+        *(light(f"HZ-{n}", HZ, f"Horizon task number {n}") for n in range(100, 155)),
+        *(light(f"LG-{n}", LG, f"Ledger task number {n}") for n in range(100, 105)),
+    ],
+}
+# HZ-900 is closed: the server's light list leaves it out, so its title must
+# not reach a prompt that does not name it.
+BIG_DETAILS = {(HZ, "HZ-900"): {**detail("HZ-900", HZ, closed=True), "title": "Closed Horizon secret"}}
+
+
+def listed_lines(prompt):
+    lines = prompt.splitlines()
+    start = lines.index("Current work items:") + 1
+    return lines[start : lines.index("", start)]
+
+
+@pytest.mark.parametrize("source", ["web", "handoff"])
+def test_hz1060_metric_4_a_turn_in_a_55_item_project_lists_exactly_the_light_snapshots_lines(monkeypatch, make_stub, source):
+    model = Model(monkeypatch)
+    stub = make_stub(snapshot=BIG, details=BIG_DETAILS)
+    expected = [ca._item_line(it) for it in routing.scope_snapshot(copy.deepcopy(BIG), {HZ})["items"]]
+    assert len(expected) == 55
+
+    inbox.enqueue(HZ, "What is waiting on me?", source)
+    ca.poll_inbox_once(ca.ConciergeState("_agent", None), stub.url, farmd_url=stub.url)  # HZ-1055: the web agent drains the inbox
+
+    [prompt] = model.prompts
+    assert listed_lines(prompt) == expected
+    assert snapshot_scopes(stub) == [["agent"]]
+    for title in ["Closed Horizon secret", *(it["title"] for it in BIG["items"] if it["project_id"] == LG)]:
+        assert title not in prompt, title
