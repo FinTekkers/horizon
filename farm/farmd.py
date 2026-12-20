@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 # tags this daemon relays are the ones the server classifies, by construction.
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
-from . import agent_version, design_backend, project_agent_inbox, project_agent_session, task_driver
+from . import agent_reply_stats, agent_version, design_backend, project_agent_inbox, project_agent_session, task_driver
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -2482,6 +2482,8 @@ def farm_status():
         "zombies": _zombies,
         # HZ-1023: the default provider a new step starts on here, and why.
         "default_provider": _default_provider_status(),
+        # HZ-1058: the project agent's reply counts; None until a turn ran.
+        "agent_replies": agent_reply_stats.read(),
         # HZ-1056: the agent's effective commit and whether it is the deployed one.
         "agent": _agent_status(),
     }

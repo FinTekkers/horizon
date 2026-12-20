@@ -38,6 +38,15 @@ async function expectRedPage(page) {
   await expectFeatures(page)
   // HZ-1056: with no farmd there is no agent reading, so no Agent card.
   await expect(page.getByRole('region', { name: 'Agent', exact: true })).toHaveCount(0)
+  await expectAgentReplies(page)
+}
+
+// HZ-1058: with no farmd to ask, no reply counts reach the page, so the Agent
+// replies card reads Unknown and never turns the page red by itself.
+async function expectAgentReplies(page) {
+  const replies = page.getByRole('region', { name: 'Agent replies' })
+  await expect(replies.getByRole('group', { name: 'Invalid agent replies: not measured' })).toBeVisible()
+  await expect(replies.getByText('Unknown', { exact: true })).toBeVisible()
 }
 
 // HZ-1046: with no farmd to ask, Agent models says it can't read the farm's
@@ -96,7 +105,7 @@ test('on a phone the page keeps every section, one card a row', async ({ page })
   await page.setViewportSize({ width: 390, height: 1700 })
   await page.goto('/farm-health')
   await expectRedPage(page)
-  for (const name of ['Capacity', 'Running now', 'Box', 'Capacity slots', 'Services', 'Recent', 'Agent models', 'Design steps', 'Features']) {
+  for (const name of ['Capacity', 'Running now', 'Box', 'Capacity slots', 'Agent replies', 'Services', 'Recent', 'Agent models', 'Design steps', 'Features']) {
     await expect(page.getByRole('heading', { level: 2, name, exact: true })).toBeVisible()
   }
   // HZ-574: with no farm to ask, the Capacity slots card says so rather than

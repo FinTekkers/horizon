@@ -846,6 +846,20 @@ export async function getFarmHealth() {
       ],
       at: ago(600),
     },
+    // HZ-1058: the project agent's reply counts over the last 7 days.
+    agentReplies: {
+      count: 2,
+      lastAt: ago(5400),
+      updatedAt: ago(300),
+      windowDays: 7,
+      turns: { web: 98, whatsapp: 43 },
+      invalid: 2,
+      failed: 0,
+      events: [
+        { at: ago(5400), project: 'Horizon', channel: 'web', why: 'reply_missing', retryWhy: null, outcome: 'retry_valid' },
+        { at: ago(260000), project: 'Sample Shop', channel: 'whatsapp', why: 'empty', retryWhy: null, outcome: 'retry_valid' },
+      ],
+    },
     box: {
       load: [2.1, 1.8, 1.5],
       vcpus: 4,

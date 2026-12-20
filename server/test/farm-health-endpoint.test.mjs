@@ -142,6 +142,22 @@ const deps = {
         ],
         at: '2026-10-23T09:00:00+00:00',
       },
+      // HZ-1058: counts and fixed codes reach the body, never a reply's text.
+      agent_replies: {
+        count: 3,
+        last_at: '2026-10-23T09:05:00Z',
+        updated_at: '2026-10-23T09:06:00Z',
+        window_days: 7,
+        turns: { web: 10, whatsapp: 4 },
+        invalid: 3,
+        failed: 1,
+        reply: SECRET,
+        events: [
+          { at: '2026-10-23T09:05:00Z', project: 'Horizon', channel: 'web', why: 'reply_missing', retry_why: 'not_json', outcome: 'turn_failed', text: SECRET },
+          { at: '2026-10-22T08:00:00Z', project: null, channel: 'whatsapp', why: 'empty', retry_why: null, outcome: 'retry_valid' },
+          { at: '2026-10-21T08:00:00Z', project: 'Horizon', channel: SECRET, why: 'empty', retry_why: null, outcome: 'retry_valid' },
+        ],
+      },
       // HZ-1056: the agent's pid and any extra key must never reach the body.
       agent: {
         state: 'current',
@@ -231,6 +247,16 @@ const SHAPE = {
   waiting: [ROW],
   checkHolders: [HOLDER],
   zombies: { count: null, parents: [['count', 'ppid']], at: null },
+  agentReplies: {
+    count: null,
+    lastAt: null,
+    updatedAt: null,
+    windowDays: null,
+    turns: ['web', 'whatsapp'],
+    invalid: null,
+    failed: null,
+    events: [['at', 'channel', 'outcome', 'project', 'retryWhy', 'why']],
+  },
   box: [
     'diskAvailBytes',
     'diskTotalBytes',
@@ -375,6 +401,20 @@ test("an admin's response holds only allowlisted keys, at every depth, and no pl
       { ppid: 88, count: 1 },
     ],
     at: '2026-10-23T09:00:00+00:00',
+  })
+  // HZ-1058: the agent's reply counts; a row with an unknown channel is dropped.
+  assert.deepEqual(body.agentReplies, {
+    count: 3,
+    lastAt: '2026-10-23T09:05:00Z',
+    updatedAt: '2026-10-23T09:06:00Z',
+    windowDays: 7,
+    turns: { web: 10, whatsapp: 4 },
+    invalid: 3,
+    failed: 1,
+    events: [
+      { at: '2026-10-23T09:05:00Z', project: 'Horizon', channel: 'web', why: 'reply_missing', retryWhy: 'not_json', outcome: 'turn_failed' },
+      { at: '2026-10-22T08:00:00Z', project: null, channel: 'whatsapp', why: 'empty', retryWhy: null, outcome: 'retry_valid' },
+    ],
   })
   // HZ-802: an item not dispatched is listed with its reason, and is no alert.
   assert.deepEqual(body.notDispatched, [
@@ -540,6 +580,25 @@ test('a farmd that cannot be reached reads as not running, and the page goes red
   assert.equal(snapshot.reason, 'Farm is not running')
   assert.ok(!JSON.stringify(farmHealth.toPublic(snapshot)).includes(SECRET))
   assert.equal(farmHealth.toPublic(snapshot).zombies, null, 'no farmd, no zombie count')
+})
+
+// HZ-1058 metric 2: one more invalid reply in farmd's file is one more in the
+// body; a reading farmd could not make, or a malformed one, is null.
+test('agentReplies follows farmd: a new invalid reply shows, a malformed or missing reading is null', async () => {
+  const reading = (agentReplies) => async (path) => (path === '/farm/status' ? { status: 'running', agent_replies: agentReplies } : {})
+  const base = { count: 0, last_at: null, updated_at: '2026-10-23T09:00:00Z', window_days: 7, turns: { web: 1, whatsapp: 0 }, invalid: 0, failed: 0, events: [] }
+  const before = farmHealth.toPublic(await farmHealth.collectOnce({ ...deps, farmFetch: reading(base) })).agentReplies
+  assert.equal(before.count, 0)
+  const bumped = { ...base, count: 1, invalid: 1, last_at: '2026-10-23T09:01:00Z', turns: { web: 2, whatsapp: 0 } }
+  const after = farmHealth.toPublic(await farmHealth.collectOnce({ ...deps, farmFetch: reading(bumped) })).agentReplies
+  assert.deepEqual([after.count, after.invalid, after.lastAt], [1, 1, '2026-10-23T09:01:00Z'])
+  for (const bad of [null, { ...base, count: -1 }, { ...base, count: '1' }, { ...base, turns: null }, { ...base, last_at: 5 }]) {
+    assert.equal(farmHealth.toPublic(await farmHealth.collectOnce({ ...deps, farmFetch: reading(bad) })).agentReplies, null, JSON.stringify(bad))
+  }
+  const snapshot = await farmHealth.collectOnce({ ...deps, farmFetch: reading({ ...base, invalid: 4, failed: 2 }) })
+  assert.equal(snapshot.agentReplies.failed, 2)
+  assert.notEqual(snapshot.reason, 'Farm is not running')
+  assert.ok(!/repl/i.test(snapshot.reason || ''), 'the reply counts never set the overall state')
 })
 
 test('a failed horizon-farm launcher unit reads up while farmd reports running', async () => {

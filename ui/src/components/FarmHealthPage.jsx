@@ -203,6 +203,162 @@ function CheckSlots({ data, now, onOpenItem }) {
   )
 }
 
+// ---- HZ-1058: Agent replies ----
+// Read-only, from the snapshot's `agentReplies`: how many project agent turns
+// ran in the window, how many replies broke the reply schema and took the one
+// retry, and how many turns failed after it. Counts and fixed codes only; the
+// card never changes the overall state.
+
+const CHANNEL_NAMES = { web: 'Web', whatsapp: 'WhatsApp' }
+const CHANNEL_CHIPS = { web: 'web', whatsapp: 'wa' }
+const WHY_TEXT = {
+  empty: 'no structured output',
+  not_json: 'not JSON',
+  reply_missing: (
+    <>
+      <code>reply</code> missing
+    </>
+  ),
+}
+const OUTCOME_TEXT = { retry_valid: 'Retry valid', turn_failed: 'Turn failed' }
+const MAX_REPLY_EVENTS = 5
+
+function whyText(e) {
+  const first = own(WHY_TEXT, e.why) || '—'
+  if (!e.retryWhy) return first
+  if (e.retryWhy === e.why) return <>{first} (×2)</>
+  return (
+    <>
+      {first}, then {own(WHY_TEXT, e.retryWhy) || '—'}
+    </>
+  )
+}
+
+function repliesBadge(a) {
+  if (!a) return ['muted', 'Unknown']
+  if (a.failed > 0) return ['red', `${plural(a.failed, 'turn', 'turns')} failed`]
+  if (a.invalid > 0) return ['amber', `${a.invalid} retried`]
+  return ['green', 'All replies valid']
+}
+
+function fixedNote(invalid) {
+  if (invalid === 1) return 'the retry fixed it'
+  if (invalid === 2) return 'the retry fixed both'
+  return `the retry fixed all ${invalid}`
+}
+
+function Fig({ name, n, tone, note, label }) {
+  return (
+    <div className="farm-health__fig" role="group" aria-label={label}>
+      <span className="farm-health__fig-name">{name}</span>
+      <span className={`farm-health__fig-n${tone ? ` farm-health__fig-n--${tone}` : ''}`}>{n}</span>
+      <span className="farm-health__fig-note">{note}</span>
+    </div>
+  )
+}
+
+export function AgentReplies({ replies }) {
+  const a = replies || null
+  const [tone, badge] = repliesBadge(a)
+  const turns = a ? a.turns.web + a.turns.whatsapp : 0
+  const failedTurn = a ? a.events.find((e) => e.outcome === 'turn_failed') : null
+  return (
+    <section aria-labelledby="farm-health-replies" className="farm-health__card" data-testid="farm-health-agent-replies">
+      <div className="farm-health__card-head">
+        <h2 id="farm-health-replies" className="farm-health__h2">
+          Agent replies
+        </h2>
+        <span className={`farm-health__tag farm-health__tag--${tone}`}>{badge}</span>
+      </div>
+      {!a ? (
+        <>
+          <p className="farm-health__empty" role="group" aria-label="Invalid agent replies: not measured">
+            No reply counts: the agent has not reported a turn yet. The counts come back on its next turn.
+          </p>
+          <p className="farm-health__foot">This card never turns the overall Farm health banner amber or red by itself.</p>
+        </>
+      ) : (
+        <>
+          <div className="farm-health__replies-figs">
+            <Fig name="Turns" n={turns} note={`web ${a.turns.web} · WhatsApp ${a.turns.whatsapp}`} />
+            <Fig
+              name="Invalid replies"
+              n={a.invalid}
+              tone={a.invalid > 0 ? 'amber' : null}
+              note={a.invalid === 0 ? 'no retries' : turns > 0 ? `${((a.invalid / turns) * 100).toFixed(1)}% of turns` : ''}
+              label={`Invalid agent replies: ${a.invalid}`}
+            />
+            <Fig
+              name="Turns failed"
+              n={a.failed}
+              tone={a.failed > 0 ? 'red' : null}
+              note={a.failed > 0 ? 'both tries invalid' : a.invalid > 0 ? fixedNote(a.invalid) : 'after the retry'}
+            />
+          </div>
+          {a.invalid === 0 && (
+            <>
+              <dl className="farm-health__design-facts">
+                <dt>Schema</dt>
+                <dd>
+                  <code>agent-reply v1</code> · sent on every Claude turn
+                </dd>
+                <dt>Window</dt>
+                <dd>Last {a.windowDays} days</dd>
+              </dl>
+              <p className="farm-health__empty">No reply broke the schema in the last {a.windowDays} days.</p>
+            </>
+          )}
+          {failedTurn && (
+            <p className="farm-health__design-why">
+              {[dayTime(failedTurn.at, ''), failedTurn.project, own(CHANNEL_NAMES, failedTurn.channel)].filter(Boolean).join(' · ')}: the
+              retry broke the schema too ({whyText(failedTurn)}). Nothing was changed.
+            </p>
+          )}
+          {a.events.length > 0 && (
+            <table className="farm-health__table farm-health__design-table">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Project</th>
+                  <th>Channel</th>
+                  <th>Why</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody>
+                {a.events.map((e, i) => (
+                  <tr key={`${e.at}-${i}`} data-outcome={e.outcome}>
+                    <td className="farm-health__muted">{dayTime(e.at, '') || '—'}</td>
+                    <td>{e.project || '—'}</td>
+                    <td>
+                      <span className={`farm-health__slot farm-health__slot--${own(CHANNEL_CHIPS, e.channel) || 'web'}`}>
+                        {own(CHANNEL_NAMES, e.channel) || '—'}
+                      </span>
+                    </td>
+                    <td>{whyText(e)}</td>
+                    <td>{own(OUTCOME_TEXT, e.outcome) || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {a.invalid > 0 && (
+            <p className="farm-health__foot">
+              Each reply that breaks the schema counts once, including replies the retry fixed. A turn is retried at most once.
+              {a.events.length >= MAX_REPLY_EVENTS && (
+                <>
+                  {' '}
+                  Showing the last {MAX_REPLY_EVENTS}. The full counts are in the Farm health API under <code>agentReplies</code>.
+                </>
+              )}
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 // ---- HZ-969: Design steps ----
 // Read-only, from the snapshot's `design` block: the tool farmd's resolve()
 // picks, the Claude Design probe record, each project's design sub-step and
@@ -1011,6 +1167,7 @@ function Sections({ data, now, onOpenItem }) {
       <div className="farm-health__row">
         <CheckSlots data={data} now={now} onOpenItem={onOpenItem} />
         <AgentCard agent={data.agent} now={now} />
+        <AgentReplies replies={data.agentReplies} />
       </div>
 
       <div className="farm-health__row">

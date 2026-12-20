@@ -290,6 +290,37 @@ function zombiesOf(raw) {
   return { count, parents, at: raw.at }
 }
 
+// HZ-1058: the project agent's reply counts, from farmd's `agent_replies`
+// (farm/agent_reply_stats.py). Counts and fixed codes only, never reply text.
+// Null when farmd sent none (no turn yet, farmd down) or a count is malformed;
+// a malformed event row is dropped on its own.
+const AGENT_REPLY_CHANNELS = new Set(['web', 'whatsapp'])
+const AGENT_REPLY_WHYS = new Set(['empty', 'not_json', 'reply_missing'])
+const AGENT_REPLY_OUTCOMES = new Set(['retry_valid', 'turn_failed'])
+const MAX_AGENT_REPLY_EVENTS = 5
+const countOf = (v) => (Number.isInteger(v) && v >= 0 ? v : null)
+function agentRepliesOf(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const counts = [raw.count, raw.window_days, raw.turns?.web, raw.turns?.whatsapp, raw.invalid, raw.failed].map(countOf)
+  if (counts.includes(null) || typeof raw.updated_at !== 'string') return null
+  if (raw.last_at !== null && typeof raw.last_at !== 'string') return null
+  const [count, windowDays, web, whatsapp, invalid, failed] = counts
+  const events = []
+  for (const e of Array.isArray(raw.events) ? raw.events.slice(0, MAX_AGENT_REPLY_EVENTS) : []) {
+    if (!e || typeof e.at !== 'string' || !AGENT_REPLY_CHANNELS.has(e.channel) || !AGENT_REPLY_WHYS.has(e.why)) continue
+    if (!AGENT_REPLY_OUTCOMES.has(e.outcome) || (e.retry_why !== null && !AGENT_REPLY_WHYS.has(e.retry_why))) continue
+    events.push({
+      at: e.at,
+      project: typeof e.project === 'string' ? e.project : null,
+      channel: e.channel,
+      why: e.why,
+      retryWhy: e.retry_why,
+      outcome: e.outcome,
+    })
+  }
+  return { count, lastAt: raw.last_at, updatedAt: raw.updated_at, windowDays, turns: { web, whatsapp }, invalid, failed, events }
+}
+
 const isoOfSql = (sql) => {
   const ms = typeof sql === 'string' ? msOf(sql) : NaN
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null
@@ -718,6 +749,8 @@ export async function collectOnce(deps = defaultDeps) {
   capacity.checks.waiting = checksWaiting
   const checkHolders = checkHoldersOf(checksRaw.holders)
   const zombies = zombiesOf(farmRaw?.zombies)
+  // HZ-1058: advisory only, so it never reaches deriveHealth below.
+  const agentReplies = agentRepliesOf(farmRaw?.agent_replies)
 
   // Recent: deploys that went live, farm (re)starts and this server's own boot, last 24 h.
   const sinceMs = now - RECENT_WINDOW_MS
@@ -759,6 +792,7 @@ export async function collectOnce(deps = defaultDeps) {
     waiting,
     checkHolders,
     zombies,
+    agentReplies,
     box,
     services,
     recent,
@@ -815,6 +849,24 @@ const pubFeatures = (rows) =>
     whenOff: str(f?.whenOff),
   }))
 
+const pubAgentReplies = (a) => ({
+  count: num(a.count) ?? 0,
+  lastAt: str(a.lastAt, 40),
+  updatedAt: str(a.updatedAt, 40),
+  windowDays: num(a.windowDays) ?? 0,
+  turns: { web: num(a.turns?.web) ?? 0, whatsapp: num(a.turns?.whatsapp) ?? 0 },
+  invalid: num(a.invalid) ?? 0,
+  failed: num(a.failed) ?? 0,
+  events: (a.events || []).slice(0, MAX_AGENT_REPLY_EVENTS).map((e) => ({
+    at: str(e?.at, 40),
+    project: str(e?.project, 100),
+    channel: pick(AGENT_REPLY_CHANNELS, e?.channel),
+    why: pick(AGENT_REPLY_WHYS, e?.why),
+    retryWhy: pick(AGENT_REPLY_WHYS, e?.retryWhy),
+    outcome: pick(AGENT_REPLY_OUTCOMES, e?.outcome),
+  })),
+})
+
 // The snapshot's agent block, through agentOf's checks again.
 const pubAgentProcess = (a) =>
   a && typeof a === 'object' && AGENT_STATES.includes(a.state)
@@ -858,6 +910,8 @@ export function toPublic(snapshot) {
           at: str(s.zombies.at, 40),
         }
       : null,
+    // HZ-1058: named keys only, through agentRepliesOf's checks again.
+    agentReplies: s.agentReplies ? pubAgentReplies(s.agentReplies) : null,
     box: {
       load: Array.isArray(box.load) ? box.load.slice(0, 3).map(num) : null,
       vcpus: num(box.vcpus),
