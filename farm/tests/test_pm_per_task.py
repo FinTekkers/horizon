@@ -664,7 +664,7 @@ def test_an_old_shape_queued_pm_task_is_claimed_stamped_and_launched_exactly_onc
     """QA R10: the exact file an older /steps/run wrote, no claimed_at."""
     path = write_json(QUEUE_DIR / "pm" / "717.json", make_task(717))
     assert client.post("/runs/status", json={"run_ids": [717]}).json() == {
-        "states": {"717": {"state": "queued", "reason": "waiting for the PM agent"}}
+        "states": {"717": {"state": "queued", "reason": "waiting for the PM agent", "lane": "pm", "position": 0}}
     }
 
     farm.tick()

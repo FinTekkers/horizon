@@ -641,3 +641,66 @@ test('a token quoted in an artifact is [redacted] in the event and the comment, 
     delete process.env.GITHUB_TOKEN
   }
 })
+
+// ---- HZ-1077: the trivial lane at Review before execution ----
+
+const QA_STEP = STEPS.findIndex((s) => s.label === 'QA reviews the test plan')
+const pingsOf = (id) => db.prepare('SELECT * FROM caretaker_ping WHERE item_id = ?').all(id)
+// A trivial item reaches gate 10 the way the orchestrator moves it: the plan
+// and QA runs done, the skipped Summarize row stepped over.
+const trivialArrival = (id, qaArtifact) => {
+  doneRun(id, DRAFT_PLAN, fixture('trivial-plan.md'))
+  doneRun(id, QA_STEP, qaArtifact)
+  db.prepare('UPDATE work_item SET cursor = 10 WHERE id = ?').run(id)
+  store.notifyChange()
+}
+const trivialItem = (id, pid) => {
+  item(id, pid, QA_STEP)
+  db.prepare("UPDATE work_item SET lane = 'trivial' WHERE id = ?").run(id)
+}
+
+test('on: a trivial item whose QA review passed is approved at gate 10, with no owner ping', async () => {
+  const pid = project()
+  trivialItem('TR-A', pid)
+  trivialArrival('TR-A', fixture('trivial-qa-pass.md'))
+  await settle()
+  assert.equal(cursorOf('TR-A'), 11)
+  assert.deepEqual(callsFor('TR-A').map((c) => c.fn), ['approve'])
+  assert.equal(caretakerTexts('TR-A').at(-1), 'auto-approved by caretaker (trivial lane: QA passed)')
+  assert.deepEqual(pingsOf('TR-A'), [])
+  const view = await apiItem('TR-A')
+  assert.ok(view.events.some((e) => e.text === 'auto-approved by caretaker (trivial lane: QA passed)'))
+})
+
+test('on: a trivial item whose QA review said block is sent back with QA\'s findings, never approved', async () => {
+  const pid = project()
+  trivialItem('TR-B', pid)
+  trivialArrival('TR-B', fixture('trivial-qa-block.md'))
+  await settle()
+  assert.equal(cursorOf('TR-B'), DRAFT_PLAN)
+  assert.deepEqual(callsFor('TR-B').map((c) => c.fn), ['sendBack'])
+  assert.equal(caretakerTexts('TR-B').at(-1), 'sent back by caretaker (trivial lane: QA said block)')
+  const [feedback] = db.prepare('SELECT message FROM feedback WHERE item_id = ?').all('TR-B')
+  for (const line of ['## What could break', '`ui/e2e/14-board-empty.spec.js` line 22 asserts the old string. It will fail.', '`docs/screens.md` quotes the old empty-state text.']) {
+    assert.ok(feedback.message.includes(line), `missing from the comment: ${line}`)
+  }
+  assert.equal(decisionsOf('TR-B')[0].decision, 'rejected')
+  assert.ok(!caretakerTexts('TR-B').some((t) => t.startsWith('auto-approved')))
+})
+
+test('on: a trivial item sent back on QA run X is approved when it returns on a passing QA run Y', async () => {
+  const pid = project()
+  trivialItem('TR-R', pid)
+  trivialArrival('TR-R', fixture('trivial-qa-block.md'))
+  await settle()
+  assert.equal(cursorOf('TR-R'), DRAFT_PLAN)
+  clock += minute
+  trivialArrival('TR-R', fixture('trivial-qa-pass.md'))
+  await settle()
+  assert.equal(cursorOf('TR-R'), 11, 'the re-arrival was not acted on')
+  assert.deepEqual(callsFor('TR-R').map((c) => c.fn), ['sendBack', 'approve'])
+  const evals = db.prepare('SELECT arrival_run_id, decision FROM caretaker_eval WHERE item_id = ? ORDER BY id').all('TR-R')
+  assert.deepEqual(evals.map((e) => e.decision), ['send_back', 'approve'])
+  assert.ok(evals[1].arrival_run_id > evals[0].arrival_run_id)
+  assert.equal(caretakerTexts('TR-R').at(-1), 'auto-approved by caretaker (trivial lane: QA passed)')
+})

@@ -709,7 +709,9 @@ def test_runs_status_reports_queued_for_a_pm_queued_task(queue_dirs):
     (QUEUE_DIR / "pm" / "201.json").write_text(json.dumps(make_task(201, step_index=9)))
     res = client.post("/runs/status", json={"run_ids": [201]})
     assert res.status_code == 200
-    assert res.json() == {"states": {"201": {"state": "queued", "reason": "waiting for the PM agent"}}}
+    assert res.json() == {
+        "states": {"201": {"state": "queued", "reason": "waiting for the PM agent", "lane": "pm", "position": 0}}
+    }
 
 
 def test_runs_status_reports_queued_for_an_ephemeral_queued_task_with_the_busy_count(queue_dirs, monkeypatch):
@@ -717,7 +719,14 @@ def test_runs_status_reports_queued_for_an_ephemeral_queued_task_with_the_busy_c
     (QUEUE_DIR / "runs" / "202.json").write_text(json.dumps(make_task(202)))
     res = client.post("/runs/status", json={"run_ids": ["202"]})
     assert res.json() == {
-        "states": {"202": {"state": "queued", "reason": f"waiting for a free agent slot (2/{farmd.MAX_EPHEMERAL + farmd.FARM_EXPRESS_SLOTS} in use)"}}
+        "states": {
+            "202": {
+                "state": "queued",
+                "reason": f"waiting for a free agent slot (2/{farmd.MAX_EPHEMERAL + farmd.FARM_EXPRESS_SLOTS} in use)",
+                "lane": "runs",
+                "position": 0,
+            }
+        }
     }
 
 
@@ -736,9 +745,38 @@ def test_runs_status_says_a_long_step_waits_for_a_general_slot_while_express_is_
             "203": {
                 "state": "queued",
                 "reason": "waiting for a free general agent slot (4/4 running long steps; the express slot takes short steps only)",
+                "lane": "runs",
+                "position": 0,
             },
-            "204": {"state": "queued", "reason": "waiting for a free agent slot (4/5 in use)"},
+            "204": {"state": "queued", "reason": "waiting for a free agent slot (4/5 in use)", "lane": "runs", "position": 1},
         }
+    }
+
+
+def test_runs_status_gives_each_queued_task_its_lane_and_position_in_dispatch_order(queue_dirs):
+    """HZ-1079: position counts the same-lane tasks ahead, in the order the
+    dispatcher claims them: oldest first in the PM lane, _by_stage in the runs
+    lane (an implement outranks an earlier-queued plan step)."""
+    now = time.time()
+    pm = [QUEUE_DIR / "pm" / f"{run_id}.json" for run_id in (301, 302, 303)]
+    for age, path in zip((30, 20, 10), pm):
+        path.write_text(json.dumps(make_task(int(path.stem), step_index=9)))
+        os.utime(path, (now - age, now - age))
+    early_plan = QUEUE_DIR / "runs" / "311.json"
+    late_implement = QUEUE_DIR / "runs" / "312.json"
+    early_plan.write_text(json.dumps(make_task(311, step_index=4)))
+    late_implement.write_text(json.dumps(make_task(312, step_index=11)))
+    os.utime(early_plan, (now - 30, now - 30))
+    os.utime(late_implement, (now - 10, now - 10))
+    assert farmd.stage_for_index(11) > farmd.stage_for_index(4), "the fixture needs the later task to outrank"
+
+    states = client.post("/runs/status", json={"run_ids": [303, 301, 302, 311, 312]}).json()["states"]
+    assert {rid: (s["lane"], s["position"]) for rid, s in states.items()} == {
+        "301": ("pm", 0),
+        "302": ("pm", 1),
+        "303": ("pm", 2),
+        "312": ("runs", 0),
+        "311": ("runs", 1),
     }
 
 
@@ -2842,6 +2880,8 @@ def test_a_full_check_queue_holds_an_implement_and_it_starts_once_a_waiter_clear
                 "state": "queued",
                 "reason": "Waiting for check capacity (2 runs waiting for 2 check slots)",
                 "hold": farmd.CHECK_CAPACITY_HOLD,
+                "lane": "runs",
+                "position": 0,
             }
         }
     }

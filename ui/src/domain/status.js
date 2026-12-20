@@ -25,6 +25,16 @@ export function checkCapacityHold(item) {
   return item.activeRun.reason || 'Waiting for check capacity'
 }
 
+// HZ-1079: a queued run's label, from its place in the farm's queue
+// (activeRun.position: how many runs are ahead). With no position (an older
+// farm, or a memory wait) it stays the plain "Queued".
+export function queuedLabel(activeRun) {
+  const position = activeRun?.position
+  if (!Number.isInteger(position) || position < 0) return 'Queued'
+  if (position === 0) return 'Queued, next up'
+  return `Queued behind ${position} ${position === 1 ? 'run' : 'runs'}`
+}
+
 // HZ-335: an item held up by an open dependency, read from the API's
 // item.blocked as given (HZ-95: no client-side derivation). Nothing runs for
 // it, so it must never look like an agent is working or offer Pause work.
@@ -118,7 +128,7 @@ export function itemStatus(item, verbose = false, { deployBlock = null } = {}) {
   // HZ-540: a queued sub-step names the sub-step when the farm gave no reason.
   const sub = currentSubstep(item)
   if (isQueued(item)) {
-    return { label: 'Queued', color: 'var(--muted-strong)', bg: 'var(--chip)', reason: item.activeRun.reason || sub?.label || undefined }
+    return { label: queuedLabel(item.activeRun), color: 'var(--muted-strong)', bg: 'var(--chip)', reason: item.activeRun.reason || sub?.label || undefined }
   }
   if (sub) return { label: 'At a sub-step', color: 'var(--primary-ink)', bg: 'var(--primary-bg)', reason: sub.label }
   const agent = stepAgentToken(cur)

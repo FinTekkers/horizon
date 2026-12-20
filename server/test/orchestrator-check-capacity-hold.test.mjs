@@ -46,7 +46,7 @@ const activeRunId = (itemId) => db.prepare("SELECT id FROM step_run WHERE item_i
 const stepRun = (runId) => db.prepare('SELECT * FROM step_run WHERE id = ?').get(runId)
 
 function held(runId) {
-  orchestrator.setRunStateForTest(runId, 'queued', HELD_REASON, orchestrator.CHECK_CAPACITY_HOLD)
+  orchestrator.setRunStateForTest(runId, 'queued', HELD_REASON, { hold: orchestrator.CHECK_CAPACITY_HOLD })
 }
 
 test('a run farmd reports held for check capacity outlives the queue watchdog, and keeps its hold on the item', async () => {
@@ -77,7 +77,8 @@ test('stale run states never hold a run open: the watchdog fails it as today', a
   const runId = activeRunId('H-2')
   held(runId)
   const realNow = Date.now
-  Date.now = () => realNow() + 61_000 // the last answer is over a minute old
+  // HZ-1079: a reply older than 3 poll intervals (3h here) is stale.
+  Date.now = () => realNow() + 3 * 60 * 60 * 1000 + 1000
   try {
     await wait(400)
   } finally {

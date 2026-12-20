@@ -2213,8 +2213,10 @@ export function listUsageWaits() {
 function withRunState(activeRun) {
   if (!activeRun) return null
   const cached = runStateProvider()[String(activeRun.id)]
+  // HZ-1079: a queued run's place in its farm lane (how many runs are ahead).
+  const position = Number.isInteger(cached?.position) && cached.position >= 0 ? cached.position : null
   // HZ-1078: `hold` names why farmd holds a queued run (check_capacity).
-  return { ...activeRun, state: cached?.state || 'running', reason: cached?.reason || null, hold: cached?.hold || null }
+  return { ...activeRun, state: cached?.state || 'running', reason: cached?.reason || null, position, hold: cached?.hold || null }
 }
 
 // ---- Farm health (HZ-563), read-only ----
