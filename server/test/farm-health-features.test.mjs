@@ -105,7 +105,8 @@ test('metric 2: with no new env set, everything but features matches the pre-reg
     // HZ-1058: so is `agentReplies`; a farmd that sends none leaves it null.
     // HZ-1056: and `agent`, null from a farmd that sends no agent block.
     // HZ-1078: and the check tile's `unthrottled24h`, null with no farmd count.
-    const { features, provider, models, agentReplies, agent, ...rest } = await publicBody(stubDeps({ farmPaths }))
+    // HZ-1084: and `fullSuiteRuns`, empty before the first daily full run.
+    const { features, provider, models, agentReplies, agent, fullSuiteRuns, ...rest } = await publicBody(stubDeps({ farmPaths }))
     const { tools, studio, ...design } = rest.design
     const { unthrottled24h, ...checks } = rest.capacity.checks
     const capacity = { ...rest.capacity, checks }
@@ -117,6 +118,7 @@ test('metric 2: with no new env set, everything but features matches the pre-reg
     assert.equal(agent, null)
     assert.deepEqual(provider, { notes: [] })
     assert.equal(agentReplies, null)
+    assert.deepEqual(fullSuiteRuns, [])
     assert.ok(Array.isArray(features) && features.length === FEATURES.length)
   }
 })

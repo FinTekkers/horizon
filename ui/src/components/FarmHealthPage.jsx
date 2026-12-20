@@ -994,6 +994,95 @@ export function AgentCard({ agent, now }) {
   )
 }
 
+// HZ-1084: the nightly run of every suite on main (server/src/fullSuiteRun.js),
+// the latest one per repo. A red run lists its failed suites and the merges
+// since the last green full run, the first place to look.
+const short = (sha) => (sha || '').slice(0, 7)
+
+function fullRunBadge(runs) {
+  if (runs.length === 0) return ['muted', 'no run yet']
+  const failed = runs.find((r) => r.outcome === 'fail')
+  if (failed) return ['red', `${plural(failed.failedSuites.length, 'suite', 'suites')} failed`]
+  if (runs.some((r) => r.outcome === 'error')) return ['amber', 'run did not finish']
+  if (runs.every((r) => r.outcome === 'pass')) return ['green', 'all suites passed']
+  return ['muted', 'running']
+}
+
+export function FullSuiteRunCard({ runs }) {
+  const list = Array.isArray(runs) ? runs : []
+  const [tone, badge] = fullRunBadge(list)
+  return (
+    <section aria-labelledby="farm-health-full-run" className="farm-health__card" data-testid="farm-health-full-run">
+      <div className="farm-health__card-head">
+        <h2 id="farm-health-full-run" className="farm-health__h2">
+          <span className={`farm-health__dot farm-health__dot--${tone}`} aria-hidden="true" />
+          Daily full run
+        </h2>
+        <span className={`farm-health__tag farm-health__tag--${tone}`}>{badge}</span>
+      </div>
+      {list.length === 0 ? (
+        <p className="farm-health__empty">No full run on main yet. It runs off-peak, once a night, when no item holds a check slot.</p>
+      ) : (
+        list.map((r) => (
+          <div key={r.repo} className="farm-health__full-run" data-outcome={r.outcome || 'running'}>
+            <dl className="farm-health__design-facts">
+              {list.length > 1 && (
+                <>
+                  <dt>Repo</dt>
+                  <dd>{r.repo}</dd>
+                </>
+              )}
+              <dt>Last run</dt>
+              <dd>
+                {dayTime(r.finishedAt, '') || 'running'} · main @ <code>{short(r.mainSha)}</code>
+              </dd>
+              {r.outcome !== 'pass' && (
+                <>
+                  <dt>Last green</dt>
+                  <dd>
+                    {r.lastGreen ? (
+                      <>
+                        {dayTime(r.lastGreen.finishedAt, '') || '—'} · main @ <code>{short(r.lastGreen.mainSha)}</code>
+                      </>
+                    ) : (
+                      'none yet'
+                    )}
+                  </dd>
+                </>
+              )}
+            </dl>
+            {r.outcome === 'fail' && r.failedSuites.length > 0 && (
+              <>
+                <h3 className="farm-health__h3">Failed suites</h3>
+                <ul className="farm-health__full-run-list" aria-label="Failed suites">
+                  {r.failedSuites.map((name) => (
+                    <li key={name}>
+                      <strong>{name}</strong>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {r.outcome !== 'pass' && r.mergesSinceGreen.length > 0 && (
+              <>
+                <h3 className="farm-health__h3">Merges since the last green full run · {r.mergesSinceGreen.length}</h3>
+                <ul className="farm-health__full-run-list" aria-label="Merges since the last green full run">
+                  {r.mergesSinceGreen.map((m) => (
+                    <li key={m.sha}>
+                      <code>{short(m.sha)}</code> {m.subject}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        ))
+      )}
+      <p className="farm-health__foot">A failure here doesn’t block items. It is reported on this card only.</p>
+    </section>
+  )
+}
+
 function Sections({ data, now, onOpenItem }) {
   const { capacity, box } = data
   const load = box.load || []
@@ -1064,6 +1153,8 @@ function Sections({ data, now, onOpenItem }) {
           />
         </div>
       </section>
+
+      <FullSuiteRunCard runs={data.fullSuiteRuns} />
 
       <div className="farm-health__row">
         <section aria-labelledby="farm-health-run" className="farm-health__card">

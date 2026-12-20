@@ -202,6 +202,20 @@ const deps = {
       ['claude:claude-sonnet-5-5', '2026-10-23T09:10:00.000Z'],
       ['muse:muse-spark-1.3', SECRET],
     ]),
+  // HZ-1084: a red daily full run; its detail and any extra key stay out.
+  fullSuiteRuns: () => [
+    {
+      repo: 'FinTekkers/horizon',
+      outcome: 'fail',
+      mainSha: '1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec',
+      finishedAt: '2026-10-23 03:41:00',
+      seconds: 1500,
+      detail: SECRET,
+      failedSuites: ['e2e', 'pytest'],
+      lastGreen: { mainSha: '01c4d2a701c4d2a701c4d2a701c4d2a701c4d2a7', finishedAt: '2026-10-22 03:38:00' },
+      mergesSinceGreen: [{ sha: '1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec', subject: 'HZ-1047: Record tokens', diff: SECRET }],
+    },
+  ],
 }
 
 const get = (cookie) => app.inject({ method: 'GET', url: '/api/admin/farm-health', headers: { cookie } })
@@ -323,6 +337,18 @@ const SHAPE = {
     state: null,
     whatsapp: ['commit', 'deployedCommit', 'match', 'startedCommit', 'state'],
   },
+  // HZ-1084
+  fullSuiteRuns: [
+    {
+      repo: null,
+      outcome: null,
+      mainSha: null,
+      finishedAt: null,
+      failedSuites: null,
+      lastGreen: ['finishedAt', 'mainSha'],
+      mergesSinceGreen: [['sha', 'subject']],
+    },
+  ],
 }
 
 // Walks the body against SHAPE: an object's keys must equal the allowlist

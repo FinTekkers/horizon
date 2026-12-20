@@ -347,6 +347,24 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_check_pass_lookup ON check_pass(repo, item_id, sha, finished_at);
 
+  -- HZ-1084: the daily full run of every suite on main (fullSuiteRun.js), one
+  -- row per run. outcome is NULL while it runs; failed_suites and merges (the
+  -- first-parent commits since the last green run, {sha, subject}) are JSON
+  -- arrays. No work_item reference: it belongs to the repo, not an item.
+  CREATE TABLE IF NOT EXISTS full_suite_run (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo          TEXT NOT NULL,
+    main_sha      TEXT NOT NULL,
+    started_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at   TEXT,
+    outcome       TEXT CHECK (outcome IN ('pass','fail','error')),
+    failed_suites TEXT NOT NULL DEFAULT '[]',
+    merges        TEXT NOT NULL DEFAULT '[]',
+    seconds       REAL,
+    detail        TEXT
+  );
+  CREATE INDEX IF NOT EXISTS full_suite_run_repo_started ON full_suite_run(repo, started_at DESC);
+
   -- HZ-327: one row per test per check run, from the JUnit XML the run's
   -- commands wrote (or one row per command that wrote none). tree_sha is the
   -- tree the run tested — "the same commit" for flake detection, since the

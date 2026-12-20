@@ -323,6 +323,22 @@ export function stripeConfig() {
 export function accountPurgeEnabled() {
   return process.env.ACCOUNT_PURGE === 'on'
 }
+// HZ-1084: the daily full run of every suite on main (fullSuiteRun.js). On
+// unless FULL_SUITE_RUN=off. FULL_SUITE_WINDOW_UTC is its off-peak window as
+// "HH-HH" in UTC, start inclusive, end exclusive (default 02-05); an end
+// before the start wraps past midnight. A malformed value is the default.
+// Read per call.
+export const FULL_SUITE_WINDOW_DEFAULT = Object.freeze({ startHour: 2, endHour: 5 })
+export function fullSuiteRunEnabled() {
+  return process.env.FULL_SUITE_RUN !== 'off'
+}
+export function fullSuiteWindow() {
+  const match = /^(\d{1,2})-(\d{1,2})$/.exec(String(process.env.FULL_SUITE_WINDOW_UTC ?? '').trim())
+  if (!match) return FULL_SUITE_WINDOW_DEFAULT
+  const [startHour, endHour] = [Number(match[1]), Number(match[2])]
+  if (startHour > 23 || endHour > 24 || startHour === endHour) return FULL_SUITE_WINDOW_DEFAULT
+  return { startHour, endHour }
+}
 // HZ-634: the owner's "new active customer" email goes out through the same
 // Gmail account as shoreward's contact form (GMAIL_USER / GMAIL_APP_PASSWORD,
 // as in /etc/horizon/contact.env). OWNER_NOTIFY_EMAIL is the recipient; unset,

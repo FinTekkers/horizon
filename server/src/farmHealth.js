@@ -353,6 +353,8 @@ export const defaultDeps = {
   // HZ-1046: the usage limits active now, by model id, and each model's last finished step.
   modelLimits: () => store.activeModelLimits(Date.now()),
   lastRunByModel: () => store.lastRunByModel(),
+  // HZ-1084: each repo's latest daily full run.
+  fullSuiteRuns: () => store.latestFullSuiteRuns(),
 }
 
 // ---- HZ-969: design steps ----
@@ -807,6 +809,8 @@ export async function collectOnce(deps = defaultDeps) {
     models: modelsOf(providersRaw, { limits: readDep(deps.modelLimits), lastRun: readDep(deps.lastRunByModel), nowMs: now }),
     // HZ-1056: advisory, like models; deriveHealth never reads it.
     agent: agentOf(farmRaw?.agent),
+    // HZ-1084: advisory too; a red full run never turns the farm red.
+    fullSuiteRuns: readDep(deps.fullSuiteRuns) || [],
   }
 }
 
@@ -887,6 +891,20 @@ const pubAgent = (a) => {
   return web && { ...web, whatsapp: pubAgentProcess(a.whatsapp), drainStartedAt: str(a.drainStartedAt, 40), drainLimitS: num(a.drainLimitS) }
 }
 
+// HZ-1084: named keys only. Shas, subjects and suite names, never output.
+const MAX_FULL_SUITE_MERGES = 50
+const pubFullSuiteRun = (r) => ({
+  repo: str(r?.repo, 120),
+  outcome: ['pass', 'fail', 'error'].includes(r?.outcome) ? r.outcome : null,
+  mainSha: str(r?.mainSha, 40),
+  finishedAt: isoOfSql(r?.finishedAt),
+  failedSuites: (Array.isArray(r?.failedSuites) ? r.failedSuites : []).map((v) => str(v, 60)).filter(Boolean),
+  lastGreen: r?.lastGreen ? { mainSha: str(r.lastGreen.mainSha, 40), finishedAt: isoOfSql(r.lastGreen.finishedAt) } : null,
+  mergesSinceGreen: (Array.isArray(r?.mergesSinceGreen) ? r.mergesSinceGreen : [])
+    .slice(0, MAX_FULL_SUITE_MERGES)
+    .map((m) => ({ sha: str(m?.sha, 40), subject: str(m?.subject, 200) })),
+})
+
 export function toPublic(snapshot) {
   const s = snapshot || {}
   const box = s.box || {}
@@ -955,6 +973,7 @@ export function toPublic(snapshot) {
     },
     models: pubModels(s.models),
     agent: pubAgent(s.agent),
+    fullSuiteRuns: (Array.isArray(s.fullSuiteRuns) ? s.fullSuiteRuns : []).map(pubFullSuiteRun),
   }
 }
 

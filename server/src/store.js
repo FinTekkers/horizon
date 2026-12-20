@@ -944,6 +944,83 @@ export function setScopeRepos(itemId, repos) {
   db.prepare('UPDATE work_item SET scope_repos_json = ? WHERE id = ?').run(JSON.stringify(repos), itemId)
 }
 
+// ---- HZ-1084: the daily full run (fullSuiteRun.js) ----
+
+export const FULL_SUITE_RUN_KEEP_DAYS = 90
+const jsonList = (text) => {
+  try {
+    const value = JSON.parse(text)
+    return Array.isArray(value) ? value : []
+  } catch {
+    return []
+  }
+}
+
+// startedAt: SQLite's UTC form (sqlTime); now when omitted.
+export function startFullSuiteRun({ repo, mainSha, startedAt = null }) {
+  return Number(
+    db
+      .prepare("INSERT INTO full_suite_run (repo, main_sha, started_at) VALUES (?, ?, COALESCE(?, datetime('now')))")
+      .run(repo, mainSha, startedAt).lastInsertRowid,
+  )
+}
+
+// A run that never started (no free slot, no map) leaves no row.
+export function discardFullSuiteRun(id) {
+  db.prepare('DELETE FROM full_suite_run WHERE id = ? AND outcome IS NULL').run(id)
+}
+
+// Closes a run, and drops runs older than FULL_SUITE_RUN_KEEP_DAYS.
+export function finishFullSuiteRun(id, { outcome, failedSuites = [], merges = [], seconds = null, detail = null }) {
+  db.prepare(
+    `UPDATE full_suite_run SET finished_at = datetime('now'), outcome = ?, failed_suites = ?, merges = ?, seconds = ?, detail = ?
+     WHERE id = ? AND outcome IS NULL`,
+  ).run(outcome, JSON.stringify(failedSuites), JSON.stringify(merges), seconds, detail, id)
+  db.prepare(`DELETE FROM full_suite_run WHERE started_at < datetime('now', ?)`).run(`-${FULL_SUITE_RUN_KEEP_DAYS} days`)
+}
+
+// A run still open at boot was killed with the old server: it is an error.
+export function closeUnfinishedFullSuiteRuns() {
+  return db
+    .prepare(`UPDATE full_suite_run SET finished_at = datetime('now'), outcome = 'error', detail = 'server restarted' WHERE outcome IS NULL`)
+    .run().changes
+}
+
+export function lastGreenFullSuiteRun(repo) {
+  const row = db
+    .prepare(`SELECT main_sha, finished_at FROM full_suite_run WHERE repo = ? AND outcome = 'pass' ORDER BY finished_at DESC, id DESC LIMIT 1`)
+    .get(repo)
+  return row ? { mainSha: row.main_sha, finishedAt: row.finished_at } : null
+}
+
+// Whether a run for the repo started at or after `sqlTimeText` (UTC, SQLite's format).
+export function fullSuiteRanSince(repo, sqlTimeText) {
+  return Boolean(db.prepare('SELECT 1 FROM full_suite_run WHERE repo = ? AND started_at >= ? LIMIT 1').get(repo, sqlTimeText))
+}
+
+// The newest finished run per repo, with that repo's last green run.
+export function latestFullSuiteRuns() {
+  const rows = db
+    .prepare(
+      `SELECT r.* FROM full_suite_run r
+       WHERE r.outcome IS NOT NULL AND r.id = (
+         SELECT id FROM full_suite_run WHERE repo = r.repo AND outcome IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 1)
+       ORDER BY r.repo`,
+    )
+    .all()
+  return rows.map((row) => ({
+    repo: row.repo,
+    outcome: row.outcome,
+    mainSha: row.main_sha,
+    finishedAt: row.finished_at,
+    seconds: row.seconds,
+    detail: row.detail,
+    failedSuites: jsonList(row.failed_suites),
+    mergesSinceGreen: jsonList(row.merges),
+    lastGreen: lastGreenFullSuiteRun(row.repo),
+  }))
+}
+
 // The newest check pass recorded for any item in the repo. check_pass keeps
 // passes only, pruned after CHECK_PASS_KEEP_MS, so 'none' can also mean the
 // last pass was pruned.
