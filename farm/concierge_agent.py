@@ -1094,9 +1094,9 @@ def _ask_model(
         if not fresh:
             _keep_session(state, project_id, channel, started_at, sent, raw)
 
-    def call(text: str, resume: str | None, sent: str) -> dict:
+    def call(sent: str, resume: str | None) -> dict:
         raw = run_agent(
-            text,
+            sent,
             agent=CONCIERGE_MODEL_AGENT,
             session_id=resume,
             append_system=ROLE_PROMPT,
@@ -1118,7 +1118,7 @@ def _ask_model(
         if round_ > 0:
             sent = f"Read results:\n{run_reads(asked, project_id, farmd_url)}\n\nAnswer the owner's message from these results."
             resume = turn_session if fresh else resume
-        reply_raw = call(sent, resume, sent)
+        reply_raw = call(sent, resume)
         turn_session = reply_raw.get("session_id")
 
         # The session save stays inside the closure, where it was before the
@@ -1128,7 +1128,18 @@ def _ask_model(
         # still takes the lossless retry, as it always has.
         def retry_once(retry_prompt: str, sent: str = sent, in_turn: bool = fresh and round_ > 0) -> str:
             log("invalid concierge reply; retrying once")
-            return call(retry_prompt, turn_session if in_turn else session_id(), sent)["result"]
+            retry = run_agent(
+                retry_prompt,
+                agent=CONCIERGE_MODEL_AGENT,
+                session_id=turn_session if in_turn else session_id(),
+                append_system=ROLE_PROMPT,
+                cwd=fence.get("cwd"),
+                add_dirs=fence.get("add_dirs"),
+                allowed_tools=fence.get("allowed_tools"),
+                disallowed_tools=fence.get("disallowed_tools"),
+            )
+            save(retry, sent)
+            return retry["result"]
 
         (reply, actions, notes, gate_options), more = parse_agent_reply(
             reply_raw["result"], retry_once, validate=lambda parsed: validate_reply(parsed, allowed)
