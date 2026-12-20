@@ -551,7 +551,7 @@ def _callers(source: str, name: str) -> set[str]:
 
 def test_guardrail_2_no_code_path_starts_a_turn_outside_the_lanes(monkeypatch, lanes):
     source = Path(ca.__file__).read_text()
-    assert _callers(source, "run_agent") == {"_ask_model", "_ask_model.retry_once"}
+    assert _callers(source, "run_agent") == {"_ask_model.call", "_ask_model.retry_once"}
     assert _callers(source, "process_turn") == {"ProjectLanes._run_next"}
 
     # The WhatsApp poll no longer drains the inbox.
