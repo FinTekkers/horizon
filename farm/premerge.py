@@ -315,6 +315,10 @@ def premerge_check(
                         test_runs=recorded["test_runs"],
                         branch_notes=recorded["branch_notes"],
                         slot_policy=slot_policy(timeout_s, queue_deadline - time.monotonic(), on_slot_event),
+                        # HZ-1084: the implement step's selection, on the
+                        # test-merge's own diff against main.
+                        select_suites=True,
+                        suite_base=base_sha,
                     )
                 finally:
                     out.update({key: value for key, value in recorded.items() if value})

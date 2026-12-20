@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "run_everything": [
+    "**/package.json",
+    "**/package-lock.json",
+    "**/yarn.lock",
+    "checks-map.json",
+    "scripts/run-suites.mjs",
+    "scripts/checks/**",
+    ".github/**"
+  ],
+  "contract": ["domain/**", "ui/src/api/**", "server/src/app.js"],
+  "contract_suites": ["server", "ui", "e2e"],
+  "lines": {
+    "npm-test": "^\\s*npm\\s+(run\\s+)?test(\\s|$)|run-suites\\.mjs",
+    "e2e": "\\btest:e2e\\b",
+    "pytest": "\\bpytest\\b"
+  },
+  "suites": {
+    "server": { "line": "npm-test", "paths": ["server/**", "docs/**", "farm/capture/**"] },
+    "ui": { "line": "npm-test", "paths": ["ui/**"] },
+    "shell": { "line": "npm-test", "paths": ["infra/host/**"] },
+    "runner": { "line": "npm-test", "paths": ["scripts/run-suites.test.mjs"] },
+    "checks-map": { "line": "npm-test", "always": true },
+    "e2e": { "line": "e2e", "paths": ["e2e/**", "ui/**"] },
+    "pytest": { "line": "pytest", "paths": ["farm/**"] }
+  }
+}
