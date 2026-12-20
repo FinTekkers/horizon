@@ -29,7 +29,7 @@ import { AGENTS, stepAgentToken } from '../domain/agentTokens'
 import { PHASE_ACCENT, PHASE_ACCENT_BG, priorityColor } from '../domain/lifecycle'
 import { choiceLabel } from '../../../domain/js/providers.js'
 import { PERSONAS, PERSONA_AGENT_ROLES, PRIMARY_PERSONA_AGENT, offeredPersonas, personaFor, personaId } from '../domain/personas'
-import { itemStatus, isDependencyBlocked, ruleBlockSummary, queuedToMerge } from '../domain/status'
+import { itemStatus, isDependencyBlocked, ruleBlockSummary, queuedToMerge, queuedLabel } from '../domain/status'
 import { pauseReason } from '../domain/pauseReason'
 import { holdFor } from '../domain/hold'
 import { gateActionOf } from '../domain/gateAction'
@@ -698,7 +698,7 @@ function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerNam
             style={{ color: queued ? 'var(--muted)' : ranAhead?.failed ? 'var(--danger-ink)' : STEP_META_COLOR[status] || 'var(--muted)' }}
           >
             {queued
-              ? 'Queued'
+              ? queuedLabel(item.activeRun)
               : mergeQueued
                 ? 'Queued to merge'
                 : ranAhead
