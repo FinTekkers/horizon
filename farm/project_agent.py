@@ -5,6 +5,11 @@ hand-offs between projects — through concierge_agent.process_turn, one model
 session per project. farmd launches it on every farm with a project, whether
 or not WhatsApp is on, and relaunches it at every boot.
 
+HZ-1062: one lane per project (concierge_agent.ProjectLanes). A dispatcher
+thread reads the inbox every DISPATCH_TICK_S; each project runs one turn at
+a time, in queue order, and projects run side by side under the farm's
+agent_cap() model slots.
+
 A web turn proposes; only the owner's click acts. Its set_priority, feedback
 and gate offers go back on the turn as proposals. Its one write, a change-set
 proposal through farmd, proves itself with FARM_AGENT_SECRET: farmd mints it
@@ -58,18 +63,31 @@ def main() -> None:
     loaded = agent_version.Loaded(agent_version.WEB, files=(concierge_agent.ROLE_PATH,), secret=config.FARM_AGENT_SECRET)
     concierge_agent.RUNNING["commit"] = loaded.commit
     state = concierge_agent.ConciergeState(AGENT_KEY, None)
-    log(f"project agent up for the Agent screen (poll every {config.FARM_WA_POLL_S}s)")
-    while True:
-        if concierge_agent.draining():
-            log("drained for a code update — exiting; farmd relaunches the agent on the new code")
-            return 0
+    cap = concierge_agent.agent_cap()
+    concierge_agent.configure_model_slots(cap)
+    log(
+        f"project agent up for the Agent screen (one lane per project, inbox read every "
+        f"{concierge_agent.DISPATCH_TICK_S}s, at most {cap} model calls at once on the farm)"
+    )
+    if args.once:
         try:
             concierge_agent.poll_inbox_once(state)
         except Exception as exc:
             log(f"project agent inbox error: {exc}")
         loaded.refresh()
-        if args.once:
-            return
+        return
+    # The dispatcher thread serves the inbox; this thread watches for a drain
+    # (HZ-1056) and keeps the loaded-code record fresh.
+    lanes = concierge_agent.ProjectLanes(state, cap)
+    lanes.start_dispatcher()
+    while True:
+        if concierge_agent.draining():
+            # Running turns finish; queued ones stay unclaimed for the
+            # relaunched agent.
+            lanes.stop()
+            log("drained for a code update — exiting; farmd relaunches the agent on the new code")
+            return 0
+        loaded.refresh()
         time.sleep(config.FARM_WA_POLL_S)
 
 

@@ -122,8 +122,22 @@ CHECK_SUBPROCESS_SCRUB = frozenset(
         # HZ-1023: the step agent reads it to pick its provider; the checked
         # repo's own suite asserts the unset default (claude).
         "HORIZON_DEFAULT_PROVIDER",
+        # HZ-1062: the farm's model-call cap; the checked repo's own
+        # suite asserts PROJECT_AGENT_CAP_DEFAULT.
+        "FARM_PROJECT_AGENT_CAP",
     }
 )
+
+# HZ-1062: FARM_PROJECT_AGENT_CAP — the most model calls the farm runs at
+# once, WhatsApp and Agent-screen turns together: the WhatsApp concierge and
+# the web project agent share these slots (concierge_agent.model_slot). Read
+# at call time in concierge_agent.agent_cap() only, so there is one reader;
+# the default lives here. 3 on the 4 vCPU host: each call is a CLI subprocess
+# of a few hundred MB beside 4 + 1 express + 1 PM step agents, on a host that
+# has had OOM kills. The concierge's serial WhatsApp thread holds at most one
+# slot, which leaves two for web lanes. Not in AGENT_NEVER_NEEDS: both agents
+# run in tmux sessions and must read it.
+PROJECT_AGENT_CAP_DEFAULT = 3
 
 
 # ---- HZ-249: per-repo dependency cache (farm/dep_cache.py) ----
