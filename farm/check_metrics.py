@@ -247,20 +247,15 @@ def unthrottled_since(since_epoch: float, path: Path | None = None) -> int | Non
     key = (str(path), stat.st_mtime_ns, stat.st_size)
     stamps = _unthrottled_cache.get(key)
     if stamps is None:
-        try:
-            text = path.read_text()
-        except (OSError, ValueError):
+        # read_records() reads an unreadable file as empty, which would be a
+        # false 0 here.
+        if not path.is_file() or not os.access(path, os.R_OK):
             return None
-        stamps = []
-        for line in text.splitlines():
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(record, dict) and is_unthrottled(record):
-                epoch = _record_epoch(record)
-                if epoch is not None:
-                    stamps.append(epoch)
+        try:
+            records, _skipped = read_records(path)
+        except ValueError:
+            return None
+        stamps = [epoch for epoch in map(_record_epoch, filter(is_unthrottled, records)) if epoch is not None]
         _unthrottled_cache.clear()
         _unthrottled_cache[key] = stamps
     return sum(1 for epoch in stamps if epoch >= since_epoch)
