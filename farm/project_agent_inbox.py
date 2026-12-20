@@ -174,10 +174,11 @@ def pending() -> list[dict]:
     return sorted(turns, key=lambda t: float(t.get("queuedAt") or 0))
 
 
-def claim(project_id: int, turn_id: str) -> bool:
+def claim(project_id: int, turn_id: str, agent: dict | None = None) -> bool:
     """Persist BEFORE the model call: a claimed turn is never run again.
     Atomic across threads and processes — True for exactly one caller, False
-    when another already holds the turn or it is not in this project."""
+    when another already holds the turn or it is not in this project.
+    HZ-1056: `agent` ({pid, commit}) records which agent process ran it."""
     path = _path(project_id, turn_id)
     if path is None or not path.exists():
         return False
@@ -185,8 +186,20 @@ def claim(project_id: int, turn_id: str) -> bool:
         os.close(os.open(_claim_marker(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except FileExistsError:
         return False
-    _update(project_id, turn_id, status="claimed", claimedAt=time.time())
+    fields = {"claimedBy": agent} if agent is not None else {}
+    _update(project_id, turn_id, status="claimed", claimedAt=time.time(), **fields)
     return True
+
+
+def claimed() -> list[dict]:
+    """HZ-1056: every turn an agent claimed and has not finished, so farmd
+    can fail the ones a forced relaunch cut off."""
+    turns = []
+    for path in INBOX_DIR.glob("*/t_*.json"):
+        turn = _read(path)
+        if turn and turn.get("status") == "claimed":
+            turns.append(turn)
+    return turns
 
 
 def finish(

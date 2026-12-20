@@ -27,6 +27,7 @@ import time
 # Imported before credentials.drop_from_process_environ() runs in main(), and
 # that order matters: config captures FARM_AGENT_SECRET at import, and the
 # drop then takes the name out of os.environ so the model never inherits it.
+from . import agent_version
 from . import config
 from . import concierge_agent
 from . import credentials
@@ -55,6 +56,12 @@ def main() -> None:
         log("FARM_AGENT_SECRET is not set — change sets cannot be proposed (farmd mints it at boot)")
 
     ensure_dirs()
+    # HZ-1056: what this process loaded, for farmd to compare with the
+    # checkout when a deploy restarts it. Its credential goes in hashed, so a
+    # farmd that keeps this process on unchanged code can still check it.
+    concierge_agent.RUNNING["key"] = agent_version.WEB
+    loaded = agent_version.Loaded(agent_version.WEB, files=(concierge_agent.ROLE_PATH,), secret=config.FARM_AGENT_SECRET)
+    concierge_agent.RUNNING["commit"] = loaded.commit
     state = concierge_agent.ConciergeState(AGENT_KEY, None)
     cap = concierge_agent.agent_cap()
     concierge_agent.configure_model_slots(cap)
@@ -67,13 +74,21 @@ def main() -> None:
             concierge_agent.poll_inbox_once(state)
         except Exception as exc:
             log(f"project agent inbox error: {exc}")
+        loaded.refresh()
         return
-    # The dispatcher thread serves the inbox; this thread only keeps the
-    # process up.
+    # The dispatcher thread serves the inbox; this thread watches for a drain
+    # (HZ-1056) and keeps the loaded-code record fresh.
     lanes = concierge_agent.ProjectLanes(state, cap)
     lanes.start_dispatcher()
     while True:
-        time.sleep(60)
+        if concierge_agent.draining():
+            # Running turns finish; queued ones stay unclaimed for the
+            # relaunched agent.
+            lanes.stop()
+            log("drained for a code update — exiting; farmd relaunches the agent on the new code")
+            return 0
+        loaded.refresh()
+        time.sleep(config.FARM_WA_POLL_S)
 
 
 if __name__ == "__main__":

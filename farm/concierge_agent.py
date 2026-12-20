@@ -79,6 +79,7 @@ import httpx
 from domain.py import priorities
 from domain.py.personas import CONCIERGE_MODEL_AGENT
 
+from . import agent_version
 from . import autopilot_command
 from . import concierge_routing
 from . import config
@@ -95,7 +96,8 @@ from .whatsapp.transport import Inbound, Transport, TransportError
 # no FARM_SHARED_SECRET, so its one authenticated read goes through farmd.
 FARMD = f"http://127.0.0.1:{FARM_PORT}"
 
-ROLE_PROMPT = (Path(__file__).parent / "roles" / "concierge.md").read_text()
+ROLE_PATH = Path(__file__).parent / "roles" / "concierge.md"
+ROLE_PROMPT = ROLE_PATH.read_text()
 # HZ-135: one declaration, in domain/priorities.json. This tuple used to be a
 # hand-typed copy that had to agree with the API enum it POSTs into — and with
 # wizard.py's, one file over.
@@ -151,6 +153,18 @@ LEGACY_STATE_FILES = (
     "concierge-wizard-{}.json",
     "concierge-choice-{}.json",
 )
+# HZ-1056: this process's agent_version key and the commit it started on,
+# set by main() here or in farm/project_agent.py. Each inbox turn's claim
+# records the commit with the pid, so a turn says which code ran it.
+RUNNING = {"key": None, "commit": None}
+
+
+def draining() -> bool:
+    """HZ-1056: farmd asked this process to stop for a code update. Checked
+    before each message or turn is claimed, never in the middle of one."""
+    return RUNNING["key"] is not None and agent_version.drain_requested(RUNNING["key"], os.getpid())
+
+
 # HZ-1054: line 1 of every turn prompt names its channel, so the role file
 # can branch on it. Only the builder that runs picks it — never message text.
 # HZ-1060: the channel also picks a project's session file.
@@ -1308,9 +1322,15 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
     proved with the web agent's own FARM_AGENT_SECRET, which only stores a set
     for the owner's PIN. A hand-off turn runs and proposes nothing: it only
     puts the held piece in the receiving session's history. HZ-1062: the
-    caller, a ProjectLanes worker, has already claimed the turn and holds its
-    project's lock."""
+    caller, a ProjectLanes worker, holds its project's lock."""
     project_id, turn_id = turn["projectId"], turn["turnId"]
+    # Claimed atomically before the model call (HZ-1062), with this process's
+    # pid and commit (HZ-1056): a turn another worker or process holds is
+    # skipped, and a relaunch that stops this one mid-turn fails the turn —
+    # it is never run a second time.
+    if not project_agent_inbox.claim(project_id, turn_id, {"pid": os.getpid(), "commit": RUNNING["commit"]}):
+        return
+    log(f"processing {turn['source']} turn {turn_id} for project {project_id}")
     started_at = time.time()
     rolled_over_at = None
     try:
@@ -1438,8 +1458,8 @@ def project_lock(project_id: int) -> _FifoLock:
 class ProjectLanes:
     """One lane per project over the inbox: turns of one project run one at
     a time in queuedAt order; turns of different projects run side by side,
-    at most `cap` at once. Every inbox turn runs through _run_next, which
-    claims it before the model call."""
+    at most `cap` at once. Every inbox turn runs through _run_next, whose
+    process_turn claims it before the model call."""
 
     def __init__(self, state: ConciergeState, cap: int, base_url: str = HORIZON_URL, farmd_url: str = FARMD):
         self.state = state
@@ -1458,6 +1478,8 @@ class ProjectLanes:
         """Queues each pending turn not already in a lane; starts the lane of
         each project with work and no running turn. Returns how many turns it
         queued."""
+        if draining():
+            return 0  # HZ-1056: left pending for the relaunched agent
         turns = project_agent_inbox.pending()
         queued = 0
         with self._guard:
@@ -1493,8 +1515,8 @@ class ProjectLanes:
             lane = self._queues.get(project_id)
             turn = lane.popleft() if lane else None
         try:
-            if turn is not None and not self._stopping.is_set() and project_agent_inbox.claim(project_id, turn["turnId"]):
-                log(f"processing {turn['source']} turn {turn['turnId']} for project {project_id}")
+            # HZ-1056: a drain leaves the turn unclaimed for the relaunched agent.
+            if turn is not None and not self._stopping.is_set() and not draining():
                 with project_lock(project_id):
                     process_turn(turn, self.state, self.base_url, self.farmd_url)
         except Exception as exc:
@@ -1581,6 +1603,8 @@ def poll_messages_once(
     agent. Inbox turns are never drained here (HZ-1055, HZ-1062)."""
     handled = 0
     for msg in transport.fetch_new(state.cursor):
+        if draining():
+            break  # unclaimed, so the cursor stays put for the relaunched agent
         if state.is_processed(msg.msg_id):
             state.claim(msg)  # advance the cursor past an already-done message
             continue
@@ -1665,6 +1689,11 @@ def main() -> None:
         # misconfiguration is visible in the tmux pane and the log.
         raise SystemExit("FARM_WA_ALLOWED_JIDS is empty — set the allowlist before enabling the concierge")
     transport = make_transport()
+    # HZ-1056: what this process loaded, for farmd to compare with the
+    # checkout when a deploy restarts it.
+    RUNNING["key"] = agent_version.WHATSAPP
+    loaded = agent_version.Loaded(agent_version.WHATSAPP, files=(ROLE_PATH,))
+    RUNNING["commit"] = loaded.commit
     migrated = migrate_legacy_state(slugify(args.legacy_slug) if args.legacy_slug else "")
     if migrated:
         log(f"copied legacy concierge state from '{args.legacy_slug}': {', '.join(p.name for p in migrated)}")
@@ -1678,7 +1707,11 @@ def main() -> None:
     )
 
     while True:
+        if draining():
+            log("drained for a code update — exiting; farmd relaunches the agent on the new code")
+            return 0
         poll_turns_once(transport, state)
+        loaded.refresh()
         if args.once:
             return
         time.sleep(config.FARM_WA_POLL_S)

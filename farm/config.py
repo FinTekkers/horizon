@@ -329,6 +329,10 @@ def muse_sessions_dir() -> Path:
 # are not scoped by FARM_HOME, so a test farmd on the host tmux would
 # otherwise replace the live ones.
 FARM_AGENT_DISABLED = os.environ.get("FARM_AGENT_DISABLED", "0").strip().lower() in ("1", "true", "yes")
+# HZ-1056: how long farmd waits, after a deploy changed the agent's code,
+# for its in-flight turn to finish. Past it, farmd stops the agent, fails
+# that turn and relaunches. 0 relaunches at once.
+FARM_AGENT_DRAIN_LIMIT_S = max(0, int(os.environ.get("FARM_AGENT_DRAIN_LIMIT_S", "600")))
 # HZ-1060: a project's web session rolls over to a fresh one once its tracked
 # context size reaches this many tokens. Keep it below the model's context
 # limit (200k on the Claude models); lower it on a host with a smaller model.
