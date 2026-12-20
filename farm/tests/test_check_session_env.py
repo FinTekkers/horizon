@@ -61,7 +61,9 @@ def test_a_vanished_or_unreadable_proc_entry_is_skipped_not_crashed_on():
 
 def test_the_concierge_grant_is_subtracted_from_what_counts_as_a_leak():
     assert cse.forbidden_names("farm-run-x") == frozenset(tmux_mgr.NEVER_FORWARD)
-    assert cse.forbidden_names("farm-concierge-horizon") == frozenset({"FARM_SHARED_SECRET"})
+    assert cse.forbidden_names("farm-concierge-horizon") == frozenset({"FARM_SHARED_SECRET", "FARM_AGENT_SECRET"})
+    # HZ-1055: the web agent holding WA_APPROVAL_SECRET is a leak.
+    assert cse.forbidden_names("farm-agent-_shared") == frozenset({"FARM_SHARED_SECRET", "WA_APPROVAL_SECRET"})
 
 
 # ---- reporting: names out, values never ----

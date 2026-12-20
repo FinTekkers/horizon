@@ -153,8 +153,8 @@ to stop attaching polls entirely.
 | `FARM_WA_GROUP_JIDS` | (empty = no groups) | comma-separated group jids (`...@g.us`) the concierge serves; group messages need the group listed here AND an allowlisted sender |
 | `WA_DB_PATH` | (required) | the bridge's `store/messages.db` |
 | `WA_BRIDGE_URL` | http://localhost:8080 | the bridge's REST endpoint |
-| `FARM_WA_POLL_S` | 5 | WhatsApp poll interval only; Agent-screen turns are dispatched every 0.5 s on their own thread (HZ-1062) |
-| `FARM_PROJECT_AGENT_CAP` | 3 | most model calls the concierge runs at once, WhatsApp plus web; one lane per project runs one turn at a time. `1` serialises every call |
+| `FARM_WA_POLL_S` | 5 | WhatsApp poll interval only; the web project agent reads Agent-screen turns every 0.5 s (HZ-1062) |
+| `FARM_PROJECT_AGENT_CAP` | 3 | most model calls the farm's agents run at once, WhatsApp concierge plus web project agent; one lane per project runs one turn at a time. `1` serialises every call |
 | `FARM_WA_TRANSPORT` | mcp_bridge | `cloud_api` arrives with the Option B cutover |
 | `FARM_UI_URL` | http://localhost:5173 | web UI base, for deep links texted back on item creation |
 | `FARM_WA_SENDER_NAMES` | `{}` | JSON jid->name map, e.g. `{"15551112222":"David"}` — every wizard/approval reply names whose turn it is |

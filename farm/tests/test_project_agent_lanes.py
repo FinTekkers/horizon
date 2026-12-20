@@ -1,6 +1,10 @@
 """HZ-1062: Agent-screen turns are served apart from the WhatsApp poll, one
 lane per project, under one cap on model calls.
 
+Since HZ-1055 WhatsApp is the concierge process's and the inbox the web
+project agent's. Here both run in this process, on their own threads and
+their own ConciergeState, as the two processes do.
+
 The model is a thread-safe recorder (Recorder) that stamps each call's start
 and end with time.monotonic(); a test's hook can hold a call on an Event or
 fail it. farmd and the Node server are StubHorizon, the snapshot is
@@ -14,7 +18,9 @@ import, so nothing here reaches the real farm; this file spawns no process.
 
 import ast
 import copy
+import fcntl
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -23,7 +29,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from farm import concierge_agent as ca
-from farm import config, farmd, project_agent_inbox as inbox, workspaces
+from farm import config, farmd, project_agent, project_agent_inbox as inbox, workspaces
 from farm.config import STATE_DIR, ensure_dirs
 from wa_fakes import FakeTransport, StubHorizon
 
@@ -48,9 +54,10 @@ BUDGET_S = 2.0  # metric lines 1 and 2
 
 
 def _wipe():
-    for path in [*inbox.INBOX_DIR.glob("*/t_*.json"), *inbox.INBOX_DIR.glob("*/t_*.claim")]:
-        path.unlink()
-    for path in STATE_DIR.glob("concierge-session-_p*.txt"):
+    for pattern in ("*/t_*.json", "*/t_*.claim", "*/reset.json"):
+        for path in inbox.INBOX_DIR.glob(pattern):
+            path.unlink()
+    for path in STATE_DIR.glob("concierge-session-_p*"):
         path.unlink()
     for pattern in ca.LEGACY_STATE_FILES:
         (STATE_DIR / pattern.format(ca.CONCIERGE_KEY)).unlink(missing_ok=True)
@@ -158,6 +165,13 @@ class Recorder:
 
 
 def state_of():
+    """The web project agent's state."""
+    return ca.ConciergeState(project_agent.AGENT_KEY, None)
+
+
+def wa_state_of(t):
+    """The WhatsApp concierge's state. Built with no transport so its cursor
+    starts at 0 and the messages seeded on `t` are read, not baselined past."""
     return ca.ConciergeState(ca.CONCIERGE_KEY, None)
 
 
@@ -182,10 +196,10 @@ def test_metric_1_a_web_turn_queued_behind_a_50_message_burst_starts_within_2s_a
     t = FakeTransport()
     for i in range(50):
         t.seed(f"HZ-12 status, burst {i}?")
-    state = state_of()
-    lane_set = lanes(state, 3)
+    state = wa_state_of(t)
+    lane_set = lanes(state_of(), 3)
     lane_set.start_dispatcher()
-    burst = threading.Thread(target=ca.poll_messages_once, args=(t, state, lanes.stub.url, lanes.stub.url), kwargs={"lanes": lane_set})
+    burst = threading.Thread(target=ca.poll_messages_once, args=(t, state, lanes.stub.url, lanes.stub.url))
     burst.start()
     try:
         model.wait_for(lambda calls: any("WhatsApp message" in c["prompt"] for c in calls))
@@ -484,19 +498,38 @@ def test_guardrail_1_a_turn_claimed_before_a_crash_is_never_run_by_a_fresh_lane_
 def test_guardrail_2_the_cap_covers_whatsapp_and_web_calls_together(monkeypatch, lanes):
     model = Recorder(monkeypatch, hook=lambda call: time.sleep(0.3))
     t = FakeTransport()
-    t.seed("status of DEMO-1?")  # the shared session: no project lock
-    state = state_of()
+    t.seed("status of DEMO-1?")
     inbox.enqueue(HZ, "capped web turn one", "web")
     inbox.enqueue(US, "capped web turn two", "web")
-    lane_set = lanes(state, 2)
+    lane_set = lanes(state_of(), 2)
 
     lane_set.dispatch_once()
-    ca.poll_messages_once(t, state, lanes.stub.url, lanes.stub.url, lanes=lane_set)
+    ca.poll_messages_once(t, wa_state_of(t), lanes.stub.url, lanes.stub.url)
     assert lane_set.wait_idle(20)
 
     assert len(model.calls) == 3
     assert model.max_in_flight <= 2
     assert len(t.sent) == 1
+
+
+def test_guardrail_2_a_slot_held_by_the_other_process_counts_against_the_cap(monkeypatch, lanes):
+    """The concierge and the web agent are two processes sharing the slot
+    files. flock binds per open file, so a slot file opened and locked here
+    stands for the other process holding it."""
+    model = Recorder(monkeypatch, hook=lambda call: time.sleep(0.2))
+    lane_set = lanes(state_of(), 2)
+    ca.MODEL_SLOTS_DIR.mkdir(parents=True, exist_ok=True)
+    held = os.open(ca.MODEL_SLOTS_DIR / "0.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        turns = {pid: inbox.enqueue(pid, f"turn beside the concierge in {pid}", "web") for pid in (HZ, US)}
+        lane_set.dispatch_once()
+        model.wait_for(lambda calls: len(calls) == 2 and all(c["end"] for c in calls))
+        assert model.max_in_flight == 1  # one slot was the other process's
+    finally:
+        os.close(held)
+    assert lane_set.wait_idle(20)
+    assert all(inbox.status(pid, turn_id)["status"] == "done" for pid, turn_id in turns.items())
 
 
 def _callers(source: str, name: str) -> set[str]:
@@ -537,8 +570,8 @@ def test_guardrail_3_two_projects_running_at_once_keep_their_own_session_tools_a
     both = threading.Barrier(2)
     model = Recorder(monkeypatch, hook=lambda call: both.wait(10))
     state = state_of()
-    state.save_session("sess-hz", HZ)
-    state.save_session("sess-us", US)
+    state.save_session("sess-hz", HZ, ca.CHANNEL_WEB)
+    state.save_session("sess-us", US, ca.CHANNEL_WEB)
     hz_turn, us_turn = inbox.enqueue(HZ, "own turn on Horizon", "web"), inbox.enqueue(US, "own turn on FinTekkers", "web")
     lane_set = lanes(state, 3)
 
@@ -551,34 +584,32 @@ def test_guardrail_3_two_projects_running_at_once_keep_their_own_session_tools_a
     assert (hz_call["cwd"], us_call["cwd"]) == (str(hubs[HZ]), str(hubs[US]))
     assert not any(str(hubs[US]) in d for d in hz_call["add_dirs"] or [])
     assert not any(str(hubs[HZ]) in d for d in us_call["add_dirs"] or [])
-    assert state.session_id(HZ) == f"sess-{hz_call['n']}" and state.session_id(US) == f"sess-{us_call['n']}"
+    assert state.session_id(HZ, ca.CHANNEL_WEB) == f"sess-{hz_call['n']}" and state.session_id(US, ca.CHANNEL_WEB) == f"sess-{us_call['n']}"
     for project_id, turn_id in ((HZ, hz_turn), (US, us_turn)):
         files = sorted(p.name for p in (inbox.INBOX_DIR / str(project_id)).iterdir())
         assert files == [f"{turn_id}.claim", f"{turn_id}.json"]
         assert inbox.status(project_id, turn_id)["status"] == "done"
 
 
-def test_guardrail_3_whatsapp_and_web_turns_for_one_project_never_overlap_and_both_session_saves_land(monkeypatch, lanes):
+def test_guardrail_3_whatsapp_and_web_turns_for_one_project_keep_their_own_sessions_and_both_saves_land(monkeypatch, lanes):
+    """HZ-1060 gave each channel its own session file and HZ-1055 its own
+    process, so the two run side by side and neither save clobbers the other."""
     model = Recorder(monkeypatch, hook=lambda call: time.sleep(0.4))
     t = FakeTransport()
     t.seed("HZ-12 status from WhatsApp?")
-    state = state_of()
-    state.save_session("sess-hz-0", HZ)
+    wa_state, web_state = wa_state_of(t), state_of()
+    wa_state.save_session("sess-hz-wa", HZ)
+    web_state.save_session("sess-hz-web", HZ, ca.CHANNEL_WEB)
     turn_id = inbox.enqueue(HZ, "web turn on HZ-12", "web")
-    lane_set = lanes(state, 3)
+    lane_set = lanes(web_state, 3)
 
-    web = threading.Thread(target=lane_set.dispatch_once)
-    web.start()
-    ca.poll_messages_once(t, state, lanes.stub.url, lanes.stub.url, lanes=lane_set)
-    web.join(10)
+    lane_set.dispatch_once()
+    ca.poll_messages_once(t, wa_state, lanes.stub.url, lanes.stub.url)
     assert lane_set.wait_idle(20)
 
-    first, second = sorted(model.calls, key=lambda c: c["start"])
-    assert {"WhatsApp message" in first["prompt"], "WhatsApp message" in second["prompt"]} == {True, False}
-    assert second["start"] >= first["end"]
-    # Each resumed the session the call before it saved: no save was lost.
-    assert first["session_id"] == "sess-hz-0"
-    assert second["session_id"] == f"sess-{first['n']}"
-    assert state.session_id(HZ) == f"sess-{second['n']}"
+    [wa_call], [web_call] = model.with_text("WhatsApp message"), model.with_text("web turn on HZ-12")
+    assert (wa_call["session_id"], web_call["session_id"]) == ("sess-hz-wa", "sess-hz-web")
+    assert wa_state.session_id(HZ) == f"sess-{wa_call['n']}"
+    assert web_state.session_id(HZ, ca.CHANNEL_WEB) == f"sess-{web_call['n']}"
     assert inbox.status(HZ, turn_id)["status"] == "done"
     assert len(t.sent) == 1

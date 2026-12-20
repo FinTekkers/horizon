@@ -12,6 +12,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import shlex
 import signal
 import tempfile
@@ -31,7 +32,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 # tags this daemon relays are the ones the server classifies, by construction.
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
-from . import design_backend, project_agent_inbox, task_driver
+from . import design_backend, project_agent_inbox, project_agent_session, task_driver
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -125,6 +126,16 @@ LEGACY_PM_SESSION_PREFIX = "farm-pm-"
 # farm-concierge-<slug> can be this session.
 CONCIERGE_SESSION_PREFIX = "farm-concierge-"
 CONCIERGE_SESSION = "farm-concierge-_shared"
+# HZ-1055: the web project agent — the Agent screen's turns, with or without
+# WhatsApp. Its farm-agent- prefix is what tmux_mgr's FARM_AGENT_SECRET grant
+# keys on; WA_APPROVAL_SECRET is never in its environment.
+AGENT_SESSION = "farm-agent-_shared"
+
+# HZ-1055: the web agent's change-set credential, minted once per farmd boot
+# and never written to an env file. Set in os.environ so tmux_mgr forwards it
+# to AGENT_SESSION alone; every boot relaunches that session, so no agent
+# keeps an older boot's value.
+farm_config.FARM_AGENT_SECRET = os.environ["FARM_AGENT_SECRET"] = secrets.token_urlsafe(32)
 
 # run_id -> tmux session name for launched ephemeral runs (so cancel can kill).
 RUN_SESSIONS: dict = {}
@@ -1885,14 +1896,15 @@ def _retire_legacy_concierge_sessions() -> list[str]:
 
 
 def _maybe_launch_concierge() -> bool:
-    """The project agent, with WhatsApp as an optional adapter (HZ-1053) —
-    launches whenever the farm has a project, whatever FARM_WA_ENABLED says.
-    FARM_AGENT_DISABLED (test harnesses only) keeps it from launching.
+    """WhatsApp concierge (HZ-7) — launches only with FARM_WA_ENABLED=1.
+    HZ-1055: it serves WhatsApp only; the Agent screen's turns are
+    AGENT_SESSION's. FARM_AGENT_DISABLED (test harnesses only) keeps it from
+    launching.
 
     HZ-209: one session, CONCIERGE_SESSION, for every enabled project. Every
     launch (boot and the watchdog's revive) retires per-project sessions
     first, so a second concierge can never run alongside it."""
-    if farm_config.FARM_AGENT_DISABLED or not state["project"]:
+    if not farm_config.FARM_WA_ENABLED or farm_config.FARM_AGENT_DISABLED or not state["project"]:
         return False
     _retire_legacy_concierge_sessions()
     slug = slugify(state["project"]["name"])
@@ -1906,9 +1918,52 @@ def _maybe_launch_concierge() -> bool:
     return True
 
 
+def _maybe_launch_agent() -> bool:
+    """HZ-1055: the web project agent — launches whenever the farm has a
+    project, whatever FARM_WA_ENABLED says. FARM_AGENT_DISABLED (test
+    harnesses only) keeps it from launching. new_session kills a running
+    AGENT_SESSION first, so exactly one process drains the inbox."""
+    if farm_config.FARM_AGENT_DISABLED or not state["project"]:
+        return False
+    tmux_mgr.new_session(
+        AGENT_SESSION,
+        f"{sys.executable} -m farm.project_agent",
+        cwd=str(Path(__file__).resolve().parent.parent),
+        log_file=str(LOGS_DIR / "agent-_shared.log"),
+    )
+    return True
+
+
+def _retire_concierge_with_whatsapp_off() -> bool:
+    """HZ-1055: with WhatsApp off no concierge runs. One an older farmd left
+    (HZ-1053 ran it with WhatsApp off, draining the inbox) is killed, so
+    AGENT_SESSION alone drains it. Never under FARM_AGENT_DISABLED (a test
+    farmd), and never another FARM_HOME's session."""
+    if farm_config.FARM_WA_ENABLED or farm_config.FARM_AGENT_DISABLED:
+        return False
+    if not tmux_mgr.session_exists(CONCIERGE_SESSION) or not _session_in_this_farm(CONCIERGE_SESSION):
+        return False
+    tmux_mgr.kill_session(CONCIERGE_SESSION)
+    print(f"farmd: retired {CONCIERGE_SESSION} — WhatsApp is off, and {AGENT_SESSION} serves the Agent screen", flush=True)
+    return True
+
+
+def _launch_project_agents() -> None:
+    """HZ-1055: at every boot — /farm/start and the adopt path alike — the
+    web agent and (WhatsApp on) the concierge are relaunched, so neither keeps
+    an older farmd's code or FARM_AGENT_SECRET."""
+    if _maybe_launch_agent():
+        print("farmd: project agent launched", flush=True)
+    if _maybe_launch_concierge():
+        print("farmd: WhatsApp concierge launched", flush=True)
+    else:
+        _retire_concierge_with_whatsapp_off()
+
+
 def _watchdog() -> None:
-    """The project agent (the concierge session) dies (a stray Ctrl-C in an
-    attached pane, a crash) — revive it, with or without WhatsApp (HZ-1053). PM steps have no long-lived session to revive (HZ-212): a dead
+    """The web project agent or the WhatsApp concierge dies (a stray Ctrl-C
+    in an attached pane, a crash) — revive it (HZ-1055: the agent with or
+    without WhatsApp). PM steps have no long-lived session to revive (HZ-212): a dead
     farm-run-* session is reconcile's job. Finished jobs are forwarded here
     too (HZ-378) — no third loop thread."""
     while True:
@@ -1916,11 +1971,15 @@ def _watchdog() -> None:
         with _lock:
             if state["status"] != "running" or not state["project"]:
                 continue
-            concierge = "" if farm_config.FARM_AGENT_DISABLED else _concierge_session_name()
-        if concierge and not tmux_mgr.session_exists(concierge):
-            print(f"farmd: watchdog reviving dead session {concierge}", flush=True)
+            wanted = [] if farm_config.FARM_AGENT_DISABLED else [(AGENT_SESSION, _maybe_launch_agent)]
+            if wanted and farm_config.FARM_WA_ENABLED:
+                wanted.append((_concierge_session_name(), _maybe_launch_concierge))
+        for name, launch in wanted:
+            if tmux_mgr.session_exists(name):
+                continue
+            print(f"farmd: watchdog reviving dead session {name}", flush=True)
             try:
-                _maybe_launch_concierge()
+                launch()
             except Exception as exc:
                 print(f"farmd: watchdog revive failed: {exc}", flush=True)
         try:
@@ -1965,12 +2024,13 @@ def _provision_hub(repo: str) -> bool:
 
 
 def _clone_hub(repo: str) -> None:
+    # HZ-1103: clone-only — an existing hub is never fetched or reset here.
     token = _hub_token()
     try:
-        workspaces.ensure(repo, token)
+        workspaces.ensure_hub(repo, token=token)
         print(f"farmd: workspace ready for {repo}", flush=True)
     except Exception as exc:
-        detail = str(exc)
+        detail = scrub(str(exc))
         if token:
             detail = detail.replace(token, "***")
         print(f"farmd: WARNING workspace for {repo} failed: {detail}", flush=True)
@@ -1994,8 +2054,7 @@ def _start_async(project: dict, repos: list, token: str | None) -> None:
             except Exception as exc:  # workspaces are not needed until phase 3
                 print(f"farmd: WARNING workspace for {entry['repo']} failed: {scrub(str(exc))}", flush=True)
 
-        if _maybe_launch_concierge():
-            print(f"farmd: project agent launched (WhatsApp {'on' if farm_config.FARM_WA_ENABLED else 'off'})", flush=True)
+        _launch_project_agents()
         with _lock:
             state.update(status="running", error=None, since=_now())
             _persist_state()
@@ -2106,6 +2165,61 @@ async def farm_start(request: Request):
         _hub_auth["token"] = body.get("token")
     threading.Thread(target=_start_async, args=(project, repos, body.get("token")), daemon=True).start()
     return {"ok": True, "starting": True}
+
+
+# HZ-1103: owner/name, as plan_bundle reads a scope repo.
+_HUB_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _hub_sync_repos(body) -> tuple[list[str], int] | str:
+    """(every internal project's repos, in order, deduped; how many tenant
+    projects were skipped), or the 400 error text. Validated whole before any
+    clone starts."""
+    projects = body.get("projects") if isinstance(body, dict) else None
+    if not isinstance(projects, list) or not all(isinstance(entry, dict) for entry in projects):
+        return "projects must be a list"
+    repos, skipped_tenant = [], 0
+    for entry in projects:
+        listed = entry.get("repos")
+        if not isinstance(listed, list):
+            return "repos must be a list"
+        names = [r.get("repo") if isinstance(r, dict) else None for r in listed]
+        if not all(isinstance(name, str) and _HUB_REPO.match(name) for name in names):
+            return "invalid repo"
+        # HZ-758: a tenant project's hubs are its run user's own.
+        if credentials.is_tenant_project(entry.get("project")):
+            skipped_tenant += 1
+            continue
+        repos += names
+    return list(dict.fromkeys(repos)), skipped_tenant
+
+
+@app.post("/farm/hubs/sync")
+async def farm_hubs_sync(request: Request):
+    """HZ-1103: the server's project sync. Starts a background clone for each
+    internal project repo with no hub and returns at once. Clone-only: it
+    never restarts farmd, stops a run, or touches an existing hub."""
+    if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    wanted = _hub_sync_repos(body)
+    if isinstance(wanted, str):
+        return JSONResponse({"error": wanted}, status_code=400)
+    repos, skipped_tenant = wanted
+    started, in_flight, present = [], [], 0
+    for repo in repos:
+        if workspaces.hub_ready(repo):
+            present += 1
+        elif _provision_hub(repo):
+            started.append(repo)
+        else:
+            in_flight.append(repo)
+    if started:
+        print(f"farmd: hub sync cloning {', '.join(started)}", flush=True)
+    return {"ok": True, "started": started, "in_flight": in_flight, "present": present, "skipped_tenant": skipped_tenant}
 
 
 @app.post("/farm/stop")
@@ -2274,7 +2388,7 @@ async def steps_run(request: Request):
     if step_kind_mismatch(body["item"], body["step"]):
         return JSONResponse({"error": "step kind mismatch"}, status_code=400)
     # HZ-758: never for a tenant task — its run user clones its own hub.
-    if not _is_tenant(body) and not (workspaces.hub_path(item_repo) / ".git").exists():
+    if not _is_tenant(body) and not workspaces.hub_ready(item_repo):
         _provision_hub(item_repo)
     # Plan/review-summary steps go to the PM lane (one at a time); everything
     # else to the ephemeral lane (bounded by FARM_MAX_EPHEMERAL). Both launch
@@ -3422,8 +3536,9 @@ def internal_snapshot(scope: Literal["enabled", "agent"] = "enabled"):
 
 
 # ---- HZ-992: the project agents ----
-# The concierge process runs one agent session per project. Its project-
-# scoped reads and its one write go through farmd, which holds the farm
+# The web project agent (HZ-1055; WhatsApp turns: the concierge) runs one
+# model session per project. Its project-scoped reads and its one write go
+# through farmd, which holds the farm
 # secret, to the server's /api/farm/projects/:id/* routes; the server refuses
 # another project's item with the same 404 as a missing one. Status and body
 # pass through.
@@ -3431,9 +3546,14 @@ def internal_snapshot(scope: Literal["enabled", "agent"] = "enabled"):
 # The read is unauthenticated on loopback, like /internal/snapshot, and
 # narrower than it. The write is not: a stored change set does nothing
 # without the owner's PIN, but no other local process may propose one, so it
-# must carry the concierge's own approval credential (WA_APPROVAL_SECRET —
-# farmd and the concierge session hold it; tmux_mgr keeps it from every
-# step agent).
+# must carry the proposing process's own credential — WA_APPROVAL_SECRET from
+# the WhatsApp concierge, FARM_AGENT_SECRET from the web project agent
+# (HZ-1055). farmd holds both; tmux_mgr grants each to its one session and
+# keeps both from every step agent.
+#
+# HZ-1055: a web turn writes nothing else. Its set_priority, feedback and gate
+# offers come back on the turn as proposals; only the owner's click acts, on
+# the item's own owner route.
 #
 # The server's /api/project-agents routes reach the owner's conversation
 # through /agent/projects/*, which need x-farm-secret, so no agent can queue
@@ -3486,7 +3606,11 @@ def internal_unowned_item(item_id: str):
 
 @app.post("/internal/projects/{project_id}/change-sets")
 async def internal_project_change_set(project_id: int, request: Request):
-    if not _secret_matches(request.headers.get("x-wa-approval-secret", ""), farm_config.WA_APPROVAL_SECRET):
+    headers = request.headers
+    if not (
+        _secret_matches(headers.get("x-wa-approval-secret", ""), farm_config.WA_APPROVAL_SECRET)
+        or _secret_matches(headers.get("x-farm-agent-secret", ""), farm_config.FARM_AGENT_SECRET)
+    ):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     body = await _tasks_body(request)
     return await asyncio.to_thread(_relay_to_server, "POST", f"/api/farm/projects/{project_id}/change-sets", body)
@@ -3524,6 +3648,20 @@ def agent_project_turn(project_id: int, turn_id: str, request: Request):
     if turn is None:
         return JSONResponse({"error": "turn_not_found"}, status_code=404)
     return turn
+
+
+# HZ-1060: the Agent screen's "New conversation". It forgets only this
+# project's web session file and size sidecar, and records when, so a turn
+# already in flight does not save the old session back. WhatsApp's session,
+# other projects' sessions and every turn file are left alone. No running
+# agent is needed — deleting a file is enough — so it is never refused 503.
+@app.post("/agent/projects/{project_id}/conversations")
+def agent_project_conversation(project_id: int, request: Request):
+    if not _secret_matches(request.headers.get("x-farm-secret", ""), SHARED_SECRET):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    reset_at = project_agent_inbox.record_reset(project_id)
+    project_agent_session.reset_web_session(project_id)
+    return {"projectId": project_id, "resetAt": reset_at}
 
 
 def _notify_checks(run_id, phase: str) -> None:
@@ -3923,6 +4061,13 @@ assert_provider_auth()
 # HZ-714: before any agent session, so the tmux server's argv holds no value.
 tmux_mgr.ensure_server()
 _adopt_existing()
+# HZ-1055: an adopted farm never goes through /farm/start, so its agents are
+# relaunched here; a tmux fault must not keep farmd's API down.
+if state["status"] == "running":
+    try:
+        _launch_project_agents()
+    except Exception as exc:
+        print(f"farmd: WARNING project agent launch failed: {scrub(str(exc))}", flush=True)
 _adopt_jobs()
 _reconcile_claimed_runs()
 # HZ-569: a check this farmd ran before a restart left its processes with no

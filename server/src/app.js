@@ -549,6 +549,26 @@ function actorOf(request) {
   return request.user.name
 }
 
+// HZ-1055: an Agent-screen proposal's basis. A click sends the item's
+// updated_at as the agent saw it; /priority and /feedback refuse it 409
+// item_changed, writing nothing, when the item has changed since. Absent, or
+// an unknown item (the route's own 404 follows), it never refuses. The check
+// and the write run in one synchronous handler, so nothing lands in between.
+const IF_UPDATED_AT = { type: 'string', minLength: 1, maxLength: 64 }
+function itemChangedSince(id, ifUpdatedAt) {
+  if (ifUpdatedAt === undefined) return false
+  const item = store.getItem(id)
+  return !!item && item.updated_at !== ifUpdatedAt
+}
+// A successful write that sent ifUpdatedAt answers with the item's updated_at
+// after it, so the Agent screen can rebase the same reply's other proposals
+// for that item on its own click — and only on that. Callers that send no
+// basis keep the route's response exactly as before.
+function withUpdatedAt(id, ifUpdatedAt, result) {
+  if (ifUpdatedAt === undefined || result.error) return result
+  return { ...result, updatedAt: store.getItem(id)?.updated_at ?? null }
+}
+
 // HZ-786: the WhatsApp caller ladder — 503 with no WA_APPROVAL_SECRET on this
 // host, 401 for a wrong credential, 403 for a sender off WA_APPROVER_JIDS — in
 // that order and before any lookup, so a refused caller gets no oracle and
@@ -1823,7 +1843,33 @@ export function buildApp({
       const { channel } = request.query
       if (projectAgent.projectBlock(id) === 'project_not_found') return reply.code(404).send({ error: 'project_not_found' })
       if (FARM_URL) await projectAgent.backfillOutcomes(id, channel).catch(() => {})
-      return { projectId: id, channel, limit: projectAgent.HISTORY_LIMIT, turns: projectAgent.readHistory(id, channel) }
+      const turns = projectAgent.readHistory(id, channel)
+      return { projectId: id, channel, limit: projectAgent.HISTORY_LIMIT, turns, resets: projectAgent.readResets(id, channel, turns) }
+    },
+  )
+  // HZ-1060: "New conversation" — the project's next Agent-screen turn runs
+  // in a fresh model session, given only the turns after it. The farm's web
+  // session file is forgotten and a marker row is added to the thread: no
+  // Plan, change set, item or earlier turn is touched, nor another project's
+  // or WhatsApp's session.
+  fastify.post(
+    '/api/project-agents/:id/conversations',
+    {
+      config: { scope: 'owner:strict' },
+      schema: {
+        params: agentParams,
+        body: { type: 'object', additionalProperties: false, properties: {} },
+        response: { 200: OK_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 503: ERROR_OBJECT },
+        security: SESSION_SECURITY,
+      },
+    },
+    async (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!requireSession(request, reply)) return
+      if (sameOrigin(request) !== 'ok') return reply.code(403).send({ error: 'cross_site_refused' })
+      const blocked = projectAgent.projectBlock(request.params.id)
+      if (blocked) return reply.code(AGENT_STATUS[blocked]).send({ error: blocked })
+      return relayTurn(reply, () => projectAgent.resetConversation(request.params.id))
     },
   )
 
@@ -3357,6 +3403,7 @@ export function buildApp({
           properties: {
             message: { type: 'string', minLength: 1, maxLength: 2000 },
             target: { type: 'string', maxLength: 40 },
+            ifUpdatedAt: IF_UPDATED_AT,
           },
         },
         response: { 200: OK_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT, 410: ERROR_OBJECT },
@@ -3364,7 +3411,8 @@ export function buildApp({
     },
     (request, reply) => {
       const { id } = request.params
-      const { message, target = '' } = request.body
+      const { message, target = '', ifUpdatedAt } = request.body
+      if (itemChangedSince(id, ifUpdatedAt)) return reply.code(409).send({ error: 'item_changed' })
       // The view, not the raw row: it carries activeRun.
       const item = store.itemViewById(id)
       const running =
@@ -3377,9 +3425,9 @@ export function buildApp({
         !item.paused &&
         item.activeRun?.step_index === item.cursor
       if (running) return sendRetired(reply)
-      const result = store.addFeedback(id, { message, target, source: 'ui' })
+      const result = store.addFeedback(id, { message, target, source: 'ui', actor: actorOf(request) })
       if (!result.error) mirrorFeedback(id, item, message, 'Human')
-      return send(reply, result)
+      return send(reply, withUpdatedAt(id, ifUpdatedAt, result))
     },
   )
 
@@ -3836,7 +3884,8 @@ export function buildApp({
   )
 
   // Reprioritize from the UI (the concierge uses priority-via-whatsapp below).
-  // Bad enum values 400 at the schema layer.
+  // Bad enum values 400 at the schema layer. HZ-1055: the event names the
+  // session user, and a stale ifUpdatedAt is refused before the write.
   fastify.post(
     '/api/items/:id/priority',
     {
@@ -3846,12 +3895,16 @@ export function buildApp({
         body: {
           type: 'object',
           required: ['priority'],
-          properties: { priority: { type: 'string', enum: PRIORITIES } },
+          properties: { priority: { type: 'string', enum: PRIORITIES }, ifUpdatedAt: IF_UPDATED_AT },
         },
         response: { 200: OK_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT },
       },
     },
-    (request, reply) => send(reply, applyPriority(request.params.id, request.body.priority)),
+    (request, reply) => {
+      const { id } = request.params
+      if (itemChangedSince(id, request.body.ifUpdatedAt)) return reply.code(409).send({ error: 'item_changed' })
+      return send(reply, withUpdatedAt(id, request.body.ifUpdatedAt, applyPriority(id, request.body.priority, actorOf(request))))
+    },
   )
 
   // HZ-790: the WhatsApp concierge's reprioritize. /priority needs a login
@@ -3883,9 +3936,9 @@ export function buildApp({
 
   // The priority write both routes above share: the store, then the GitHub
   // label mirror (best-effort, never blocks).
-  function applyPriority(id, priority) {
+  function applyPriority(id, priority, actor) {
     const item = store.getItem(id)
-    const result = store.setPriority(id, priority)
+    const result = store.setPriority(id, priority, { actor })
     if (!result.error && !result.unchanged && hasGithubIssue(item)) {
       forRepo(item.repo).tracker.setPriorityLabel(item, priority).catch(() => {})
     }
@@ -5531,6 +5584,9 @@ export function buildApp({
       // HZ-244: set up the repo's GitHub webhook. Never fails the connect — the
       // outcome rides along as `webhook` for Admin to show.
       const webhook = await webhooks.ensure(canonical).catch(() => ({ status: 'error', lastResponseCode: null, reason: null }))
+      // HZ-1103: the farm clones the new repo's hub now, with no restart.
+      // Not awaited, and it never throws: the connect's reply is unchanged.
+      orchestrator.syncFarmHubs(request.log)
       setup.record('repo_connect', canonical)
       broadcast()
       return { ...result, defaultBranch: store.getDefaultBranch(canonical)?.branch ?? null, webhook }

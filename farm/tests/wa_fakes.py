@@ -247,7 +247,7 @@ class StubHorizon:
         self._thread.start()
         self.url = f"http://127.0.0.1:{self._server.server_port}"
 
-    CREDENTIAL_HEADERS = ("x-farm-secret", "x-wa-approval-secret", "x-human-key", "authorization")
+    CREDENTIAL_HEADERS = ("x-farm-secret", "x-wa-approval-secret", "x-farm-agent-secret", "x-human-key", "authorization")
 
     @staticmethod
     def _header_names(headers) -> list[str]:

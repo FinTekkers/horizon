@@ -19,6 +19,7 @@ import { loginFixtureToken, loginFixtureUser } from './helpers/session.mjs'
 // ---- the stub farmd ----
 const farmCalls = []
 const turns = new Map() // turnId -> { projectId, reply }
+const unreachable = new Set() // project ids whose reset the stub farmd drops, as a farmd that is down
 const farmd = createServer((req, res) => {
   let raw = ''
   req.on('data', (chunk) => (raw += chunk))
@@ -30,6 +31,11 @@ const farmd = createServer((req, res) => {
       const turnId = `t_stub${String(turns.size + 1).padStart(4, '0')}`
       turns.set(turnId, { projectId: Number(post[1]), reply: `reply from project ${post[1]}` })
       return send(202, { turnId, projectId: Number(post[1]), status: 'pending' })
+    }
+    const reset = /^\/agent\/projects\/(\d+)\/conversations$/.exec(req.url)
+    if (req.method === 'POST' && reset) {
+      if (unreachable.has(Number(reset[1]))) return req.socket.destroy()
+      return send(200, { projectId: Number(reset[1]), resetAt: 1766052000.12 })
     }
     const get = /^\/agent\/projects\/(\d+)\/messages\/(t_[a-z0-9]+)$/.exec(req.url)
     const turn = get && turns.get(get[2])
@@ -279,4 +285,83 @@ test('HZ-1053: a turn is relayed 2xx, never 503 agent_unavailable', async () => 
     assert.equal(posted.json().status, 'pending')
     assert.deepEqual(farmCalls.map((c) => [c.method, c.url]), [['POST', `/agent/projects/${projectId}/messages`]])
   }
+})
+
+// ---- HZ-1060: New conversation, relayed to farmd ----
+
+const startOver = (who, projectId, headers = { 'x-horizon-csrf': '1' }) =>
+  app.inject({ method: 'POST', url: `/api/project-agents/${projectId}/conversations`, headers: { ...(who ? { cookie: who.cookie } : {}), ...headers }, payload: {} })
+// Plans are work_item rows; their revisions, drafts, spawns and change sets
+// sit in their own tables. Whole rows, so contents and updated_at both count.
+const planRows = () => Object.fromEntries(['work_item', 'plan_revision', 'plan_draft', 'plan_change_set', 'item_spawn'].map((t) => [t, rowsOf(t)]))
+
+test("HZ-1060 metric 5: New conversation reaches A's farmd reset only, and leaves every Plan, change set and item row as it was", async () => {
+  const before = planRows()
+  assert.ok(JSON.parse(before.plan_change_set).length > 0, 'a change set exists to compare')
+  farmCalls.length = 0
+
+  const res = await startOver(owner, A)
+
+  assert.equal(res.statusCode, 200, res.body)
+  assert.deepEqual(res.json(), { projectId: A, resetAt: 1766052000.12 })
+  assert.deepEqual(farmCalls.map((c) => [c.method, c.url, c.secret]), [['POST', `/agent/projects/${A}/conversations`, 'project-agent-farm-secret']])
+  assert.ok(!farmCalls.some((c) => c.url.includes(`/projects/${B}/`)))
+  assert.deepEqual(planRows(), before)
+})
+
+test('HZ-1060: New conversation is refused 403 to a non-owner, a token and a cross-site post, 404/409 for an unknown or disabled project — farmd hears nothing', async () => {
+  farmCalls.length = 0
+  const before = planRows()
+  const refused = [
+    [await startOver(member, A), 403, 'owner_required'],
+    [await startOver(null, A, ownerToken.headers), 403, null],
+    [await startOver(owner, A, {}), 403, 'cross_site_refused'],
+    [await startOver(owner, 999_999), 404, 'project_not_found'],
+    [await startOver(owner, DISABLED), 409, 'project_disabled'],
+  ]
+  for (const [res, status, error] of refused) {
+    assert.equal(res.statusCode, status, res.body)
+    if (error) assert.equal(res.json().error, error)
+  }
+  assert.equal((await startOver(null, A)).statusCode, 401)
+  assert.deepEqual(farmCalls, [])
+  assert.deepEqual(planRows(), before)
+})
+
+test('HZ-1060: a farmd that does not answer is 503 farm unavailable, and nothing changes', async () => {
+  const down = project('Agent Down', 'agent-org/down', 'AGD')
+  unreachable.add(down)
+  const before = planRows()
+  const res = await startOver(owner, down)
+  assert.deepEqual([res.statusCode, res.json()], [503, { error: 'farm unavailable' }])
+  assert.deepEqual(planRows(), before)
+  assert.deepEqual(resetsOf(down), [])
+})
+
+const resetsOf = (projectId) => db.prepare('SELECT * FROM project_agent_reset WHERE project_id = ?').all(projectId)
+const historyOf = (projectId) => app.inject({ method: 'GET', url: `/api/project-agents/${projectId}/history`, headers: { cookie: owner.cookie } })
+
+test("HZ-1060 metric 1, 2 and guardrail 2: after New conversation in A, A's next turn carries no earlier turn, B's still carries B's; A's thread keeps its turns and shows the stored marker after them", async () => {
+  for (const projectId of [A, B]) {
+    const sent = await talk(owner, projectId)
+    assert.equal(sent.statusCode, 202, sent.body)
+  }
+  const before = (await historyOf(A)).json().turns
+  assert.ok(before.length > 0, 'A has earlier turns')
+  const turnRows = rowsOf('project_agent_turn')
+
+  assert.equal((await startOver(owner, A)).statusCode, 200)
+  assert.equal(rowsOf('project_agent_turn'), turnRows, 'no thread message is edited or deleted')
+
+  const thread = (await historyOf(A)).json()
+  assert.deepEqual(thread.turns, before)
+  assert.equal(thread.resets.at(-1).afterTurnId, before.at(-1).turnId)
+  assert.deepEqual((await historyOf(B)).json().resets, [])
+
+  farmCalls.length = 0
+  await talk(owner, A)
+  await talk(owner, B)
+  const carried = Object.fromEntries(farmCalls.filter((c) => c.url.endsWith('/messages')).map((c) => [c.url.split('/')[3], c.body.history]))
+  assert.deepEqual(carried[A], [])
+  assert.ok(carried[B].length > 0, "B's history is untouched")
 })
