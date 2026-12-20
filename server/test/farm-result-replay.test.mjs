@@ -118,3 +118,39 @@ test('a result naming another step (a reassigned run) is stale and writes no eve
   assert.deepEqual(counts('RP-3'), before)
   assert.equal(statusOf(runId), 'active')
 })
+
+test('a result that reaches a booting server waits (503) instead of superseding its run, then applies once', async () => {
+  item('RP-4')
+  const runId = run('RP-4')
+  // The farm restarting, as in init() after a deploy: /farm/start is pending.
+  db.prepare("INSERT OR REPLACE INTO setting (key, value) VALUES ('farm_project_id', '1')").run()
+  let release
+  const started = new Promise((resolve) => (release = resolve))
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/farm/start')) await started
+    return { ok: true, json: async () => ({ status: 'running' }), text: async () => '' }
+  }
+  try {
+    orchestrator.ensureFarm()
+    assert.equal(orchestrator.getFarmState().status, 'restarting')
+    const before = counts('RP-4')
+    const early = await post(runId, 'complete', { summary: 'done', flakes: [flake], step_key: KEY })
+    assert.equal(early.statusCode, 503, early.body)
+    assert.equal(statusOf(runId), 'active', 'the run is not superseded')
+    assert.deepEqual(counts('RP-4'), before, 'no event, no check_flake row, no cursor move')
+
+    release()
+    for (let i = 0; i < 100 && orchestrator.getFarmState().status !== 'running'; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(orchestrator.getFarmState().status, 'running')
+    const retry = await post(runId, 'complete', { summary: 'done', flakes: [flake], step_key: KEY })
+    assert.equal(retry.statusCode, 200, retry.body)
+    assert.equal(retry.json().stale, undefined)
+    assert.equal(statusOf(runId), 'done')
+    const after = counts('RP-4')
+    assert.equal(after.flakes, 1)
+    assert.ok(after.cursor > INDEX, 'the item moved past the step')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

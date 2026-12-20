@@ -289,6 +289,10 @@ def test_a_farm_step_that_finishes_while_the_server_is_down_still_stores_exactly
     instance.seed()
     instance.boot_farmd()
     instance.boot_server()
+    # /api/health answers before init()'s boot sweep; a row inserted before
+    # it, with no claim file yet, is failed as stranded. The farm handshake
+    # is the boot's last step.
+    _wait_for("the server's boot to reach farmd", lambda: "Farm up for project" in instance.log("server"), 30)
     run_id = instance.sql(
         "INSERT INTO step_run (item_id, step_index, attempt, agent, status) VALUES (?, ?, 1, 'Eng', 'active') RETURNING id",
         ITEM,

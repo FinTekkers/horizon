@@ -7135,6 +7135,15 @@ export function buildApp({
     if (runIsActive(request.params.runId)) checkFlakes.recordRunFlakes(request.params.runId, request.body.flakes, { log: request.log })
   }
 
+  // HZ-1075: a farm step's result that reaches a booting server, before the
+  // farm is running again, is answered 503 so farmd keeps it and retries,
+  // rather than being taken for a stale run and superseded.
+  function resultMustWait(request, reply) {
+    if (!orchestrator.farmResultMustWait(request.params.runId)) return false
+    reply.code(503).send({ error: 'farm_not_running', retry: true })
+    return true
+  }
+
   fastify.post(
     '/api/farm/steps/:runId/complete',
     {
@@ -7161,6 +7170,7 @@ export function buildApp({
     },
     async (request, reply) => {
       if (!farmAuthorized(request, reply)) return
+      if (resultMustWait(request, reply)) return
       recordActiveRunFlakes(request)
       // Stamped before the run closes, so no drain or review sees it done
       // without its upload pending.
@@ -7196,6 +7206,7 @@ export function buildApp({
     },
     (request, reply) => {
       if (!farmAuthorized(request, reply)) return
+      if (resultMustWait(request, reply)) return
       recordActiveRunFlakes(request)
       const { reset_at: resetAt, provider, model } = request.body
       const limit = provider && model ? { provider, model, reset_at: resetAt ?? null } : null
@@ -7287,6 +7298,7 @@ export function buildApp({
     },
     (request, reply) => {
       if (!farmAuthorized(request, reply)) return
+      if (resultMustWait(request, reply)) return
       recordActiveRunFlakes(request)
       return orchestrator.blockFarmRun(request.params.runId, request.body)
     },

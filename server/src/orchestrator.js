@@ -4417,6 +4417,17 @@ function resultNamesAnotherStep(run, stepKey) {
 // after it is refused by the status check.
 const completing = new Set()
 
+// HZ-1075: farmd delivers a farm step's spooled result as soon as this
+// server answers, which can be while it boots and the farm is not yet
+// `running`. The stale guards below would then supersede a run that is not
+// stale at all, so its result waits instead (a 503 in app.js keeps farmd's
+// file for a retry). PM-lane and job results keep today's path.
+export function farmResultMustWait(runId) {
+  if (farm.status === 'running') return false
+  const run = db.prepare('SELECT status, step_index FROM step_run WHERE id = ?').get(runId)
+  return run?.status === 'active' && STEPS[run.step_index]?.runsIn === 'farm'
+}
+
 export async function completeFarmRun(runId, body) {
   if (completing.has(runId)) return { ok: true, stale: true }
   completing.add(runId)
