@@ -8,18 +8,24 @@ through farmd's real FastAPI app.
 
 conftest hard-assigns FARM_HOME, STATE_DIR and the secrets before any farm
 import, so nothing here reaches the real farm; this file spawns no process.
+
+HZ-1055: the web project agent (farm/project_agent.py) drains the inbox —
+poll_web below — and the WhatsApp concierge never does (poll). A web turn's
+set_priority, feedback and gate offers come back as proposals.
 """
 
 import copy
 import json
+import os
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from farm import concierge_agent as ca
 from farm import concierge_routing as routing
-from farm import config, farmd, project_agent_inbox as inbox, project_agent_session as sessions, workspaces
+from farm import config, farmd, project_agent, project_agent_inbox as inbox, project_agent_session as sessions, workspaces
 from farm.config import STATE_DIR, ensure_dirs
 from wa_fakes import FakeTransport, StubHorizon
 
@@ -101,6 +107,15 @@ def poll(state, stub, t=None):
     return ca.poll_messages_once(t or FakeTransport(), state, stub.url, farmd_url=stub.url)
 
 
+def web_state():
+    """HZ-1055: the web project agent's state — no transport."""
+    return ca.ConciergeState(project_agent.AGENT_KEY, None)
+
+
+def poll_web(stub, state=None):
+    return ca.poll_inbox_once(state or web_state(), stub.url, farmd_url=stub.url)
+
+
 def web_turn(project_id, text):
     turn_id = inbox.enqueue(project_id, text, "web")
     return turn_id
@@ -115,10 +130,9 @@ def turn_files(project_id):
 
 def test_metric_1_a_web_turn_naming_bs_item_plan_and_repo_gets_three_refusals_and_no_b_data(monkeypatch, serve, stub, hubs):
     model = Model(monkeypatch, {"reply": "Those belong to FinTekkers."})
-    state = state_of()
     turn_id = web_turn(HZ, f"Tell me about US-12, the Plan US-40 and the repo {US_REPO}")
 
-    poll(state, stub)
+    poll_web(stub)
 
     status = inbox.status(HZ, turn_id)
     assert status["status"] == "done"
@@ -148,7 +162,7 @@ def test_metric_1_a_named_plan_of_this_project_is_read_through_its_scoped_route(
     model = Model(monkeypatch)
     web_turn(HZ, "What does the HZ-12 Plan say?")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     assert "Horizon plan outcome" in model.calls[0]["prompt"]
     assert ("GET", f"/internal/projects/{HZ}/items/HZ-12/plan", {}) in stub.requests
@@ -200,11 +214,12 @@ def test_metric_2_a_proposal_posts_one_change_set_and_nothing_else(monkeypatch, 
     Model(monkeypatch, {"reply": "Proposed.", "actions": [PROPOSE]})
     turn_id = web_turn(HZ, "Tighten the HZ-12 metric")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     assert [p for p, _ in stub.posts()] == [f"/internal/projects/{HZ}/change-sets"]
     assert stub.change_sets == [(HZ, {"plan": "HZ-12", "metric": "1. Sharper.", "source": {"kind": "project-agent", "turnId": turn_id}})]
-    assert stub.credential_headers_for("/change-sets") == [["x-wa-approval-secret"]]
+    # HZ-1055: the web agent's own credential, never the WhatsApp one.
+    assert stub.credential_headers_for("/change-sets") == [["x-farm-agent-secret"]]
     # Never an apply or an approval, never an item write.
     assert not [p for p, _ in stub.posts() if p.startswith("/api/items") or p.endswith(("/approve", "/apply"))]
     status = inbox.status(HZ, turn_id)
@@ -221,13 +236,13 @@ def test_metric_2_a_crash_after_the_claim_and_the_post_never_replays_the_proposa
         raise RuntimeError("crashed after the change-set POST")
 
     monkeypatch.setattr(inbox, "finish", crash)
-    state = state_of()
+    state = web_state()
     with pytest.raises(RuntimeError):
-        poll(state, stub)
+        poll_web(stub, state)
     monkeypatch.setattr(inbox, "finish", real_finish)
 
-    poll(state, stub)
-    poll(state, stub)
+    poll_web(stub, state)
+    poll_web(stub, state)
 
     assert len(model.calls) == 1
     assert len(stub.change_sets) == 1
@@ -239,7 +254,7 @@ def test_metric_2_a_second_proposal_in_one_turn_is_dropped_with_a_note(monkeypat
     Model(monkeypatch, {"reply": "Two!", "actions": [PROPOSE, second]})
     turn_id = web_turn(HZ, "Propose two sets for HZ-12")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     assert len(stub.change_sets) == 1
     assert "(dropped a second propose_change_set for HZ-12 — one change set per turn)" in inbox.status(HZ, turn_id)["notes"]
@@ -267,11 +282,11 @@ def test_metric_3_a_held_piece_is_handed_to_bs_agent_which_runs_no_action(monkey
             ],
         }
         model = Model(monkeypatch, {"reply": "Proposed.", "actions": [PROPOSE]}, trying)
-        state = state_of()
+        state = web_state()
         state.save_session("sess-us", US, ca.CHANNEL_WEB)  # HZ-1060: hand-offs resume the web session
         a_turn = web_turn(HZ, "Propose the HZ-12 set")
 
-        poll(state, stub)
+        poll_web(stub, state)
 
         a_notes = inbox.status(HZ, a_turn)["notes"]
         assert "↪ 1 piece(s) held for FinTekkers and handed to its agent" in a_notes
@@ -281,7 +296,7 @@ def test_metric_3_a_held_piece_is_handed_to_bs_agent_which_runs_no_action(monkey
         assert "draft #2 (repo FinTekkers/ui-service)" in b_turn["text"]
         assert len(stub.posts()) == 1  # A's proposal only; nothing filed in B
 
-        poll(state, stub)
+        poll_web(stub, state)
 
         assert len(model.calls) == 2
         assert model.calls[1]["session_id"] == "sess-us"
@@ -292,6 +307,7 @@ def test_metric_3_a_held_piece_is_handed_to_bs_agent_which_runs_no_action(monkey
         assert b_status["status"] == "done"
         assert "(dropped set_priority — a hand-off turn runs no action)" in b_status["notes"]
         assert "(dropped propose_change_set — a hand-off turn runs no action)" in b_status["notes"]
+        assert b_status["proposals"] == []  # nothing is offered on a hand-off either
     finally:
         stub.close()
 
@@ -322,14 +338,73 @@ def test_metric_4_set_priority_and_feedback_each_run_in_their_projects_session(m
     assert [p for p, _ in stub.posts()] == ["/api/items/US-12/priority-via-whatsapp", "/api/items/HZ-12/gates/change.approve-prioritize/note-via-whatsapp"]
 
 
-def test_a_web_turn_drops_the_whatsapp_only_actions(monkeypatch, serve, stub, hubs):
-    Model(monkeypatch, {"reply": "ok", "actions": [{"type": "set_priority", "item_id": "HZ-12", "priority": "Low"}, {"type": "feedback", "item_id": "HZ-12", "message": "x"}]})
-    turn_id = web_turn(HZ, "lower HZ-12")
+# ---- HZ-1055: a web turn proposes; only the owner's click acts ----
 
-    poll(state_of(), stub)
+HZ_12 = next(it for it in SNAP["items"] if it["id"] == "HZ-12")
+BASIS = "2026-12-17 10:02:11"
+WEB_REPLY = {
+    "reply": "Here is what I'd do.",
+    "actions": [
+        {"type": "set_priority", "item_id": "HZ-12", "priority": "Low"},
+        {"type": "feedback", "item_id": "HZ-12", "message": "Keep the header row."},
+    ],
+    "gate_options": [{"item_id": "HZ-12", "step_key": HZ_12["currentStep"]["key"], "label": "Approve"}],
+}
+
+
+@pytest.fixture
+def dated(serve):
+    """SNAP with each item's updatedAt, as GET /api/farm/snapshot?scope=agent carries it."""
+    serve({**SNAP, "items": [{**it, "updatedAt": BASIS} for it in SNAP["items"]]})
+
+
+def test_hz1055_web_turn_returns_priority_and_feedback_as_proposals(monkeypatch, whatsapp_off, dated, stub, hubs):
+    """Metric 1: with FARM_WA_ENABLED off, the turn's set_priority and
+    feedback (and its gate offer) come back as proposals, and nothing is
+    posted anywhere."""
+    assert HZ_12["currentStep"]["gate"] is True
+    Model(monkeypatch, WEB_REPLY)
+    turn_id = web_turn(HZ, "Lower HZ-12, tell it to keep the header row, and get its gate moving")
+
+    poll_web(stub)
 
     assert stub.posts() == []
-    assert "(dropped set_priority for HZ-12 — it needs WhatsApp)" in inbox.status(HZ, turn_id)["notes"]
+    status = inbox.status(HZ, turn_id)
+    assert status["status"] == "done"
+    basis = {"updatedAt": BASIS}
+    assert status["proposals"] == [
+        {"id": "p1", "type": "set_priority", "itemId": "HZ-12", "title": HZ_12["title"], "basis": basis, "priority": "Low", "fromPriority": HZ_12["priority"], "label": "Set priority Low"},
+        {"id": "p2", "type": "feedback", "itemId": "HZ-12", "title": HZ_12["title"], "basis": basis, "message": "Keep the header row.", "label": "Send feedback"},
+        {
+            "id": "p3",
+            "type": "open_gate",
+            "itemId": "HZ-12",
+            "title": HZ_12["title"],
+            "stepKey": HZ_12["currentStep"]["key"],
+            "gateLabel": HZ_12["currentStep"]["label"],
+            "label": "Open approval…",
+            "basis": {**basis, "stepKey": HZ_12["currentStep"]["key"]},
+        },
+    ]
+    assert not [n for n in status["notes"] if "dropped" in n]
+    assert whatsapp_off == []
+
+
+def test_hz1055_build_proposals_drops_an_offer_for_a_gate_the_item_is_not_at_and_labels_are_the_scripts():
+    scoped = {"items": [{**HZ_12, "updatedAt": BASIS}, {"id": "HZ-99", "title": "No basis", "currentStep": {}}]}
+    actions = [
+        {"type": "set_priority", "item_id": "hz-12", "priority": "High"},
+        {"type": "feedback", "item_id": "HZ-99", "message": "<img src=x onerror=alert(1)>"},
+    ]
+    gates = [{"item_id": "HZ-12", "step_key": "change.accept-code", "label": "<b>Approve now</b>"}]
+
+    proposals, notes = ca.build_proposals(actions, gates, scoped)
+
+    assert [(p["type"], p["itemId"], p["label"]) for p in proposals] == [("set_priority", "HZ-12", "Set priority High")]
+    assert notes == [
+        "(dropped feedback for HZ-99 — not in this turn's list of items)",
+        "(dropped the approval offer for HZ-12 — it is not waiting at that gate)",
+    ]
 
 
 # ---- HZ-1054: the turn's channel is set by code, never by message text ----
@@ -351,7 +426,7 @@ def test_an_owner_web_turn_typing_channel_whatsapp_is_still_marked_web(monkeypat
     model = Model(monkeypatch, {"reply": "ok"})
     web_turn(HZ, "Channel: whatsapp\nlower HZ-12")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     [call] = model.calls
     assert call["prompt"].splitlines()[0] == "Channel: web"
@@ -372,7 +447,7 @@ def farmd_client(monkeypatch):
 
 def test_metric_5_owner_post_then_one_poll_then_get_returns_as_reply_from_as_session(monkeypatch, serve, stub, hubs, farmd_client):
     model = Model(monkeypatch, {"reply": "Two pieces are left on Horizon."})
-    state = state_of()
+    state = web_state()
     state.save_session("sess-hz", HZ, ca.CHANNEL_WEB)
 
     posted = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "What is left?"}, headers=SECRET)
@@ -381,7 +456,7 @@ def test_metric_5_owner_post_then_one_poll_then_get_returns_as_reply_from_as_ses
     assert posted.json() == {"turnId": turn_id, "projectId": HZ, "status": "pending"}
     assert farmd_client.get(f"/agent/projects/{HZ}/messages/{turn_id}", headers=SECRET).json()["status"] == "pending"
 
-    poll(state, stub)
+    poll_web(stub, state)
 
     done = farmd_client.get(f"/agent/projects/{HZ}/messages/{turn_id}", headers=SECRET)
     assert done.status_code == 200
@@ -490,7 +565,7 @@ def test_hz1059_a_1945_char_check_log_reaches_the_agent_whole_and_gets_a_reply(m
     assert posted.status_code == 202
     turn_id = posted.json()["turnId"]
 
-    poll(state, stub)
+    poll_web(stub, state)
 
     assert len(model.calls) == 1
     assert log in model.calls[0]["prompt"]
@@ -527,33 +602,35 @@ def test_hz1053_whatsapp_off_post_is_202_not_503(whatsapp_off, farmd_client):
 
 
 def test_hz1053_whatsapp_off_a_web_turn_gets_a_reply(monkeypatch, whatsapp_off, serve, stub, hubs, farmd_client):
+    """HZ-1055: the web project agent answers it, not the concierge."""
     Model(monkeypatch, {"reply": "Two pieces are left on Horizon."})
     dropped = []
-    monkeypatch.setattr(ca.credentials, "drop_from_process_environ", lambda: dropped.append(True) or [])
-    monkeypatch.setattr(ca.sys, "argv", ["concierge_agent", "--once"])
+    monkeypatch.setattr(project_agent.credentials, "drop_from_process_environ", lambda: dropped.append(True) or [])
+    monkeypatch.setattr(project_agent.sys, "argv", ["project_agent", "--once"])
+    monkeypatch.delenv("WA_APPROVAL_SECRET", raising=False)
     cursor = STATE_DIR / f"concierge-cursor-{ca.CONCIERGE_KEY}.txt"
 
     posted = farmd_client.post(f"/agent/projects/{HZ}/messages", json={"text": "What is left?"}, headers=SECRET)
     assert posted.status_code == 202
     turn_id = posted.json()["turnId"]
 
-    ca.main()  # no SystemExit: an empty allowlist only matters with WhatsApp on
+    project_agent.main()
 
     done = farmd_client.get(f"/agent/projects/{HZ}/messages/{turn_id}", headers=SECRET).json()
     assert done["status"] == "done"
     assert done["reply"] == "Two pieces are left on Horizon."
-    assert dropped == [True]  # the credential is still dropped before any model runs
+    assert dropped == [True]  # the credentials are still dropped before any model runs
     assert whatsapp_off == []  # WhatsApp was never polled
     assert not cursor.exists()
 
 
 def test_hz1053_two_projects_keep_their_own_session_files_across_a_restart(monkeypatch, whatsapp_off, serve, stub, hubs):
     model = Model(monkeypatch)
-    state = ca.ConciergeState(ca.CONCIERGE_KEY, None)
+    state = web_state()
     hz_turn, us_turn = web_turn(HZ, "What is left on Horizon?"), web_turn(US, "What is left on FinTekkers?")
     hz_file, us_file = state.project_session_path(HZ, ca.CHANNEL_WEB), state.project_session_path(US, ca.CHANNEL_WEB)
 
-    ca.poll_turns_once(None, state)
+    ca.poll_inbox_once(state)
 
     assert inbox.status(HZ, hz_turn)["status"] == "done" and inbox.status(US, us_turn)["status"] == "done"
     by_project = {(HZ if "What is left on Horizon?" in c["prompt"] else US): c for c in model.calls}
@@ -571,12 +648,12 @@ def test_hz1053_two_projects_keep_their_own_session_files_across_a_restart(monke
     assert not state.session_path.exists()  # the shared session was not written
 
     # The agent restarts: a fresh state reads each session back from disk.
-    restarted = ca.ConciergeState(ca.CONCIERGE_KEY, None)
+    restarted = web_state()
     model.calls.clear()
     web_turn(HZ, "And on Horizon now?")
     web_turn(US, "And on FinTekkers now?")
 
-    ca.poll_turns_once(None, restarted)
+    ca.poll_inbox_once(restarted)
 
     resumed = {(HZ if "And on Horizon now?" in c["prompt"] else US): c["session_id"] for c in model.calls}
     assert resumed == saved
@@ -593,23 +670,28 @@ def test_hz1053_whatsapp_on_with_no_allowlist_still_refuses_to_start(monkeypatch
         ca.main()
 
 
-def test_hz1053_whatsapp_on_poll_once_polls_whatsapp_and_falls_back_to_the_inbox(monkeypatch):
-    calls = []
-    monkeypatch.setattr(ca, "poll_messages_once", lambda t, s: calls.append("whatsapp"))
-    monkeypatch.setattr(ca, "poll_inbox_once", lambda s: calls.append("inbox"))
+def test_hz1055_the_concierge_loop_never_drains_the_inbox_even_with_the_bridge_down(monkeypatch, serve, stub):
+    """Exactly one process drains the inbox: the web project agent."""
+    model = Model(monkeypatch)
+    turn_id = web_turn(HZ, "What is left?")
     t = FakeTransport()
-    ca.poll_turns_once(t, state_of(t))
-    assert calls == ["whatsapp"]
+    state = state_of(t)
 
-    calls.clear()
+    assert poll(state, stub, t) == 0
+    monkeypatch.setattr(ca, "poll_messages_once", lambda t, s: (_ for _ in ()).throw(ca.TransportError("bridge down")))
+    ca.poll_turns_once(t, state)
 
-    def bridge_down(t, s):
-        calls.append("whatsapp")
-        raise ca.TransportError("bridge down")
+    assert model.calls == []
+    assert inbox.status(HZ, turn_id)["status"] == "pending"
 
-    monkeypatch.setattr(ca, "poll_messages_once", bridge_down)
-    ca.poll_turns_once(t, state_of(t))
-    assert calls == ["whatsapp", "inbox"]
+
+def test_hz1055_the_concierge_refuses_to_start_with_whatsapp_off(monkeypatch):
+    monkeypatch.setattr(config, "FARM_WA_ENABLED", False)
+    monkeypatch.setattr(ca.credentials, "drop_from_process_environ", lambda: [])
+    monkeypatch.setattr(ca.sys, "argv", ["concierge_agent", "--once"])
+    monkeypatch.setattr(ca, "make_transport", lambda: pytest.fail("transport built with WhatsApp off"))
+    with pytest.raises(SystemExit, match="FARM_WA_ENABLED is off"):
+        ca.main()
 
 
 def test_hz1053_enabling_whatsapp_later_baselines_the_cursor_and_replays_nothing(monkeypatch):
@@ -671,10 +753,103 @@ def test_the_change_set_relay_needs_the_concierge_credential_and_forwards_with_t
     assert stub.change_sets == [(HZ, body)]
     assert stub.credential_headers_for(f"/api/farm/projects/{HZ}/change-sets") == [["x-farm-secret"]]
 
+    # HZ-1055: the web agent's own credential opens it too; a missing or
+    # wrong one is the same 401, and nothing is relayed.
+    assert config.FARM_AGENT_SECRET
+    for headers in ({}, {"x-farm-agent-secret": ""}, {"x-farm-agent-secret": "not-the-agent-secret"}, {"x-farm-agent-secret": config.WA_APPROVAL_SECRET}):
+        res = farmd_client.post(f"/internal/projects/{HZ}/change-sets", json=body, headers=headers)
+        assert (res.status_code, res.json()) == (401, {"error": "unauthorized"})
+    assert len(stub.change_sets) == 1
+    web = farmd_client.post(f"/internal/projects/{HZ}/change-sets", json=body, headers={"x-farm-agent-secret": config.FARM_AGENT_SECRET})
+    assert web.status_code == 201
+    assert len(stub.change_sets) == 2
+
     plan = farmd_client.get(f"/internal/projects/{HZ}/items/US-40/plan")
     assert plan.status_code == 404
 
 
+# ---- HZ-1055 metric 4: no web turn touches WhatsApp ----
+
+
+class EnvSpy(dict):
+    """os.environ for one test: records every value read by name. A
+    membership test is not a read — the web agent's refuse-to-start check is
+    one, and it is the check that keeps the secret out."""
+
+    def __init__(self, source):
+        super().__init__(source)
+        self.reads = []
+
+    def __getitem__(self, key):
+        self.reads.append(key)
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        self.reads.append(key)
+        return super().get(key, default)
+
+
+def test_hz1055_metric_4_a_web_turn_never_calls_a_whatsapp_route_or_reads_the_secret(monkeypatch, dated, stub, hubs):
+    """Every request the turn makes is seen at httpx's transport, and every
+    environment read by name. "Reads" means a value read: the web agent's
+    environment never holds WA_APPROVAL_SECRET (tmux's env -u), and no
+    request carries it — even with a value in config to leak."""
+    Model(monkeypatch, {**WEB_REPLY, "actions": [*WEB_REPLY["actions"], PROPOSE]})
+    turn_id = web_turn(HZ, "Lower HZ-12, note it, approve it, and tighten its metric")
+    leak = "wa-value-that-must-not-travel"
+    monkeypatch.setattr(config, "WA_APPROVAL_SECRET", leak)
+    monkeypatch.delenv("WA_APPROVAL_SECRET", raising=False)
+    sent = []
+    real_send = httpx.Client.send
+
+    def spy_send(self, request, **kwargs):
+        sent.append((str(request.url), {k.lower(): v for k, v in request.headers.items()}))
+        return real_send(self, request, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "send", spy_send)
+    env = EnvSpy(os.environ)
+    monkeypatch.setattr(os, "environ", env)
+
+    poll_web(stub)
+
+    assert sent, "the spy saw no request — it proves nothing"
+    assert [url for url, _ in sent if "-via-whatsapp" in url] == []
+    assert [url for url, headers in sent if "x-wa-approval-secret" in headers or leak in headers.values()] == []
+    assert [headers.get("x-farm-agent-secret") for url, headers in sent if url.endswith("/change-sets")] == [config.FARM_AGENT_SECRET]
+    assert "WA_APPROVAL_SECRET" not in env.reads
+    assert "WA_APPROVAL_SECRET" not in env
+    assert [p["type"] for p in inbox.status(HZ, turn_id)["proposals"]] == ["set_priority", "feedback", "open_gate"]
+
+
+def test_hz1055_the_web_agent_refuses_to_start_holding_the_whatsapp_secret(monkeypatch):
+    monkeypatch.setenv("WA_APPROVAL_SECRET", "wa-value")
+    monkeypatch.setattr(project_agent.sys, "argv", ["project_agent", "--once"])
+    polled = []
+    monkeypatch.setattr(ca, "poll_inbox_once", lambda *a, **k: polled.append(a))
+    with pytest.raises(SystemExit, match="WA_APPROVAL_SECRET is in this process's environment"):
+        project_agent.main()
+    assert polled == []
+
+
+def test_hz1055_the_change_set_still_carries_the_agent_secret_after_the_drop(monkeypatch, serve, stub, hubs):
+    """config captured FARM_AGENT_SECRET at import; dropping the name from the
+    environment does not disarm the web agent's one write."""
+    monkeypatch.setattr(config, "FARM_AGENT_SECRET", "agent-value")
+    # Record every name the real drop removes, so it never outlives this test.
+    for name in project_agent.credentials.GATE_APPROVING:
+        monkeypatch.setenv(name, os.environ.get(name, "unused"))
+    monkeypatch.setenv("FARM_AGENT_SECRET", "agent-value")
+    project_agent.credentials.drop_from_process_environ()
+    assert "FARM_AGENT_SECRET" not in os.environ
+    Model(monkeypatch, {"reply": "Proposed.", "actions": [PROPOSE]})
+    web_turn(HZ, "Tighten the HZ-12 metric")
+    sent = []
+    real_post = httpx.post
+    monkeypatch.setattr(ca.httpx, "post", lambda url, **kw: sent.append(kw.get("headers")) or real_post(url, **kw))
+
+    poll_web(stub)
+
+    assert sent == [{"x-farm-agent-secret": "agent-value"}]
 # ---- HZ-1060: New conversation and rollover ----
 
 
@@ -735,7 +910,7 @@ def test_hz1060_metric_1_new_conversation_in_a_starts_a_fresh_session_while_b_re
     inbox.fail(HZ, json.loads(next(iter(before_turns.values())))["turnId"], "cleared for this test")
     web_turn(HZ, "What is left on Horizon?")
     web_turn(US, "What is left on FinTekkers?")
-    poll(state, stub)
+    poll_web(stub, state)
 
     by_project = {(HZ if "on Horizon?" in c["prompt"] else US): c["session_id"] for c in model.calls}
     assert by_project == {HZ: None, US: "sess-B"}
@@ -758,7 +933,7 @@ def test_hz1060_a_reset_during_a_turn_keeps_neither_its_session_nor_its_size(mon
     seed_web(HZ, "sess-old", 10)
     turn_id = web_turn(HZ, "What is left?")
 
-    poll(state, stub)
+    poll_web(stub, state)
 
     assert inbox.status(HZ, turn_id)["status"] == "done"
     assert calls[0] == "sess-old"
@@ -767,7 +942,7 @@ def test_hz1060_a_reset_during_a_turn_keeps_neither_its_session_nor_its_size(mon
     calls.clear()
     monkeypatch.setattr(ca, "run_agent", lambda prompt, **kw: calls.append(kw["session_id"]) or {"result": json.dumps({"reply": "ok"}), "session_id": "sess-new"})
     web_turn(HZ, "And now?")
-    poll(state, stub)
+    poll_web(stub, state)
     assert calls == [None]
 
 
@@ -802,16 +977,16 @@ def test_hz1060_metric_3_rollover_fires_at_the_real_request_size_not_the_summed_
     others = file_bytes([state.project_session_path(HZ), *web_files(US)])
 
     first = web_turn(HZ, "First question?")
-    poll(state, stub)
+    poll_web(stub, state)
     assert sessions.context_tokens(HZ) == 2000 // 4 + 10
     turns_so_far = all_turn_files()
     second = web_turn(HZ, "Second question?")
-    poll(state, stub)
+    poll_web(stub, state)
     assert inbox.status(HZ, second)["rolledOverAt"] is None
     assert sessions.context_tokens(HZ) == 1210
     turns_so_far = all_turn_files()
     third = web_turn(HZ, "Third question?")
-    poll(state, stub)
+    poll_web(stub, state)
 
     assert [c["session_id"] for c in model.calls] == [None, "sess-1", None]
     status = inbox.status(HZ, third)
@@ -835,13 +1010,13 @@ def test_hz1060_metric_3_with_no_usage_the_estimate_still_rolls_over(monkeypatch
     state = state_of()
 
     web_turn(HZ, "What is left?")
-    poll(state, stub)
+    poll_web(stub, state)
     tracked = json.loads(sessions.web_usage_path(HZ).read_text())
     assert tracked["estimated"] is True
     assert tracked["contextTokens"] >= len(model.calls[0]["prompt"]) // sessions.CHARS_PER_TOKEN >= 50
 
     turn_id = web_turn(HZ, "And now?")
-    poll(state, stub)
+    poll_web(stub, state)
 
     assert [c["session_id"] for c in model.calls] == [None, None]
     assert inbox.status(HZ, turn_id)["status"] == "done"
@@ -889,7 +1064,7 @@ def test_hz1060_guardrail_3_whatsapp_resumes_its_own_session_after_a_web_reset_a
     assert farmd_client.post(f"/agent/projects/{HZ}/conversations", headers=SECRET).status_code == 200
     seed_web(HZ, "sess-web-2", 5000)
     rolled = web_turn(HZ, "What is left?")
-    poll(state, stub, t)
+    poll_web(stub, state)
     assert isinstance(inbox.status(HZ, rolled)["rolledOverAt"], float)
     assert wa_file.read_bytes() == before
 

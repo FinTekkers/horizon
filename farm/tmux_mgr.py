@@ -6,11 +6,13 @@ Session naming:
                            systemd (horizon-farm.service), not in tmux
   farm-pm-<project>        legacy long-lived PM agent (retired by HZ-212;
                            farmd kills one at boot, never launches one)
-  farm-concierge-_shared   the one project agent for every enabled project,
-                           on every farm with an active project; WhatsApp is
-                           an optional adapter (FARM_WA_ENABLED=1; HZ-1053).
-                           HZ-209 — farmd retires any older per-project
-                           farm-concierge-<slug>
+  farm-concierge-_shared   the one WhatsApp concierge for every enabled
+                           project, launched only with FARM_WA_ENABLED=1
+                           (HZ-1055; HZ-209 — farmd retires any older
+                           per-project farm-concierge-<slug>)
+  farm-agent-_shared       the web project agent (farm/project_agent.py): the
+                           Agent screen's turns. Always runs on a farm with a
+                           project, relaunched at every farmd boot (HZ-1055)
   farm-run-<...>           per-step agents, PM steps included (HZ-212)
                            (-round suffix: a sub-step run, HZ-1064)
   farm-job-<item>          detached shell-command jobs (HZ-378, no pipe-pane)
@@ -77,12 +79,15 @@ NEVER_FORWARD = GATE_APPROVING
 # would lose that check and muddle both docstrings.
 AGENT_NEVER_NEEDS = config.AGENT_NEVER_NEEDS
 
-# The one exception, keyed by session-name prefix: the concierge process *is*
+# The exceptions, keyed by session-name prefix: the concierge process *is*
 # the WhatsApp approval path, so it alone gets the approval credential back.
+# HZ-1055: the web project agent gets its own change-set credential back, and
+# never WA_APPROVAL_SECRET — `env -u` strips it from that session.
 # Matched with startswith, never `in` — "farm-run-farm-concierge-x" must not
 # inherit a grant by containing the prefix somewhere in the middle.
 SESSION_ENV_GRANTS: dict[str, frozenset[str]] = {
     "farm-concierge-": frozenset({"WA_APPROVAL_SECRET"}),
+    "farm-agent-": frozenset({"FARM_AGENT_SECRET"}),
 }
 
 # The grant above is what makes the concierge the hard case: its session holds
@@ -214,7 +219,7 @@ def is_job_session(name: str) -> bool:
 
 # Only agent sessions are ever torn down — never daemons (positive match, so
 # a differently-named farmd session can't kill itself).
-AGENT_SESSION_PREFIXES = ("farm-pm-", "farm-run-", "farm-concierge-", JOB_SESSION_PREFIX)
+AGENT_SESSION_PREFIXES = ("farm-pm-", "farm-run-", "farm-concierge-", "farm-agent-", JOB_SESSION_PREFIX)
 
 
 def kill_all_farm_sessions() -> list[str]:
