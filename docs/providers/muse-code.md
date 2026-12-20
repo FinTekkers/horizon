@@ -296,6 +296,59 @@ Gradle, npm and PyPI hosts. The grants must exclude credential files:
 `~/.cargo/credentials*`, `~/.npmrc`, `~/.m2/settings.xml` and
 `~/.gradle/gradle.properties`.
 
+## HZ-1047: session usage log
+
+`muse exec` prints no token usage on stdout, but it writes one usage record
+per model call into the session's own log. Observed on this host on
+2026-12-18 with Muse Code `1.5.0 (1.5.0-R11039.1)`, across ~5,000 session
+logs from Sep–Dec 2026 (versions 1.3.0 onwards).
+
+- **Where:** `$XDG_DATA_HOME/muse/sessions/<YYYY>/<MM>/<DD>/<session id>/session.jsonl`,
+  with `XDG_DATA_HOME` defaulting to `~/.local/share`. The day folder is the
+  day the session was created. The folder name is the `--session-id` the farm
+  passes. That Muse moves with `XDG_DATA_HOME` is assumed from the XDG default
+  location, not tested; `FARM_MUSE_SESSIONS_DIR` overrides the folder.
+- **Format:** JSONL, one event per line. A resumed session appends to the
+  same file, so one log holds many runs. The same file also holds prompt and
+  reply text: the farm reads only the usage records below and copies only
+  their numbers and run ids.
+- **Usage record:** `payload_type` `runtime.session`, with
+  `payload.event.kind` `goal_usage_attribution`. Numbers-only sample (ids
+  shortened):
+
+```json
+{"payload_type": "runtime.session",
+ "payload": {"kind": "run", "run_id": "01a285af-21fa-…",
+  "event": {"kind": "goal_usage_attribution",
+   "record": {"schema_version": 1, "usage_family": "provider",
+    "usage_id": "usage-6ffae58f-…",
+    "owner": {"owner_type": "main_root", "owner_id": "main-root",
+              "requester_kind": "main", "run_id": "01a285af-21fa-…",
+              "session_id": "01a285af-1fef-…"},
+    "quantity": {"input_tokens": 21086, "cached_tokens": 0,
+                 "output_tokens": 13, "reasoning_tokens": 5,
+                 "main_llm_steps": 1, "reported": true, "unit": "tokens"}}}}}
+```
+
+- `owner.run_id` is the run's id: the same id as `command_id` in that run's
+  `run.terminal.completed` event (checked on every log with usage records).
+- `owner.owner_type` is `main_root` for the main run's calls; children were
+  seen as `reminder_child` (their `owner.session_id` is the child's own).
+  Every owner's record is a real model call and counts toward tokens.
+- `input_tokens` includes `cached_tokens` (cached never exceeded input).
+  `output_tokens` includes `reasoning_tokens`. There is no cache-write
+  figure, so the farm records `0`.
+- `main_llm_steps` is `1` on each main-run model call and `0` on children, so
+  the main run's sum is the step count `--max-model-steps` caps.
+- `reported: false` records follow tool effects, not model output; every one
+  seen had all figures `0`.
+- Muse publishes no price, so the farm's `cost_usd` for these calls is
+  `None`.
+
+The farm reads this in `farm/providers/muse_usage.py`. A missing log, no
+record for the run or any malformed record gives unknown usage, never a
+partial sum.
+
 ## What is still unverified
 
 - subscription tier / remaining budget / concurrent subagent limit

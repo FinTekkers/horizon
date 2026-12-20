@@ -7,6 +7,9 @@
 // - EC-CLOSED is closed, its runs from before turns were stored (num_turns
 //   NULL) and with no clarification signal: "not recorded" and "No
 //   clarification needed".
+// - EC-UNPRICED (HZ-1047) is closed, with implement and review runs priced at
+//   $1.25 and $0.75 and one Muse implement run with 8,600 tokens and no price:
+//   its cost reads "cost unknown", never the partial $2.00.
 // The two open items are paused, so no mock agent moves them, and the closed
 // one never moves: e2e/screenshots/seed.mjs seeds them before the server
 // boots, and the spec into the suite's own DB. Every timestamp is fixed, so
@@ -20,27 +23,50 @@ import { PROVIDERS } from '../../domain/js/providers.js'
 export const EC_EARLY_ID = 'EC-EARLY'
 export const EC_FINAL_ID = 'EC-FINAL'
 export const EC_CLOSED_ID = 'EC-CLOSED'
+export const EC_UNPRICED_ID = 'EC-UNPRICED'
 
 // What the card shows for each, worked out from the rows below.
 export const EC_FINAL_COST = '$2.50' // 1.25 + 0.75 implement, 0.50 review
 export const EC_FINAL_IMPLEMENT_COST = '$2.00'
 export const EC_FINAL_IMPLEMENT_TURNS = '65 turns' // 40 + 25
 export const EC_CLOSED_COST = '$0.90' // 0.60 implement, 0.30 review
+export const EC_UNPRICED_TOKENS = 1000 + 200 + 8000 + 600 + 700 + 100 // input + output of all three runs
 
 const IMPLEMENT = stepIndexOf('change.implement')
 const REVIEW = stepIndexOf('change.auto-review')
 const ACCEPT = stepIndexOf('change.accept-code')
 const CLOSE_GATE = endIndex('change') - 1
 const AT = (day, hour) => `2026-11-${String(day).padStart(2, '0')} ${String(hour).padStart(2, '0')}:00:00`
-const MODEL = PROVIDERS.find((p) => p.name === 'claude').models[0].id // model ids live in domain/ only
+const modelOf = (provider) => PROVIDERS.find((p) => p.name === provider).models[0].id // model ids live in domain/ only
 
-function run(db, itemId, stepIndex, attempt, { agent, start, end, input, output, cacheRead, cacheWrite, cost, turns }) {
+function run(db, itemId, stepIndex, attempt, { agent, start, end, input, output, cacheRead, cacheWrite, cost, turns, provider = 'claude' }) {
   const id = insertStepRun(db, { itemId, stepIndex, attempt, agent, output: 'done', startedAt: start, endedAt: end })
   db.prepare(
-    `UPDATE step_run SET model = ?, provider = 'claude', agent_run = 1, input_tokens = ?, output_tokens = ?,
+    `UPDATE step_run SET model = ?, provider = ?, agent_run = 1, input_tokens = ?, output_tokens = ?,
        cache_read_tokens = ?, cache_write_tokens = ?, cost_usd = ?, num_turns = ? WHERE id = ?`,
-  ).run(MODEL, input, output, cacheRead, cacheWrite, cost, turns, id)
+  ).run(modelOf(provider), provider, input, output, cacheRead, cacheWrite, cost, turns, id)
   return id
+}
+
+function seedUnpriced(db) {
+  if (db.prepare('SELECT 1 FROM work_item WHERE id = ?').get(EC_UNPRICED_ID)) return
+  db.transaction(() => {
+    item(db, { id: EC_UNPRICED_ID, title: 'Effort fixture — closed, with a run on a provider with no price', cursor: endIndex('change'), paused: false })
+    run(db, EC_UNPRICED_ID, IMPLEMENT, 1, {
+      agent: 'Eng', start: AT(10, 10), end: AT(10, 11), input: 1000, output: 200, cacheRead: 20000, cacheWrite: 1000, cost: 1.25, turns: 20,
+    })
+    run(db, EC_UNPRICED_ID, IMPLEMENT, 2, {
+      agent: 'Eng', start: AT(10, 11), end: AT(10, 12), input: 8000, output: 600, cacheRead: 4000, cacheWrite: 0, cost: null, turns: 3, provider: 'muse',
+    })
+    run(db, EC_UNPRICED_ID, REVIEW, 1, {
+      agent: 'QA', start: AT(10, 12), end: AT(10, 13), input: 700, output: 100, cacheRead: 5000, cacheWrite: 500, cost: 0.75, turns: 8,
+    })
+    db.prepare("INSERT INTO gate_decision (item_id, step_index, decision, created_at) VALUES (?, ?, 'approved', ?)").run(
+      EC_UNPRICED_ID,
+      CLOSE_GATE,
+      AT(12, 12),
+    )
+  })()
 }
 
 function item(db, { id, title, cursor, paused }) {
@@ -49,6 +75,7 @@ function item(db, { id, title, cursor, paused }) {
 }
 
 export function seedEffortCost(db) {
+  seedUnpriced(db)
   if (db.prepare('SELECT 1 FROM work_item WHERE id = ?').get(EC_FINAL_ID)) return
   db.transaction(() => {
     item(db, { id: EC_EARLY_ID, title: 'Effort fixture — waiting at Accept the code', cursor: ACCEPT, paused: true })

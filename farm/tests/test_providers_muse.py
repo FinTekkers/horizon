@@ -40,7 +40,14 @@ def test_run_returns_result_from_terminal_completed_event(monkeypatch):
     monkeypatch.setattr(muse, "_stream", fake_run)
     reply = muse.run("reply with exactly the word: horizon", session_id="fixed-session")
 
-    assert reply == {"result": "horizon", "session_id": "fixed-session", "command_id": "cmd-1"}
+    # HZ-1047: no session log for this session, so usage is unknown.
+    assert reply == {
+        "result": "horizon",
+        "session_id": "fixed-session",
+        "command_id": "cmd-1",
+        "usage": None,
+        "num_turns": None,
+    }
 
 
 def test_run_mints_a_session_id_when_caller_supplies_none(monkeypatch):
@@ -275,6 +282,8 @@ def test_parses_a_recorded_terminal_completed_fixture(monkeypatch):
         "result": "horizon",
         "session_id": "fixed-session",
         "command_id": "e93cb8d2-f310-48f0-b698-539a49af55d5",
+        "usage": None,
+        "num_turns": None,
     }
 
 
@@ -358,3 +367,84 @@ def test_a_completed_run_whose_reply_mentions_a_429_quota_is_not_a_usage_limit(m
     monkeypatch.setattr(muse, "_stream", lambda cmd, **kw: _completed(stdout, stderr="429 quota exhausted"))
 
     assert muse.run("hello")["result"] == "fixed the 429 quota handling"
+
+
+# ---- HZ-1047: usage and turns from Muse's session log ----
+
+
+@pytest.fixture
+def usage_log(tmp_path, monkeypatch):
+    from farm.tests.test_muse_usage import install_session_log
+
+    root = tmp_path / "muse-sessions"
+    monkeypatch.setenv("FARM_MUSE_SESSIONS_DIR", str(root))
+    return install_session_log(root)
+
+
+def test_run_reads_the_runs_usage_and_turns_from_the_session_log(monkeypatch, usage_log):
+    from farm.tests.test_muse_usage import CMD_1_USAGE, SID
+
+    monkeypatch.setattr(muse, "_stream", lambda cmd, **kw: _completed(_terminal_completed_jsonl("horizon")))
+
+    reply = muse.run("hello", session_id=SID)
+
+    assert reply == {"result": "horizon", "session_id": SID, "command_id": "cmd-1", "usage": CMD_1_USAGE, "num_turns": 3}
+
+
+def test_run_output_carries_no_log_text_and_leaves_the_log_untouched(monkeypatch, usage_log):
+    from farm.tests.test_muse_usage import SENTINEL, SID
+
+    before = (usage_log.read_bytes(), usage_log.stat().st_mtime_ns)
+    monkeypatch.setattr(muse, "_stream", lambda cmd, **kw: _completed(_terminal_completed_jsonl("horizon")))
+
+    reply = muse.run("hello", session_id=SID)
+
+    assert SENTINEL not in json.dumps(reply)
+    strings = [v for v in reply["usage"].values() if isinstance(v, str)]
+    assert strings == []
+    assert (usage_log.read_bytes(), usage_log.stat().st_mtime_ns) == before
+
+
+def test_a_reader_that_raises_never_changes_the_runs_result(monkeypatch, usage_log):
+    from farm.tests.test_muse_usage import SID
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("log reader broke")
+
+    monkeypatch.setattr(muse, "usage_for_run", broken)
+    monkeypatch.setattr(muse, "_stream", lambda cmd, **kw: _completed(_terminal_completed_jsonl("horizon")))
+
+    reply = muse.run("hello", session_id=SID)
+
+    assert reply == {"result": "horizon", "session_id": SID, "command_id": "cmd-1", "usage": None, "num_turns": None}
+
+
+def _exhausted(cmd, **kw):
+    return _completed(json.dumps({"payload_type": "run.terminal.exhausted", "payload": {}}))
+
+
+def _timed_out(cmd, **kw):
+    raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw.get("timeout"))
+
+
+def _limited(cmd, **kw):
+    return _completed("", returncode=1, stderr="429 Subscription quota exhausted. Your usage window resets at")
+
+
+@pytest.mark.parametrize(
+    "stream, error",
+    [(_timed_out, "AgentExhaustedError"), (_exhausted, "AgentExhaustedError"), (_limited, "AgentUsageLimitedError")],
+    ids=["timed-out", "exhausted", "usage-limited"],
+)
+def test_error_paths_raise_as_before_and_never_read_the_log(monkeypatch, usage_log, stream, error):
+    from farm.providers import base
+    from farm.tests.test_muse_usage import SID
+
+    calls = []
+    monkeypatch.setattr(muse, "usage_for_run", lambda *a, **kw: calls.append(a) or (None, None))
+    monkeypatch.setattr(muse, "_stream", stream)
+
+    with pytest.raises(getattr(base, error)):
+        muse.run("hello", session_id=SID, timeout_s=5)
+
+    assert calls == []

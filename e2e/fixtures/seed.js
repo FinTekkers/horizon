@@ -85,6 +85,13 @@ export function insertProject(db, { name, enabled = true }) {
   return Number(db.prepare('INSERT INTO project (name, enabled) VALUES (?, ?)').run(name, enabled ? 1 : 0).lastInsertRowid)
 }
 
+// HZ-1061: one row of a project's stored Agent-screen thread — an 'owner'
+// row (the owner's text) or its 'reply'. The table is append-only, so a spec
+// seeds rows only into a project of its own.
+export function insertAgentTurn(db, { projectId, turnId, kind, text, channel = 'web' }) {
+  db.prepare('INSERT INTO project_agent_turn (project_id, channel, turn_id, kind, text) VALUES (?, ?, ?, ?, ?)').run(projectId, channel, turnId, kind, text)
+}
+
 // HZ-317: a connected repo, written directly like insertProject above
 // (connecting through the API purges the demo items other specs read). Any
 // row left behind is polled for the rest of the suite, so the spec that seeds
