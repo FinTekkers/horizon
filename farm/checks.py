@@ -69,6 +69,7 @@ from . import (
     run_reaper,
     screenshot_runner,
     screenshots_config,
+    suite_select,
 )
 from .pause import PauseRequested
 from .vcs import git as vcs_git
@@ -104,7 +105,10 @@ class CheckFailure(RuntimeError):
     never part of the message, digest or result; `slot` is its Admin slot
     (None for FARM_CHECK_CMD). `argv` and `slot` are set even when
     `failed_tests` is empty: HZ-752's whole-slot base run relies on that.
-    Empty for every other failure."""
+    Empty for every other failure.
+
+    `failed_suites` (HZ-1084) names every suite that failed in a
+    keep_going run (validate.py --full-suite); empty otherwise."""
 
     def __init__(
         self,
@@ -128,6 +132,7 @@ class CheckFailure(RuntimeError):
         self.failed_tests = list(failed_tests)
         self.argv = list(argv) if argv is not None else None
         self.slot = slot
+        self.failed_suites: list[str] = []
 
 
 def output_tail(text: str) -> str:
@@ -2130,6 +2135,65 @@ def _holder_label(label) -> str:
     return f"{label[0]} slot, line {label[1]}" if label[2] > 1 else f"{label[0]} slot"
 
 
+def _select_lines(ws: Path, commands, labels, install_at, base: str | None, log):
+    """HZ-1084: drops the check lines the workspace's diff cannot affect
+    (farm/suite_select.py). Returns (commands, labels, install_at,
+    suites_by_line, selection); suites_by_line holds each kept line's
+    HORIZON_SUITES value or None. FARM_CHECK_CMD (label None) always runs, and
+    so does every line when the selection would keep none."""
+    if os.environ.get(suite_select.KILL_SWITCH_ENV) == "0":
+        selection, suite_map = suite_select.Selection(True, f"{suite_select.KILL_SWITCH_ENV}=0"), None
+    else:
+        selection, suite_map = suite_select.select_for_workspace(ws, base)
+    for line in suite_select.log_lines(selection):
+        log(line)
+    suites_by_line: list[str | None] = [None] * len(commands)
+    if suite_map is None:
+        return commands, labels, install_at, suites_by_line, selection
+    kept = []
+    for index, cmd in enumerate(commands):
+        if labels[index] is None:
+            kept.append(index)
+            continue
+        keep, suites, why = suite_select.line_plan(suite_map, selection, cmd[2])
+        if not selection.full or suite_select.line_key(suite_map, cmd[2]) is None:
+            log(f"checks: {_holder_label(labels[index])} {why}")
+        if keep:
+            kept.append(index)
+            suites_by_line[index] = suites
+    if not kept:
+        log("checks: the selection kept no check line — running every line")
+        return commands, labels, install_at, [None] * len(commands), selection
+    return (
+        [commands[i] for i in kept],
+        [labels[i] for i in kept],
+        kept.index(install_at) if install_at in kept else None,
+        [suites_by_line[i] for i in kept],
+        selection,
+    )
+
+
+def _suite_names(ws: Path):
+    """The workspace's map for naming failed suites, or None."""
+    try:
+        return suite_select.load_map(ws)
+    except suite_select.MapError:
+        return None
+
+
+def _failed_suites_of(suite_map, cmd: list[str], output: str, label) -> list[str]:
+    """HZ-1084: the suites a failing line stands for: run-suites.mjs's
+    `Failed suites:` list, else the suites of the line's map key, else its
+    slot (or command label)."""
+    named = suite_select.failed_suites(output)
+    if named:
+        return named
+    key = suite_select.line_key(suite_map, cmd[-1]) if suite_map is not None else None
+    if key is not None:
+        return [s.name for s in suite_map.suites.values() if s.line == key]
+    return [label[0] if label else _command_label(" ".join(cmd))]
+
+
 @contextlib.contextmanager
 def _check_slot_or_fail(*, log, **kwargs):
     """check_slots.check_slot(), with HZ-571's fail-closed memory wait turned
@@ -2171,6 +2235,9 @@ def _run_checks_unguarded(
     slot_policy: check_slots.SlotPolicy | None = None,
     only_slot: str | None = None,
     check_scope: str = "full",
+    select_suites: bool = False,
+    suite_base: str | None = None,
+    keep_going: bool = False,
 ) -> str:
     """Returns a short human-readable note; raises CheckFailure on failure.
 
@@ -2284,6 +2351,19 @@ def _run_checks_unguarded(
     commands through child_env's FAILED_TESTS_ENV only. check_scope
     ("full" or "targeted") labels the metrics record, beside the run's
     duration_s and, for a targeted run, targeted_tests.
+
+    select_suites (HZ-1084: the implement step, its fix rounds and
+    pre-merge) drops the Admin lines the workspace's diff cannot affect, per
+    its checks-map.json (_select_lines, farm/suite_select.py), and gives the
+    kept `npm test` line HORIZON_SUITES. It diffs against suite_base, or the
+    merge-base with origin/<default branch> when None. Anything it can't
+    decide runs every line; the step log names each suite run or skipped and
+    why, and the metrics record keeps it under "suites". A targeted run never
+    selects. HORIZON_SUITES never reaches a command otherwise.
+
+    keep_going (HZ-1084: validate.py --full-suite) runs every line even after
+    one fails or times out, then raises the first failure with
+    `failed_suites` naming every failed suite.
     """
     screenshots, screenshots_note, screenshots_cfg = _screenshots_preflight(ws, log)
     _set_screenshots_notes(summary_notes, [screenshots_note])
@@ -2302,6 +2382,12 @@ def _run_checks_unguarded(
         commands, labels, install_at = [commands[i] for i in kept], [labels[i] for i in kept], None
         branch_gate, capture_screenshots = False, False
         log(f"checks: targeted run — the {only_slot} slot only, {len(commands)} command(s)")
+    suites_by_line: list[str | None] = [None] * len(commands)
+    selection = None
+    if select_suites and only_slot is None and commands:
+        commands, labels, install_at, suites_by_line, selection = _select_lines(
+            ws, commands, labels, install_at, suite_base, log
+        )
     if not commands:
         shown_repo = repo or "this repo"
         if checks_waiver in CHECKS_WAIVERS:
@@ -2353,7 +2439,11 @@ def _run_checks_unguarded(
         )
         run_started = time.monotonic()
         record[SCREENSHOTS_SLOT] = screenshots
+        if selection is not None:
+            record["suites"] = selection.record()
         env = {**_check_env(), **(child_env or {})}
+        # HZ-1084: set per selected line below, never inherited.
+        env.pop(suite_select.SUITES_ENV, None)
         # A scratch worktree (pre-merge, base check) has no farm/.venv, so
         # the server tests' interpreter resolver fails loud there. Point
         # it at this process's own venv interpreter through its escape
@@ -2398,6 +2488,16 @@ def _run_checks_unguarded(
         secrets = {**secret_values({**os.environ, **env}), **{f"login_env:{k}": v for k, v in login_values.items()}}
         login_env_for = _login_env_for(env, login_values)
 
+        def line_env(index: int, label) -> dict[str, str]:
+            line = login_env_for(label[0] if label else None)
+            suites = suites_by_line[index]
+            return line if suites is None else {**line, suite_select.SUITES_ENV: suites}
+
+        # HZ-1084: keep_going's failures, the first raised after the last line.
+        kept_failures: list[CheckFailure] = []
+        failed_names: list[str] = []
+        names_map = _suite_names(ws) if keep_going else None
+
         def keep_rows(rows: list[dict]) -> None:
             room = TEST_ROWS_MAX - len(check_run["tests"])
             if len(rows) > room:
@@ -2441,7 +2541,7 @@ def _run_checks_unguarded(
                 log(f"checks: running {shown}")
                 started = time.monotonic()
                 try:
-                    proc, junit = _attempt(cmd, ws, budget, login_env_for(label[0] if label else None), log)
+                    proc, junit = _attempt(cmd, ws, budget, line_env(index, label), log)
                 except FileNotFoundError:
                     record["commands"].append({"cmd": shown, **entry, "skipped": "runner not installed"})
                     log(f"checks: {cmd[0]} is not installed on the farm host — skipped")
@@ -2460,13 +2560,18 @@ def _run_checks_unguarded(
                     timed_out_rows = _test_rows(partial, safe_shown, -signal.SIGKILL, duration, attempt=1, secrets=secrets)
                     keep_rows(timed_out_rows)
                     block = failing_tests_block(timed_out_rows, secrets=secrets)
-                    raise CheckFailure(
+                    timed_out = CheckFailure(
                         f"repo checks timed out after {int(budget)}s: {line_label}{shown}" + (f"\n{block}" if block else ""),
                         command=shown,
                         tail=block,
                         reason="timed_out",
                         failed_tests=[row for row in partial if row.get("status") == "fail"],
-                    ) from exc
+                    )
+                    if keep_going:
+                        kept_failures.append(timed_out)
+                        failed_names.extend(_failed_suites_of(names_map, cmd, "", label))
+                        continue
+                    raise timed_out from exc
                 finally:
                     mem_samples.append(check_metrics.mem_available_kb())
                 duration = time.monotonic() - started
@@ -2520,9 +2625,7 @@ def _run_checks_unguarded(
                         rerun_started = time.monotonic()
                         rerun = None
                         try:
-                            rerun, rerun_junit = _attempt(
-                                again, ws, rerun_budget, login_env_for(label[0] if label else None), log
-                            )
+                            rerun, rerun_junit = _attempt(again, ws, rerun_budget, line_env(index, label), log)
                         except FileNotFoundError:
                             record["commands"][-1]["rerun"] = {"skipped": "runner not installed"}
                         except subprocess.TimeoutExpired:
@@ -2588,7 +2691,7 @@ def _run_checks_unguarded(
                     block = failing_tests_block(shown_rows, secrets=secrets)
                     listed = f"{block}\n" if block else ""
                     message = f"{HEADLINE_PREFIX}{headline}\n({line_label}{shown})\n{listed}{digest}"
-                    raise CheckFailure(
+                    failure = CheckFailure(
                         message,
                         digest=digest,
                         command=shown,
@@ -2598,7 +2701,15 @@ def _run_checks_unguarded(
                         argv=cmd,
                         slot=label[0] if label else None,
                     )
+                    if keep_going:
+                        kept_failures.append(failure)
+                        failed_names.extend(_failed_suites_of(names_map, cmd, output, label))
+                        continue
+                    raise failure
                 ran += 1
+            if kept_failures:
+                kept_failures[0].failed_suites = list(dict.fromkeys(failed_names))
+                raise kept_failures[0]
             if capture_screenshots and screenshots_cfg is not None:
                 hold.set_label(f"{SCREENSHOTS_SLOT} slot")
                 capture_deadline = time.monotonic() + timeout_s

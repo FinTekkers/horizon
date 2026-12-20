@@ -80,6 +80,12 @@ export const deps = {
   recordValidation: (row) => store.recordValidation(row),
 }
 
+// A repo's default-branch head sha. HZ-1084: fullSuiteRun.js reads main
+// through here, so the backend registry keeps its listed importers.
+export function mainShaOf(repo) {
+  return deps.getBranchSha(repo, forRepo(repo).vcs.defaultBranchOf(repo))
+}
+
 function storedToken() {
   try {
     return getToken()
