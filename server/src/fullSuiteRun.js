@@ -20,12 +20,12 @@
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { forRepo } from './backends/index.js'
 import { redact } from './caretakerRules.js'
 import { FARM_URL, fullSuiteRunEnabled, fullSuiteWindow } from './config.js'
 import { listTargets } from './deployTargets.js'
 import { farmFetch } from './orchestrator.js'
 import * as premerge from './premerge.js'
+import { mainShaOf } from './projectValidate.js'
 import { sqlTime } from './sqlTime.js'
 import * as store from './store.js'
 
@@ -43,7 +43,7 @@ const DAY_MS = 24 * HOUR_MS
 export const deps = {
   repos: () => store.listRepos({ backend: 'github' }).map((r) => r.repo),
   checkCommands: (repo) => store.getRepoCheckCommands(repo),
-  mainSha: (repo) => forRepo(repo).vcs.getBranchSha(repo, forRepo(repo).vcs.defaultBranchOf(repo)),
+  mainSha: (repo) => mainShaOf(repo),
   farmStatus: () => (FARM_URL ? farmFetch('/farm/status', undefined, { timeoutMs: FARM_STATUS_TIMEOUT_MS }) : Promise.resolve(null)),
   spawn: (args, opts) => premerge.runner.spawn(args, opts),
   forbidden: () => [
