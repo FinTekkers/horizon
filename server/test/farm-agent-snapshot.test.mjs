@@ -107,6 +107,8 @@ item({
 insertRun.run('SNA-5001', 0, 1, 'done', 'Shape step summary.', '## Shape artifact\nIt carries detail.', '2026-12-02 09:00:00', '2026-12-02 09:10:00')
 item({ id: 'SNA-5002', title: 'Shape item running', desc: 'Running outcome.', project_id: A, cursor: OPEN_STEPS[0] })
 insertRun.run('SNA-5002', OPEN_STEPS[0], 2, 'active', null, null, '2026-12-02 10:00:00', null)
+// HZ-1055: a fixed updated_at, the basis a proposal carries.
+db.prepare("UPDATE work_item SET updated_at = '2026-12-02 10:05:00' WHERE id IN ('SNA-5001', 'SNA-5002')").run()
 // Unowned (a local item with no project) and abandoned, for the fence and filter cases.
 item({ id: 'LOC-1', title: 'Unowned item', desc: 'Unowned outcome.', project_id: null, cursor: OPEN_STEPS[0] })
 

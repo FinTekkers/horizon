@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react'
 import { STEPS, stepIndexOf } from '../../../domain/js/lifecycle.js'
-import { formatClarification, formatCost, formatDuration, formatTokens, formatTurns } from '../../../domain/js/itemStats.js'
+import {
+  COST_UNKNOWN,
+  formatClarification,
+  formatCostOf,
+  formatDuration,
+  formatTokens,
+  formatTurns,
+} from '../../../domain/js/itemStats.js'
 import { getItemStats } from '../api'
 
 // HZ-921: the item's Effort & cost summary — what the implementation took,
@@ -28,6 +35,33 @@ function Row({ label, children }) {
   )
 }
 
+// HZ-1047: "cost unknown" (tokens counted, some agent run had no price) reads
+// as a state, not a figure.
+function Cost({ usage }) {
+  const text = formatCostOf(usage)
+  return <dd className={text === COST_UNKNOWN ? 'effort-card__unknown' : undefined}>{text}</dd>
+}
+
+function CostRow({ usage }) {
+  return (
+    <div className="effort-card__row">
+      <dt>Cost</dt>
+      <Cost usage={usage} />
+    </div>
+  )
+}
+
+function phaseText(p) {
+  // A phase with no run, or none recorded, says so once.
+  if (p.cost_usd == null && p.tokens == null) return 'none recorded'
+  const cost = formatCostOf(p)
+  return (
+    <>
+      {cost === COST_UNKNOWN ? <span className="effort-card__unknown-inline">{cost}</span> : cost} · {formatTokens(p.tokens)}
+    </>
+  )
+}
+
 function stepsText(rows) {
   return rows.map((row) => `${stepLabel(row.step)}${row.count > 1 ? ` ×${row.count}` : ''}`).join(', ')
 }
@@ -38,7 +72,7 @@ function Implementation({ impl }) {
       <h3 className="tile__label">Implementation</h3>
       {impl ? (
         <dl className="effort-card__list">
-          <Row label="Cost">{formatCost(impl.cost_usd)}</Row>
+          <CostRow usage={impl} />
           {tokensOf(impl).map(([label, n]) => (
             <Row key={label} label={`${label} tokens`}>
               {count(n)}
@@ -62,7 +96,19 @@ function WholeItem({ stats }) {
     <section className="effort-card__section" aria-label="Whole item">
       <h3 className="tile__label">Whole item</h3>
       <dl className="effort-card__list">
-        <Row label="Cost">{formatCost(totals.cost_usd)}</Row>
+        <CostRow usage={totals} />
+      </dl>
+      {formatCostOf(totals) === COST_UNKNOWN && (
+        <p className="effort-card__row-note">
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.6" />
+            <rect x="7.2" y="7" width="1.6" height="4.6" rx="0.8" fill="currentColor" />
+            <circle cx="8" cy="4.8" r="1" fill="currentColor" />
+          </svg>
+          <span>Some runs used a provider with no price, so the total cost is unknown.</span>
+        </p>
+      )}
+      <dl className="effort-card__list">
         {tokensOf(totals).map(([label, n]) => (
           <Row key={label} label={`${label} tokens`}>
             {count(n)}
@@ -74,8 +120,7 @@ function WholeItem({ stats }) {
       <dl className="effort-card__list">
         {phases.map((p) => (
           <Row key={p.phase} label={p.phase}>
-            {/* A phase with no run, or none recorded, says so once. */}
-            {p.cost_usd == null && p.tokens == null ? 'none recorded' : `${formatCost(p.cost_usd)} · ${formatTokens(p.tokens)}`}
+            {phaseText(p)}
           </Row>
         ))}
       </dl>

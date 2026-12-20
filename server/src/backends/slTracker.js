@@ -1,7 +1,7 @@
 // HO-875: the sl backend's Tracker port (backends/tracker.js) — each sl item is
 // one Task, created, commented on, closed and read through farmd's
 // /api/farm/tasks routes (farm/farmd.py, over farm/task_driver.py). forRepo(repo)
-// hands these thirteen methods out for an sl repo through backends/sl.js; they
+// hands these fourteen methods out for an sl repo through backends/sl.js; they
 // pass test/contracts/tracker.contract.mjs like GitHub's do.
 //
 // Results are issue-shaped, as the port's callers read them: a Task comes back
@@ -31,6 +31,7 @@ import { priorityLabelName } from '../priorityLabels.js'
 import { kindLabelName } from '../kindLabels.js'
 import { AUTOPILOT_OFF_LABEL } from '../autopilotOffLabel.js'
 import { UI_LABEL } from '../uiLabel.js'
+import { codePendingTitles } from '../trackerTitles.js'
 
 // Served by farmd, not by this server (see farm/farmd.py).
 const TASKS_PATH = '/api/farm/tasks'
@@ -140,6 +141,11 @@ export async function closeIssueAsAbandoned(item, reason) {
   await farmTasks('Task close', 'POST', `${TASKS_PATH}/${taskNumberOf(item)}/close`, { repo: item.repo, summary, reason: 'not_planned' })
 }
 
+// HZ-1066: the Task's title, and only its title, through farmd's title route.
+export async function setIssueTitle(item, title) {
+  await farmTasks('Task retitle', 'POST', `${TASKS_PATH}/${taskNumberOf(item)}/title`, { repo: item.repo, title })
+}
+
 // The Task a split or spawn already filed on `repo`, found by the marker in its
 // body, or null — the crash window between farmd's create and the item's
 // record. `since` is GitHub's paging bound; farmd lists the repo's Tasks
@@ -206,6 +212,8 @@ export async function pollRepo(repo, log) {
   } catch (err) {
     log?.warn(`sl Task poll failed for ${repo}: ${err.message}`)
     lastByRepo[repo] = { at: at(), status: err.status ?? null, changed: 0, error: err.message }
+    // HZ-1066: each poll ends by retrying the repo's pending retitles.
+    await codePendingTitles(repo, setIssueTitle, log)
     return lastByRepo[repo]
   }
   let changed = 0
@@ -213,6 +221,7 @@ export async function pollRepo(repo, log) {
     if (ingestIssue(task, repo)) changed++
   }
   lastByRepo[repo] = { at: at(), status: 200, changed, error: null }
+  await codePendingTitles(repo, setIssueTitle, log)
   return lastByRepo[repo]
 }
 

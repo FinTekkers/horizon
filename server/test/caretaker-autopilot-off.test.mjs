@@ -86,10 +86,21 @@ let prSeq = 500
 const item = (id, projectId, cursor, { off = false, ...extra } = {}) =>
   db
     .prepare(
-      `INSERT INTO work_item (id, title, priority, cursor, project_id, repo, pr, pr_mergeable, release_tag, autopilot_off)
-       VALUES (?, ?, 'High', ?, ?, 'Acme/offed', ?, ?, ?, ?)`,
+      `INSERT INTO work_item (id, title, priority, cursor, project_id, repo, pr, pr_mergeable, release_tag, autopilot_off, backend, task_id)
+       VALUES (?, ?, 'High', ?, ?, 'Acme/offed', ?, ?, ?, ?, ?, ?)`,
     )
-    .run(id, `fixture ${id}`, cursor, projectId, extra.pr ?? null, extra.pr_mergeable ?? null, extra.release_tag ?? null, off ? 1 : 0)
+    .run(
+      id,
+      `fixture ${id}`,
+      cursor,
+      projectId,
+      extra.pr ?? null,
+      extra.pr_mergeable ?? null,
+      extra.release_tag ?? null,
+      off ? 1 : 0,
+      extra.backend ?? 'github',
+      extra.task_id ?? null,
+    )
 const setOff = (id, off) => db.prepare('UPDATE work_item SET autopilot_off = ? WHERE id = ?').run(off ? 1 : 0, id)
 const doneRun = (itemId, stepIndex, artifact) =>
   Number(
@@ -170,6 +181,28 @@ test('Accept claim race: a label that lands after the candidate read stops the c
   assert.deepEqual(callsFor('RACE-A').map((c) => c.fn), ['approve'])
   assert.deepEqual(callsFor('RACE-B'), [])
   assert.deepEqual(acceptClaims('RACE-B'), [])
+})
+
+// HZ-1049: a Task-backed (sl) item's row is its own state, set through
+// store.setItemAutopilotOff rather than a label sync. The caretaker reads only
+// the row, so it records item_off = 1 and never accepts or approves.
+test('a Task-backed item turned off through the store is never accepted or approved, only shadowed', async () => {
+  const pid = project('on')
+  for (const [id, gate, task] of [['SL-13', 13, '41'], ['SL-10', 10, '42']]) {
+    atGate(id, pid, gate, { backend: 'sl', task_id: task })
+    assert.deepEqual(store.setItemAutopilotOff(id, true), { ok: true })
+  }
+  sweep()
+  await actGates()
+  await actAccept()
+  for (const id of ['SL-13', 'SL-10']) {
+    assert.deepEqual(callsFor(id), [], id)
+    const [row] = evals(id)
+    assert.equal(row.mode, 'shadow', id)
+    assert.equal(row.item_off, 1, id)
+  }
+  assert.deepEqual(acceptClaims('SL-13'), [])
+  assert.deepEqual(actions('SL-10'), [])
 })
 
 // ---- metric 2: gates 5, 10, 15 ----

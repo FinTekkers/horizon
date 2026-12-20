@@ -153,12 +153,17 @@ export function planDeletes(seeds, refs = references(), { label = 'account purge
 // HO-844: the purged work items are listed in purge_release while the deletes
 // run, so append-only rows under them (gate_exception) may go with them; the
 // list is emptied again before returning, inside the caller's transaction.
+// HZ-1061: each purged project is listed too, as 'project:<id>', for the
+// append-only rows keyed by project (project_agent_turn, and HZ-1060's
+// project_agent_reset).
 export function applyDeletes({ remove, clear, order }, { label = 'account purge' } = {}) {
   for (const { table, from, rowids } of clear) {
     db.prepare(`UPDATE ${quote(table)} SET ${quote(from)} = NULL WHERE rowid ${IN_JSON}`).run(JSON.stringify(rowids))
   }
   const items = JSON.stringify([...(remove.get('work_item') ?? [])])
   db.prepare(`INSERT OR IGNORE INTO purge_release (item_id) SELECT id FROM work_item WHERE rowid ${IN_JSON}`).run(items)
+  const projects = JSON.stringify([...(remove.get('project') ?? [])])
+  db.prepare(`INSERT OR IGNORE INTO purge_release (item_id) SELECT 'project:' || id FROM project WHERE rowid ${IN_JSON}`).run(projects)
   try {
     for (const table of order) {
       const rowids = [...remove.get(table)]

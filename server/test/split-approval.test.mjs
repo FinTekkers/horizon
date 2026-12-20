@@ -172,10 +172,13 @@ test('journey: approving gate 5 files one issue upstream, and the source plans o
   store.upsertFromGithub(sourceIssue, SRC)
   assert.equal(store.getItem(id).desc, SPLIT.remaining_description, 'a later sync does not restore the old scope')
 
-  // Guardrail 9: upstream, the only write is the one create (plus its label).
+  // Guardrail 9: upstream, the only write is the one create (plus its label),
+  // and HZ-1066's title-only rename of that issue to `<id>: <title>`.
   for (const c of stub.calls.filter((c) => c.path.startsWith(`/repos/${LIB}/`))) {
+    const renamed =
+      c.method === 'PATCH' && c.path === `/repos/${LIB}/issues/${filed.number}` && JSON.stringify(c.body) === JSON.stringify({ title: `${target.id}: ${SPLIT.title}` })
     const allowed =
-      (c.method === 'POST' && (c.path.endsWith('/issues') || c.path.endsWith('/labels'))) || (c.method === 'GET' && c.path.endsWith('/issues'))
+      (c.method === 'POST' && (c.path.endsWith('/issues') || c.path.endsWith('/labels'))) || (c.method === 'GET' && c.path.endsWith('/issues')) || renamed
     assert.ok(allowed, `unexpected upstream call ${c.method} ${c.path}`)
   }
 

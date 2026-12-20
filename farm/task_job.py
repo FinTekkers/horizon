@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from domain.py import run_plan
+from farm import config as farm_config
 from farm import container_runner, db_changes, job_media, job_reports, quant_resources, run_reaper
 from farm import job_start as job_start_checks
 from farm import task_clone as task_clone_mod
@@ -453,7 +454,7 @@ def _run_job(
     block = run_plan.extract(plan_artifact or "")
     plan_cwd = block["cwd"]
     commands = list(block["commands"])
-    budget_s = int(block["budget_minutes"]) * 60
+    budget_s = int(int(block["budget_minutes"]) * farm_config.TEST_JOB_BUDGET_UNIT_S)
     # HZ-491: the server's effective runner, required — never a default here.
     refusal = job_start_checks.runner_refusal(runner)
     if refusal:

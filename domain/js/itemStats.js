@@ -21,6 +21,18 @@ export function formatCost(cost) {
   return cost == null ? 'cost not recorded' : `$${cost.toFixed(2)}`
 }
 
+// HZ-1047: the cost of a usage block ({cost_usd, tokens, <token figures>}).
+// A null cost with tokens recorded is "cost unknown": some run used a
+// provider with no price, so a sum would be partial.
+export const COST_UNKNOWN = 'cost unknown'
+const TOKEN_FIGURES = ['tokens', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens']
+
+export function formatCostOf(usage) {
+  const cost = usage?.cost_usd
+  if (typeof cost === 'number') return formatCost(cost)
+  return TOKEN_FIGURES.some((key) => usage?.[key] != null) ? COST_UNKNOWN : formatCost(null)
+}
+
 export function formatTokens(tokens) {
   if (tokens == null) return 'tokens not recorded'
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M tokens`
@@ -51,7 +63,7 @@ export function statsSummaryLine(stats) {
   const impl = stats.implementation
   const implement = impl ? `implement ${formatTokens(impl.tokens)}, ${formatTurns(impl.turns)}` : 'no implement step'
   return [
-    `Cost ${formatCost(stats.totals.cost_usd)}`,
+    formatCostOf(stats.totals) === COST_UNKNOWN ? 'Cost unknown' : `Cost ${formatCost(stats.totals.cost_usd)}`,
     implement,
     `elapsed ${formatDuration(stats.time.elapsed_ms)}`,
     formatClarification(stats.clarification),

@@ -53,6 +53,18 @@ def test_run_session_name_matches_dispatcher_format():
     assert name == "farm-run-hz-3-s10-a2"
 
 
+def test_a_substep_runs_session_name_ends_with_round_and_keeps_its_item():
+    """HZ-1064: a sub-step run's name gains a suffix, not an infix, so the
+    step-index parse and backfill_check_metrics' ITEM_RE still read it."""
+    from farm.tools.backfill_check_metrics import ITEM_RE
+
+    task = {**make_task(9, item_id="HZ-3", step_index=10, attempt=2), "substep": {"id": "design-1", "output": "design"}}
+    name = farmd._run_session_name(task)
+    assert name == "farm-run-hz-3-s10-a2-round"
+    assert farmd._session_step_index(name) == 10
+    assert ITEM_RE.search(f"{name}.log").group(1) == "hz-3"
+
+
 def test_cancel_removes_a_queued_task():
     runs = QUEUE_DIR / "runs"
     runs.mkdir(parents=True, exist_ok=True)
@@ -136,6 +148,7 @@ def test_running_farm_never_reaches_real_tmux(running_farm, fake_tmux, monkeypat
     launched = {call[call.index("-s") + 1]: call[-1] for call in fake_tmux.calls if call[0] == "new-session"}
     # Positive control: the revive branch really ran.
     assert "farm-concierge-_shared" in launched
+    assert "farm-agent-_shared" in launched  # HZ-1055: the web agent too
     assert "HORIZON_URL=http://127.0.0.1:9 " in launched["farm-concierge-_shared"]
     assert not [name for name in launched if name.startswith("farm-pm-")]
     assert real_tmux_calls == []
@@ -1000,15 +1013,17 @@ def test_claim_and_launch_does_not_launch_a_run_the_server_already_gave_up_on(tm
     assert "202" not in farmd.RUN_SESSIONS
 
 
-def test_concierge_launches_with_the_flag_off(monkeypatch):
-    """HZ-1053: the project agent runs whether or not WhatsApp is on."""
+def test_with_the_flag_off_the_web_agent_launches_and_the_concierge_does_not(monkeypatch):
+    """HZ-1055: the web project agent runs whether or not WhatsApp is on; the
+    concierge serves WhatsApp only, so it launches only with the flag on."""
     launched = []
     monkeypatch.setattr(farmd.tmux_mgr, "new_session", lambda name, *a, **k: launched.append(name))
     monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
     monkeypatch.setitem(farmd.state, "project", {"id": 1, "name": "My Proj"})
-    assert farmd._maybe_launch_concierge() is True
-    assert launched == ["farm-concierge-_shared"]
+    assert farmd._maybe_launch_concierge() is False
+    assert farmd._maybe_launch_agent() is True
+    assert launched == ["farm-agent-_shared"]
 
 
 def test_concierge_launches_when_the_flag_is_on(monkeypatch):
@@ -1042,21 +1057,22 @@ def _new_sessions(fake_tmux):
 
 
 def test_hz1053_whatsapp_off_farmd_launches_and_watchdog_revives_the_agent(running_farm, fake_tmux, monkeypatch):
+    """HZ-1055: the agent is farm-agent-_shared; no concierge with WhatsApp off."""
     monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
 
-    assert farmd._maybe_launch_concierge() is True
-    assert "farm-concierge-_shared" in fake_tmux.sessions
+    assert farmd._maybe_launch_agent() is True
+    assert "farm-agent-_shared" in fake_tmux.sessions
     fake_tmux.calls.clear()
 
-    tmux_mgr.kill_session("farm-concierge-_shared")
-    assert "farm-concierge-_shared" not in fake_tmux.sessions
+    tmux_mgr.kill_session("farm-agent-_shared")
+    assert "farm-agent-_shared" not in fake_tmux.sessions
 
     slept = _one_watchdog_pass(monkeypatch)
 
     assert slept == [15]  # one watchdog cycle
-    assert _new_sessions(fake_tmux) == ["farm-concierge-_shared"]
-    assert "farm-concierge-_shared" in fake_tmux.sessions
+    assert _new_sessions(fake_tmux) == ["farm-agent-_shared"]
+    assert "farm-agent-_shared" in fake_tmux.sessions
 
 
 def test_hz1053_with_the_agent_disabled_farmd_never_launches_or_revives_it(running_farm, fake_tmux, monkeypatch):
@@ -1066,10 +1082,74 @@ def test_hz1053_with_the_agent_disabled_farmd_never_launches_or_revives_it(runni
     monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", True)
 
     assert farmd._maybe_launch_concierge() is False
+    assert farmd._maybe_launch_agent() is False
     _one_watchdog_pass(monkeypatch)
 
-    assert not [n for n in _new_sessions(fake_tmux) if n.startswith("farm-concierge-")]
-    assert not [n for n in fake_tmux.sessions if n.startswith("farm-concierge-")]
+    assert not [n for n in _new_sessions(fake_tmux) if n.startswith(("farm-concierge-", "farm-agent-"))]
+    assert not [n for n in fake_tmux.sessions if n.startswith(("farm-concierge-", "farm-agent-"))]
+
+
+# ---- HZ-1055: the web project agent at boot ----
+
+
+def test_hz1055_whatsapp_off_boot_launches_the_agent_and_a_turn_is_accepted(running_farm, fake_tmux, monkeypatch):
+    """Metric 1: with FARM_WA_ENABLED off, /farm/start's boot launches
+    farm-agent-_shared (holding its own credential, never WA_APPROVAL_SECRET)
+    and the Agent screen's message is queued, not refused 503."""
+    from farm import project_agent_inbox
+
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+    monkeypatch.setattr(farmd, "_persist_state", lambda: None)
+
+    farmd._start_async({"id": 1, "name": "FinTekkers"}, [], None)
+
+    launched = {call[call.index("-s") + 1]: call[-1] for call in fake_tmux.calls if call[0] == "new-session"}
+    assert list(launched) == ["farm-agent-_shared"]
+    line = launched["farm-agent-_shared"]
+    assert line.endswith("-m farm.project_agent")
+    assert "-u WA_APPROVAL_SECRET" in line and "-u FARM_SHARED_SECRET" in line
+    assert f"FARM_AGENT_SECRET={farmd.farm_config.FARM_AGENT_SECRET}" in line
+    assert farmd.state["status"] == "running"
+
+    res = TestClient(farmd.app).post("/agent/projects/1/messages", json={"text": "What is left?"}, headers={"x-farm-secret": farmd.SHARED_SECRET})
+    try:
+        assert res.status_code == 202, res.text
+        assert res.json()["status"] == "pending"
+    finally:
+        for path in project_agent_inbox.INBOX_DIR.glob("1/t_*.json"):
+            path.unlink()
+
+
+def test_hz1055_with_the_agent_disabled_boot_never_kills_the_concierge(running_farm, fake_tmux, monkeypatch):
+    """Guardrail 4: a test farmd (FARM_AGENT_DISABLED) with WhatsApp off must
+    not kill farm-concierge-_shared — the name is shared by the host's tmux,
+    so it could be the live WhatsApp concierge."""
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", True)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+    monkeypatch.setattr(farmd, "_session_in_this_farm", lambda name: True)
+    fake_tmux.sessions.add("farm-concierge-_shared")
+
+    farmd._launch_project_agents()
+
+    assert "farm-concierge-_shared" in fake_tmux.sessions
+    assert not [c for c in fake_tmux.calls if c[0] in ("kill-session", "new-session")]
+
+
+def test_hz1055_whatsapp_off_boot_retires_only_this_farms_leftover_concierge(running_farm, fake_tmux, monkeypatch):
+    """Positive control: an HZ-1053 concierge this farm left draining the inbox
+    is killed at boot with WhatsApp off; another FARM_HOME's is left alone."""
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+    for ours, survives in ((False, True), (True, False)):
+        fake_tmux.reset()
+        fake_tmux.sessions.add("farm-concierge-_shared")
+        monkeypatch.setattr(farmd, "_session_in_this_farm", lambda name, ours=ours: ours)
+
+        farmd._launch_project_agents()
+
+        assert ("farm-concierge-_shared" in fake_tmux.sessions) is survives
+        assert "farm-agent-_shared" in fake_tmux.sessions
 
 
 # ---- HZ-5 cost guardrail ----
@@ -1271,6 +1351,45 @@ def test_max_ephemeral_stays_env_overridable(monkeypatch, private_tmux_env):
     assert proc.stdout.strip().splitlines()[-1] == "1"
 
 
+def _import_farmd_caps(env: dict) -> tuple[dict, str]:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json; from farm import farmd; "
+            "print(json.dumps([farmd.PM_LANE_CAP, farmd.MAX_EPHEMERAL, farmd.FARM_EXPRESS_SLOTS]))",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    # The last line: farmd's boot may first list legacy PM files (HZ-212).
+    pm, ephemeral, express = json.loads(proc.stdout.strip().splitlines()[-1])
+    return {"pm": pm, "ephemeral": ephemeral, "express": express}, proc.stderr
+
+
+def test_pm_lane_cap_is_import_safe_and_leaves_the_other_caps_alone(private_tmux_env, tmp_path):
+    """HZ-1049 guardrail 3: a bad FARM_PM_LANE_CAP never stops farmd from
+    importing (it warns once and runs 1), and setting it changes neither
+    FARM_MAX_EPHEMERAL nor FARM_EXPRESS_SLOTS. FARM_HOME is a throwaway, never
+    the real farm's."""
+    base = {k: v for k, v in private_tmux_env.items() if k != "FARM_PM_LANE_CAP"}
+    base["FARM_HOME"] = str(tmp_path / "farm-home")
+    unset, unset_err = _import_farmd_caps(base)
+    bad, bad_err = _import_farmd_caps({**base, "FARM_PM_LANE_CAP": "abc"})
+    three, three_err = _import_farmd_caps({**base, "FARM_PM_LANE_CAP": "3"})
+
+    assert unset["pm"] == 1 and "FARM_PM_LANE_CAP" not in unset_err
+    assert bad == unset
+    assert [line for line in bad_err.splitlines() if "FARM_PM_LANE_CAP" in line] == [
+        "farmd: FARM_PM_LANE_CAP='abc' is not a positive integer; using 1"
+    ]
+    assert three == {**unset, "pm": 3} and "FARM_PM_LANE_CAP" not in three_err
+
+
 def test_item_worktree_busy_matches_only_s11_and_s12_sessions_for_that_item():
     sessions = ["farm-run-hz-3-s11-a1", "farm-run-hz-9-s4-a1", "farm-run-hz-3-s12-a2"]
     assert farmd._item_worktree_busy("hz-3", sessions) is True
@@ -1438,6 +1557,104 @@ def test_runs_lane_starts_furthest_stage_first(runs_lane):
         runs_lane.tick()
 
     assert [farmd._session_step_index(s) for s in runs_lane.sessions[-4:]] == [14, 12, 11, 4]
+
+
+# ---- HZ-1064: a sub-step run (design round, golden cases) uses the runs lane ----
+
+DESIGN_SUBSTEP = {"id": "design-1", "label": "Design the screens", "output": "design", "persona": "designer"}
+
+
+def _round(run_id, item_id="hz-7", step_index=1, attempt=1):
+    return {**make_task(run_id, item_id=item_id, step_index=step_index, attempt=attempt), "substep": dict(DESIGN_SUBSTEP)}
+
+
+def test_lane_for_task_sends_a_pm_steps_substep_run_to_the_runs_lane():
+    """Metric 1: the same step index goes to "pm" without a sub-step and to
+    "runs" with one."""
+    view = farmd.steps.FARM_VIEWS["change"]
+    assert farmd.lane_for_task(view, make_task(1, step_index=1)) == "pm"
+    assert farmd.lane_for_task(view, _round(1, step_index=1)) == "runs"
+
+
+def test_lane_for_task_keeps_a_job_steps_lane_with_a_substep():
+    """Guardrail 1: only a PM-lane step's sub-step run moves; a job step
+    stays a job whatever it carries."""
+    view = farmd.steps.FARM_VIEWS["task"]
+    job_index = next(row["index"] for row in view if row["runsIn"] == "job")
+    assert farmd.lane_for_task(view, make_task(1, step_index=job_index)) == "job"
+    assert farmd.lane_for_task(view, _round(1, step_index=job_index)) == "job"
+
+
+def test_steps_run_queues_a_substep_run_in_the_runs_lane(running_farm):
+    """Metric 1, through the route: a round lands in queue/runs, never
+    queue/pm; the same body without a sub-step still lands in queue/pm."""
+    try:
+        assert client.post("/steps/run", json=_round(10641)).status_code == 200
+        assert (QUEUE_DIR / "runs" / "10641.json").exists()
+        assert not (QUEUE_DIR / "pm" / "10641.json").exists()
+
+        assert client.post("/steps/run", json=make_task(10642, item_id="hz-7", step_index=1)).status_code == 200
+        assert (QUEUE_DIR / "pm" / "10642.json").exists()
+        assert not (QUEUE_DIR / "runs" / "10642.json").exists()
+    finally:
+        (QUEUE_DIR / "runs" / "10641.json").unlink(missing_ok=True)
+
+
+def test_a_queued_round_never_falls_back_to_a_free_pm_slot(runs_lane, monkeypatch):
+    """Metric 3: every runs slot is busy and the PM slot is free; the round
+    stays queued in the runs lane, and no PM dispatch starts it."""
+    runs_lane.sessions = [*_implements(4), "farm-run-hz-80-s6-a1"]
+    pm_dir = runs_lane.runs_dir.parent / "pm"
+    pm_dir.mkdir()
+    monkeypatch.setattr(farmd, "QUEUE_DIR", runs_lane.runs_dir.parent)
+    queued = runs_lane.runs_dir / "700.json"
+    queued.write_text(json.dumps(_round(700)))
+    assert farmd._lane_busy(runs_lane.sessions)["pm"] == 0
+
+    farmd._dispatch_pm_lane(runs_lane.runs_dir, REPO_ROOT)
+    runs_lane.tick()
+
+    assert runs_lane.launched == []
+    assert queued.exists()
+    assert list(pm_dir.glob("*.json")) == []
+    assert not [s for s in runs_lane.sessions if s.endswith(farmd.SUBSTEP_SESSION_SUFFIX)]
+
+
+def test_two_rounds_of_one_item_start_one_at_a_time(runs_lane):
+    """Guardrail 1: two rounds for hz-7, attempt 1, share a session name, so
+    one tick launches only one; the other waits for it to end."""
+    first, second = runs_lane.runs_dir / "701.json", runs_lane.runs_dir / "702.json"
+    first.write_text(json.dumps(_round(701)))
+    os.utime(first, (1_000_000, 1_000_000))
+    second.write_text(json.dumps(_round(702)))
+    os.utime(second, (1_000_001, 1_000_001))
+
+    runs_lane.tick()
+
+    assert runs_lane.launched == [first]
+    assert runs_lane.sessions == ["farm-run-hz-7-s1-a1-round"]
+    assert second.exists()
+
+    runs_lane.sessions.clear()
+    runs_lane.tick()
+    assert runs_lane.launched == [first, second]
+
+
+def test_adopt_existing_readopts_a_live_round(queue_dirs, fake_tmux, tmp_path, monkeypatch):
+    """Guardrail 1: a farmd restart re-adopts a live round under its -round
+    name, so /steps/cancel can still stop it."""
+    active = QUEUE_DIR / "runs" / "active"
+    (active / "703.json").write_text(json.dumps(_round(703)))
+    fake_tmux.sessions.add("farm-run-hz-7-s1-a1-round")
+    state_file = tmp_path / "farmd-state.json"
+    state_file.write_text(json.dumps({"project": {"id": 1, "name": "FinTekkers"}, "repos": []}))
+    monkeypatch.setattr(farmd, "STATE_FILE", state_file)
+    monkeypatch.setattr(farmd, "state", dict(farmd.state))
+    monkeypatch.setattr(farmd, "RUN_SESSIONS", {})
+
+    farmd._adopt_existing()
+
+    assert farmd.RUN_SESSIONS == {"703": "farm-run-hz-7-s1-a1-round"}
 
 
 def test_equal_stages_start_oldest_first(runs_lane):

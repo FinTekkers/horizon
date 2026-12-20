@@ -537,11 +537,12 @@ export async function createAgentPlan(projectId, fields) {
 // it: one owner message queued (202 { turnId, status }), and one turn read
 // back ({ status: pending | done | failed, reply, notes, changeSetId, error }).
 // Both reject with the server's error code and `status`, or Error('network').
+// HZ-1059: and the refusal's `limit` when it states one (message_too_long).
 async function agentRequest(path, init = {}) {
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers: { ...init.headers, 'x-horizon-csrf': '1' } }).catch(() => null)
   if (!res) throw new Error('network')
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, limit: data.limit })
   return data
 }
 
@@ -555,6 +556,43 @@ export function sendAgentMessage(projectId, text) {
 
 export function getAgentTurn(projectId, turnId) {
   return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/messages/${encodeURIComponent(turnId)}`)
+}
+
+// HZ-1060: "New conversation" — the project's next turn starts a fresh model
+// session, and Horizon stores the marker with the thread (getAgentHistory's
+// `resets`). Resolves { projectId, resetAt } (resetAt in epoch seconds).
+export function startNewAgentConversation(projectId) {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/conversations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+}
+
+// HZ-1061: the project's stored thread for one channel, oldest first.
+export function getAgentHistory(projectId, channel = 'web') {
+  return agentRequest(`/project-agents/${encodeURIComponent(projectId)}/history?channel=${encodeURIComponent(channel)}`)
+}
+
+// HZ-1055: an Agent-screen proposal's click — the item's own owner route,
+// with this session (pinFetch, so a route that asks for the PIN gets it).
+// `ifUpdatedAt` is the item's updatedAt as the agent saw it: the route
+// refuses 409 item_changed, writing nothing, when the item has changed since.
+// Resolves the route's body; rejects like createAgentPlan.
+async function ownerPost(path, body) {
+  const res = await pinSend(path, 'POST', body).catch(networkOrPin)
+  if (!res) throw new Error('network')
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status })
+  return data
+}
+
+export function setItemPriority(id, priority, { ifUpdatedAt } = {}) {
+  return ownerPost(`/items/${encodeURIComponent(id)}/priority`, { priority, ...(ifUpdatedAt ? { ifUpdatedAt } : {}) })
+}
+
+export function sendItemFeedback(id, message, { ifUpdatedAt } = {}) {
+  return ownerPost(`/items/${encodeURIComponent(id)}/feedback`, { message, ...(ifUpdatedAt ? { ifUpdatedAt } : {}) })
 }
 
 // pinFetch's rejection, for a caller that reports a lost answer as
@@ -1202,7 +1240,9 @@ function designApproval(item, designSkipReason) {
 // held; null (the default) files every in-scope draft.
 // HO-853: `designSkipReason` is "Approve without design"'s reason (HO-852).
 // HZ-993: `pin`, a PIN the Agent screen's File items sheet took (pinFetch).
-export async function approveGate(id, notes, { filedAutopilot = 'default', filedSubset = null, designSkipReason = null, pin = null } = {}) {
+// HZ-1055: `from`, the gate an Agent-screen proposal names, in place of the
+// step this tab shows the item at — /move refuses it if the item has moved.
+export async function approveGate(id, notes, { filedAutopilot = 'default', filedSubset = null, designSkipReason = null, pin = null, from = null } = {}) {
   const item = items.find((it) => it.id === id)
   if (!item) return { ok: false }
   // Approving "Accept the code" merges the PR server-side. If GitHub refuses
@@ -1232,7 +1272,7 @@ export async function approveGate(id, notes, { filedAutopilot = 'default', filed
       : {}),
   }
   // HZ-711: an approve is a move too, from the gate by its permanent key.
-  const res = await gatePost(`/items/${id}/move`, { action: 'approve', from: item.currentStepKey ?? stepKeyAt(item.cursor), ...body }, 'POST', { pin })
+  const res = await gatePost(`/items/${id}/move`, { action: 'approve', from: from ?? item.currentStepKey ?? stepKeyAt(item.cursor), ...body }, 'POST', { pin })
   if (!res) return { ok: false }
   const data = await res.json().catch(() => ({ ok: false }))
   if (!res.ok && res.status !== 401 && item.pr_url && !data.premerge) {

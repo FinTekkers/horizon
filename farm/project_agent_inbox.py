@@ -8,14 +8,26 @@ Two sources queue a turn for one project's agent session:
            project. It is stored `held` by the change-set builder; the turn
            only tells this project's session about it, and runs no action.
 
-The concierge process drains the inbox on every poll tick
-(config.FARM_WA_POLL_S), after the WhatsApp messages. One file per turn, at
+The web project agent (farm/project_agent.py, HZ-1055) drains the inbox on
+every poll tick (config.FARM_WA_POLL_S). One file per turn, at
 STATE_DIR/project-agent/<pid>/<turnId>.json, so a turn is only ever found
 under its own project: status() for a turn id of another project is None.
 
 A turn is claimed before any action runs, so a crash never replays one. A
-turn with no reply PENDING_LIMIT_S after it was queued — the concierge is
-not running, or died mid-turn — reads as failed, never pending forever.
+turn with no reply PENDING_LIMIT_S after it was queued — the agent is not
+running, or died mid-turn — reads as failed, never pending forever.
+
+HZ-1059: a web turn holds at most TEXT_MAX characters, the same limit the
+server's route states (server/src/projectAgent.js MESSAGE_TEXT_MAX). Longer
+web text is refused, never cut; a handoff turn is not checked.
+
+HZ-1061: a web turn may carry `history`, the thread so far as Horizon stores
+it (oldest first, at most HISTORY_MAX turns). It is kept on the turn file for
+the agent's prompt and never returned by status().
+
+HZ-1055: a done turn also carries `proposals`, the actions the agent offers
+the owner (concierge_agent.build_proposals). They are data: only the owner's
+click on the Agent screen acts on one, through the item's own owner route.
 """
 
 import json
@@ -30,9 +42,14 @@ INBOX_DIR = STATE_DIR / "project-agent"
 SOURCES = ("web", "handoff")
 PENDING_LIMIT_S = 600
 KEEP_PER_PROJECT = 200
-TEXT_MAX = 2000
+TEXT_MAX = 20000
 TURN_ID_SHAPE = re.compile(r"^t_[a-z0-9]{6,32}$")
 NO_REPLY_ERROR = f"no reply within {PENDING_LIMIT_S}s — the project agent is not running"
+HISTORY_MAX = 200
+# Each history entry's reply or error is cut to this, so one body cannot
+# carry an unbounded prompt; the owner's text is cut to TEXT_MAX.
+HISTORY_REPLY_MAX = 8000
+HISTORY_STATUSES = ("done", "failed", "pending")
 
 
 def _dir(project_id: int) -> Path:
@@ -76,24 +93,55 @@ def _prune(project_id: int) -> None:
         old.unlink(missing_ok=True)
 
 
-def enqueue(project_id: int, text: str, source: str) -> str:
-    """Queues one turn for the project's session; returns its turn id."""
+def clean_history(history) -> list[dict] | None:
+    """The thread a web turn carries, in its order, each entry reduced to
+    turnId, text, status, reply and error with long text cut; None when it
+    is not a list of at most HISTORY_MAX entries, each with string text."""
+    if not isinstance(history, list) or len(history) > HISTORY_MAX:
+        return None
+    cleaned = []
+    for entry in history:
+        if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+            return None
+        status = entry.get("status") if entry.get("status") in HISTORY_STATUSES else "pending"
+        reply, error = entry.get("reply"), entry.get("error")
+        cleaned.append(
+            {
+                "turnId": str(entry.get("turnId") or ""),
+                "text": entry["text"][:TEXT_MAX],
+                "status": status,
+                "reply": reply[:HISTORY_REPLY_MAX] if isinstance(reply, str) else None,
+                "error": error[:HISTORY_REPLY_MAX] if isinstance(error, str) else None,
+            }
+        )
+    return cleaned
+
+
+def enqueue(project_id: int, text: str, source: str, history: list[dict] | None = None) -> str:
+    """Queues one turn for the project's session; returns its turn id.
+    `history` (web turns only) is the thread so far, as clean_history
+    returns it."""
     if source not in SOURCES:
         raise ValueError(f"unknown turn source {source!r}")
+    if source == "web" and len(text) > TEXT_MAX:
+        raise ValueError(f"a web turn holds at most {TEXT_MAX} characters, not {len(text)}")
     turn_id = f"t_{secrets.token_hex(6)}"
     _dir(project_id).mkdir(parents=True, exist_ok=True)
     turn = {
         "turnId": turn_id,
         "projectId": int(project_id),
         "source": source,
-        "text": text[:TEXT_MAX] if source == "web" else text,
+        "text": text,
         "status": "pending",
         "queuedAt": time.time(),
         "reply": None,
         "notes": [],
         "changeSetId": None,
+        "proposals": [],
         "error": None,
     }
+    if history is not None:
+        turn["history"] = history
     _write(_dir(project_id) / f"{turn_id}.json", turn)
     _prune(project_id)
     return turn_id
@@ -118,8 +166,28 @@ def claim(project_id: int, turn_id: str) -> None:
     _update(project_id, turn_id, status="claimed", claimedAt=time.time())
 
 
-def finish(project_id: int, turn_id: str, reply: str, notes: list[str], change_set_id: int | None) -> None:
-    _update(project_id, turn_id, status="done", reply=reply, notes=list(notes), changeSetId=change_set_id)
+def finish(
+    project_id: int,
+    turn_id: str,
+    reply: str,
+    notes: list[str],
+    change_set_id: int | None,
+    rolled_over_at: float | None = None,
+    proposals: list[dict] | None = None,
+) -> None:
+    """rolled_over_at (HZ-1060): when the turn's session was rolled over to a
+    fresh one before it ran, else None. proposals (HZ-1055): the actions the
+    agent offers the owner."""
+    _update(
+        project_id,
+        turn_id,
+        status="done",
+        reply=reply,
+        notes=list(notes),
+        changeSetId=change_set_id,
+        rolledOverAt=rolled_over_at,
+        proposals=list(proposals or []),
+    )
 
 
 def fail(project_id: int, turn_id: str, error: str) -> None:
@@ -144,5 +212,43 @@ def status(project_id: int, turn_id: str) -> dict | None:
         "reply": turn.get("reply"),
         "notes": turn.get("notes") or [],
         "changeSetId": turn.get("changeSetId"),
+        "proposals": turn.get("proposals") or [],
         "error": error,
+        "rolledOverAt": turn.get("rolledOverAt"),
     }
+
+
+# ---- HZ-1060: "New conversation" ----
+#
+# The owner's reset is recorded as STATE_DIR/project-agent/<pid>/reset.json.
+# pending() and _prune() read t_*.json only, so it is never taken for a turn.
+
+
+def _reset_path(project_id: int) -> Path:
+    return _dir(project_id) / "reset.json"
+
+
+def record_reset(project_id: int) -> float:
+    """Records that the owner started a new conversation; returns when."""
+    _dir(project_id).mkdir(parents=True, exist_ok=True)
+    reset_at = time.time()
+    _write(_reset_path(project_id), {"projectId": int(project_id), "resetAt": reset_at})
+    return reset_at
+
+
+def last_reset_at(project_id: int) -> float:
+    """When the owner last started a new conversation; 0.0 if never."""
+    record = _read(_reset_path(project_id))
+    value = record.get("resetAt") if record else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def recent_done(project_id: int, since: float, limit: int = 3) -> list[dict]:
+    """The last `limit` answered web turns queued after `since`, oldest first."""
+    turns = []
+    for path in _dir(project_id).glob("t_*.json"):
+        turn = _read(path)
+        if turn and turn.get("source") == "web" and turn.get("status") == "done" and float(turn.get("queuedAt") or 0) > since:
+            turns.append(turn)
+    turns.sort(key=lambda t: float(t.get("queuedAt") or 0))
+    return turns[-limit:] if limit > 0 else []

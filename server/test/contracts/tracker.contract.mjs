@@ -61,6 +61,8 @@ export const TRACKER_METHODS = Object.freeze([
   'getSyncState',
   // HZ-921: the item's one stats comment (tracker-port.contract.mjs).
   'upsertStatsComment',
+  // HZ-1066: `<id>: <title>` on the record Horizon filed.
+  'setIssueTitle',
 ])
 
 const quietLog = { info() {}, warn() {}, error() {}, debug() {} }

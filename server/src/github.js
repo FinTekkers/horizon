@@ -25,6 +25,7 @@ import { isImportedItem } from './importedItem.js'
 import { artifactPruneReason, isScreenshotResults, promotionEntries } from './backends/artifactRules.js'
 // HO-875: the body format and comment footer the sl adapter shares — moved, unchanged.
 import { HORIZON_FOOTER, STATS_MARKER, composeIssueBody, spliceIssueSections } from './trackerText.js'
+import { codePendingTitles } from './trackerTitles.js'
 
 export { composeIssueBody }
 
@@ -1307,6 +1308,15 @@ export async function patchIssueBodySections(item, sections) {
   return res.json()
 }
 
+// HZ-1066: the issue's title, and only its title — the PATCH carries no
+// body, labels, state or assignees. Rejects with the status alone, never the
+// response text.
+export async function setIssueTitle(item, title) {
+  if (!item?.repo || item.issue == null) throw Object.assign(new Error('the item has no GitHub issue'), { code: 'no_issue' })
+  const res = await gh(`/repos/${item.repo}/issues/${item.issue}`, { method: 'PATCH', body: JSON.stringify({ title }) })
+  if (!res.ok) throw Object.assign(new Error('GitHub retitle failed'), { status: res.status })
+}
+
 export async function postIssueComment(item, body) {
   const res = await gh(`/repos/${item.repo}/issues/${item.issue}/comments`, {
     method: 'POST',
@@ -1506,7 +1516,17 @@ export async function pollComments(repo, log) {
   return { changed }
 }
 
+// HZ-1066: each poll ends by retrying the repo's pending retitles — after a
+// failed poll too. The poll's own result or error is what the caller gets.
 export async function pollRepo(repo, log) {
+  try {
+    return await pollIssues(repo, log)
+  } finally {
+    await codePendingTitles(repo, setIssueTitle, log)
+  }
+}
+
+async function pollIssues(repo, log) {
   const url = `https://api.github.com/repos/${repo}/issues?state=all&sort=updated&direction=desc&per_page=100`
   let token
   try {

@@ -1456,38 +1456,32 @@ function writeActivityMin(v) {
   }
 }
 
-// HZ-544: "Turn off Autopilot for <id>" — adds or removes the issue's
-// `autopilot-off` label, which is the only stored state: the box shows the
-// server's item, never an optimistic flip. Ticking needs no PIN; unticking
-// (handing the gates back to Autopilot) goes through the gate PIN.
+// HZ-544: "Turn off Autopilot for <id>" — on a GitHub item, adds or removes
+// the issue's `autopilot-off` label, which is the only stored state; on a
+// Task-backed (sl) item (HZ-1049), the server stores it on the item itself.
+// Either way the box shows the server's item, never an optimistic flip.
+// Ticking needs no PIN; unticking (handing the gates back to Autopilot) goes
+// through the gate PIN.
 const AUTOPILOT_OFF_ERRORS = {
   pin_needed: 'Handing the gates back to Autopilot needs your gate PIN.',
   human_gate_key_required: 'Gate PIN incorrect — nothing changed.',
 }
 
-// Shown in an Autopilot-on project, or wherever the label is already on (so it
-// can be taken off); never for a local item, which has no issue to label.
-// HO-900: never on an `sl` repo either — the server refuses it (no GitHub
-// issue to label), so the item shows the reason below instead. `backend` is
-// the repo's per-repo setting (repoBackendOf), null when unknown.
+// Shown in an Autopilot-on project, or wherever it is already off (so it can be
+// turned back on); never for a local item, which has no tracker record. A
+// GitHub item needs its issue to label; a Task-backed (sl) item only its repo.
+// The item's own `backend` (work_item.backend) decides; `backend`, the repo's
+// per-repo setting (repoBackendOf, null until GET /api/projects answers), is
+// the fallback for a view without one.
+const isTaskBacked = (item, backend) => (item.backend ?? backend) === 'sl'
 const autopilotOffToggleShown = (item, backend) =>
-  backend !== 'sl' && item.issue != null && (item.projectAutopilot === 'on' || !!item.autopilotOff)
-const autopilotOffUnavailableShown = (item, backend) => backend === 'sl' && item.projectAutopilot === 'on'
+  (isTaskBacked(item, backend) ? Boolean(item.repo) : item.issue != null) &&
+  (item.projectAutopilot === 'on' || !!item.autopilotOff)
 
 function AutopilotOffToggle({ item, backend }) {
   const [pending, setPending] = useState(null)
   const [error, setError] = useState(null)
   const inFlight = useRef(false)
-  if (autopilotOffUnavailableShown(item, backend)) {
-    return (
-      <>
-        <span style={{ flex: 1 }} />
-        <span className="autopilot-off-toggle autopilot-off-toggle--unavailable">
-          Turn off Autopilot is not available on sl items yet — it needs a GitHub issue label.
-        </span>
-      </>
-    )
-  }
   if (!autopilotOffToggleShown(item, backend)) return null
   const send = (off) => {
     if (inFlight.current) return
@@ -1535,9 +1529,15 @@ function AutopilotOffNote({ item, backend }) {
       {autopilotOffShown(item) && (
         <p className="autopilot-off-note">
           <strong>Autopilot is off for this item.</strong> Every gate on {item.id} waits for you, including Accept, so you
-          see the code before it merges. Autopilot still notes what it would have done. This adds the{' '}
-          <span className="autopilot-off-note__label">autopilot-off</span> label on the GitHub issue; unticking it removes
-          the label and needs your gate PIN.
+          see the code before it merges. Autopilot still notes what it would have done.{' '}
+          {isTaskBacked(item, backend) ? (
+            'Unticking it hands the gates back to Autopilot and needs your gate PIN.'
+          ) : (
+            <>
+              This adds the <span className="autopilot-off-note__label">autopilot-off</span> label on the GitHub issue;
+              unticking it removes the label and needs your gate PIN.
+            </>
+          )}
         </p>
       )}
       {!item.autopilotOff && item.projectAutopilot === 'on' && (
