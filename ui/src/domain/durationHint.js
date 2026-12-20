@@ -7,15 +7,12 @@
 import { isClosed, isAbandoned, curStep } from '../../../domain/js/lifecycle.js'
 import { parseStoredUtc } from '../../../domain/js/runTime.js'
 import { gateActionOf, elapsedText } from './gateAction'
-import { isDependencyBlocked } from './status'
+import { isDependencyBlocked, CHECK_CAPACITY_HOLD } from './status'
 
 // The gate actions durationEstimates carries an entry for.
 const GATE_ESTIMATE_KINDS = new Set(['premerge', 'resolve'])
 // Under a minute would read 'usually ~<1m': not worth showing.
 const MIN_ESTIMATE_SEC = 60
-// HZ-1078: the `hold` farmd gives a run it has not started because the check
-// queue is full (server/src/orchestrator.js CHECK_CAPACITY_HOLD).
-export const CHECK_CAPACITY_HOLD = 'check_capacity'
 
 function estimateKey(item) {
   const cur = curStep(item)

@@ -14,6 +14,17 @@ export function isQueued(item) {
   return !!item.activeRun && item.activeRun.step_index === item.cursor && item.activeRun.state === 'queued'
 }
 
+// HZ-1078: the `hold` farmd gives a run it has not started because the check
+// queue is full (server/src/orchestrator.js CHECK_CAPACITY_HOLD).
+export const CHECK_CAPACITY_HOLD = 'check_capacity'
+
+// HZ-1078: the farm's reason for a queued run held for check capacity, shown
+// as its own line on the card; null for any other state or hold.
+export function checkCapacityHold(item) {
+  if (!isQueued(item) || item.activeRun.hold !== CHECK_CAPACITY_HOLD) return null
+  return item.activeRun.reason || 'Waiting for check capacity'
+}
+
 // HZ-335: an item held up by an open dependency, read from the API's
 // item.blocked as given (HZ-95: no client-side derivation). Nothing runs for
 // it, so it must never look like an agent is working or offer Pause work.

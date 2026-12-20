@@ -93,13 +93,27 @@ test('a run held for check capacity shows Queued with its reason and no running 
   const heldCard = card(page, 'US-HELD')
   const pill = heldCard.locator('.status-pill')
   const elapsed = heldCard.locator('.card__elapsed')
-  for (const pass of ['first load', 'after a reload']) {
+  // The reason is visible text on the card, not only the pill's tooltip, so
+  // a phone user (no hover) reads it too.
+  for (const pass of ['first load', 'after a reload', 'on a phone']) {
     await expect(pill, pass).toHaveText('Queued', { timeout: 10_000 })
-    await expect(pill, pass).toHaveAttribute('title', HELD_REASON)
+    await expect(heldCard.getByText(HELD_REASON), pass).toBeVisible()
     await expect(elapsed.locator('.card__usual'), pass).toHaveCount(0)
     await expect(heldCard, pass).not.toContainText('running long')
     if (pass === 'first load') await page.reload()
+    if (pass === 'after a reload') {
+      // A phone shows one column at a time: the deploy step's.
+      await page.setViewportSize({ width: 375, height: 667 })
+      await page.reload()
+      await page.getByRole('tab', { name: /^Deploy,/ }).click()
+    }
   }
+  await page.setViewportSize({ width: 1024, height: 640 })
+
+  // The item page's step line names the same reason.
+  await page.goto('/us-held')
+  await expect(page.locator('.step-card__meta', { hasText: 'Queued' }).getByText(HELD_REASON, { exact: false })).toBeVisible({ timeout: 10_000 })
+  await page.goto('/')
 
   // The farm starts it 3 minutes ago: 40 minutes after dispatch, but only 3
   // into the run, so it reads the usual time.
@@ -112,6 +126,7 @@ test('a run held for check capacity shows Queued with its reason and no running 
   const running = await request.post('/api/test/run-state', { data: { run_id: runId, state: 'running', reason: null } })
   expect(running.ok()).toBeTruthy()
   await expect(pill).not.toHaveText('Queued', { timeout: 10_000 })
+  await expect(heldCard.getByText(HELD_REASON)).toHaveCount(0)
   await expect(elapsed).toHaveText(/· usually ~10m$/)
   await expect(elapsed.locator('.card__usual--long')).toHaveCount(0)
 })

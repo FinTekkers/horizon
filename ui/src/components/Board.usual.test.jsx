@@ -168,6 +168,7 @@ test('a card held for check capacity shows the reason and never running long', (
   const pill = card.querySelector('.status-pill')
   expect(pill.textContent).toBe('Queued')
   expect(pill.getAttribute('title')).toBe(reason)
+  expect(card.querySelector('.card__hold').textContent).toBe(reason)
   expect(card.querySelector('.card__usual')).toBeNull()
   expect(card.textContent).not.toContain('running long')
 })
@@ -180,4 +181,5 @@ test('a retried run measures the usual time from its latest attempt start', () =
   const card = cardOf(container, 'U-RETRY')
   expect(card.querySelector('.card__usual').textContent).toBe('usually ~20m')
   expect(card.querySelector('.card__usual--long')).toBeNull()
+  expect(card.querySelector('.card__hold')).toBeNull()
 })
