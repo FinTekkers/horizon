@@ -464,6 +464,44 @@ export function defaultProviderOf(raw) {
   return { provider: raw.provider, reason: raw.reason, requested: known(raw.requested) ? raw.requested : null }
 }
 
+// ---- HZ-1056: the project agent's code ----
+
+// farmd's agent states (farm/agent_version.py's STATE_*).
+export const AGENT_STATES = Object.freeze(['current', 'draining', 'not_running'])
+const COMMIT_SHAPE = /^[0-9a-f]{7,40}$/
+const commitOf = (v) => (typeof v === 'string' && COMMIT_SHAPE.test(v) ? v : null)
+
+// One agent process's code, field by field: `commit` is the effective commit
+// — the deployed one once farmd confirmed the process's code is unchanged.
+// `match` is re-checked here, so it is never true for a draining process or
+// unequal commits. Its pid never reaches the snapshot.
+function agentProcessOf(raw) {
+  if (!raw || typeof raw !== 'object' || !AGENT_STATES.includes(raw.state)) return null
+  const commit = commitOf(raw.commit)
+  const deployedCommit = commitOf(raw.deployed_commit)
+  return {
+    state: raw.state,
+    commit,
+    startedCommit: commitOf(raw.started_commit),
+    deployedCommit,
+    match: raw.match === true && raw.state === 'current' && commit !== null && commit === deployedCommit,
+  }
+}
+
+// The agent block of farmd's /farm/status, or null: farmd down, or older
+// than HZ-1056. It is the web project agent; `whatsapp` is the WhatsApp
+// concierge's own process (HZ-1055), null when WhatsApp is off.
+export function agentOf(raw) {
+  const web = agentProcessOf(raw)
+  if (!web) return null
+  return {
+    ...web,
+    whatsapp: agentProcessOf(raw.whatsapp),
+    drainStartedAt: typeof raw.drain_started_at === 'string' ? raw.drain_started_at.slice(0, 40) : null,
+    drainLimitS: Number.isInteger(raw.drain_limit_s) && raw.drain_limit_s >= 0 ? raw.drain_limit_s : null,
+  }
+}
+
 // The server's resolution with Muse's on/off taken from farmd, the box that
 // detects it: farmd's /farm/features rows, then farmd's own fresh answer on
 // top. With nothing from farmd, the boot resolution stands.
@@ -764,6 +802,8 @@ export async function collectOnce(deps = defaultDeps) {
     provider,
     // HZ-1046: advisory only, so it never reaches deriveHealth above.
     models: modelsOf(providersRaw, { limits: readDep(deps.modelLimits), lastRun: readDep(deps.lastRunByModel), nowMs: now }),
+    // HZ-1056: advisory, like models; deriveHealth never reads it.
+    agent: agentOf(farmRaw?.agent),
   }
 }
 
@@ -826,6 +866,23 @@ const pubAgentReplies = (a) => ({
     outcome: pick(AGENT_REPLY_OUTCOMES, e?.outcome),
   })),
 })
+
+// The snapshot's agent block, through agentOf's checks again.
+const pubAgentProcess = (a) =>
+  a && typeof a === 'object' && AGENT_STATES.includes(a.state)
+    ? {
+        state: a.state,
+        commit: commitOf(a.commit),
+        startedCommit: commitOf(a.startedCommit),
+        deployedCommit: commitOf(a.deployedCommit),
+        match: a.match === true && a.state === 'current' && commitOf(a.commit) !== null && a.commit === a.deployedCommit,
+      }
+    : null
+
+const pubAgent = (a) => {
+  const web = pubAgentProcess(a)
+  return web && { ...web, whatsapp: pubAgentProcess(a.whatsapp), drainStartedAt: str(a.drainStartedAt, 40), drainLimitS: num(a.drainLimitS) }
+}
 
 export function toPublic(snapshot) {
   const s = snapshot || {}
@@ -894,6 +951,7 @@ export function toPublic(snapshot) {
         .filter(Boolean),
     },
     models: pubModels(s.models),
+    agent: pubAgent(s.agent),
   }
 }
 

@@ -53,6 +53,7 @@ the owner's click acts.
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -67,6 +68,7 @@ from domain.py import priorities
 from domain.py.personas import CONCIERGE_MODEL_AGENT
 
 from . import agent_reply_stats
+from . import agent_version
 from . import autopilot_command
 from . import concierge_routing
 from . import config
@@ -83,7 +85,8 @@ from .whatsapp.transport import Inbound, Transport, TransportError
 # no FARM_SHARED_SECRET, so its one authenticated read goes through farmd.
 FARMD = f"http://127.0.0.1:{FARM_PORT}"
 
-ROLE_PROMPT = (Path(__file__).parent / "roles" / "concierge.md").read_text()
+ROLE_PATH = Path(__file__).parent / "roles" / "concierge.md"
+ROLE_PROMPT = ROLE_PATH.read_text()
 # HZ-1058: the shape every reply must follow, handed to the provider as
 # structured output. validate_reply below still applies the business rules.
 REPLY_SCHEMA = json.loads((Path(__file__).resolve().parent.parent / "domain" / "agentReply.schema.json").read_text())
@@ -150,6 +153,18 @@ LEGACY_STATE_FILES = (
     "concierge-wizard-{}.json",
     "concierge-choice-{}.json",
 )
+# HZ-1056: this process's agent_version key and the commit it started on,
+# set by main() here or in farm/project_agent.py. Each inbox turn's claim
+# records the commit with the pid, so a turn says which code ran it.
+RUNNING = {"key": None, "commit": None}
+
+
+def draining() -> bool:
+    """HZ-1056: farmd asked this process to stop for a code update. Checked
+    before each message or turn is claimed, never in the middle of one."""
+    return RUNNING["key"] is not None and agent_version.drain_requested(RUNNING["key"], os.getpid())
+
+
 # HZ-1054: line 1 of every turn prompt names its channel, so the role file
 # can branch on it. Only the builder that runs picks it — never message text.
 # HZ-1060: the channel also picks a project's session file.
@@ -1333,6 +1348,10 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
     for the owner's PIN. A hand-off turn runs and proposes nothing: it only
     puts the held piece in the receiving session's history."""
     project_id, turn_id = turn["projectId"], turn["turnId"]
+    # HZ-1056: claimed before the model call, with this process's pid and
+    # commit. A relaunch that has to stop this process mid-turn fails the
+    # turn; it is never run a second time.
+    project_agent_inbox.claim(project_id, turn_id, {"pid": os.getpid(), "commit": RUNNING["commit"]})
     started_at = time.time()
     rolled_over_at = None
     try:
@@ -1385,8 +1404,6 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
         project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
         return
-    # Claim before executing: a crash from here on can not replay actions.
-    project_agent_inbox.claim(project_id, turn_id)
     dropped: list[str] = []
     if turn["source"] == "handoff":
         dropped += [f"(dropped {a['type']} — a hand-off turn runs no action)" for a in actions]
@@ -1428,11 +1445,14 @@ def carry_over(project_id: int) -> list[str]:
 
 def poll_inbox_once(state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> int:
     """Runs every pending inbox turn; returns how many."""
-    turns = project_agent_inbox.pending()
-    for turn in turns:
+    handled = 0
+    for turn in project_agent_inbox.pending():
+        if draining():
+            break  # left pending: the relaunched agent runs it
         log(f"processing {turn['source']} turn {turn['turnId']} for project {turn['projectId']}")
         process_turn(turn, state, base_url, farmd_url)
-    return len(turns)
+        handled += 1
+    return handled
 
 
 def _send_safely(transport: Transport, chat_jid: str, text: str) -> None:
@@ -1450,6 +1470,8 @@ def poll_messages_once(
     """One poll pass; returns how many messages went through the agent."""
     handled = 0
     for msg in transport.fetch_new(state.cursor):
+        if draining():
+            break  # unclaimed, so the cursor stays put for the relaunched agent
         if state.is_processed(msg.msg_id):
             state.claim(msg)  # advance the cursor past an already-done message
             continue
@@ -1534,6 +1556,11 @@ def main() -> None:
         # misconfiguration is visible in the tmux pane and the log.
         raise SystemExit("FARM_WA_ALLOWED_JIDS is empty — set the allowlist before enabling the concierge")
     transport = make_transport()
+    # HZ-1056: what this process loaded, for farmd to compare with the
+    # checkout when a deploy restarts it.
+    RUNNING["key"] = agent_version.WHATSAPP
+    loaded = agent_version.Loaded(agent_version.WHATSAPP, files=(ROLE_PATH,))
+    RUNNING["commit"] = loaded.commit
     migrated = migrate_legacy_state(slugify(args.legacy_slug) if args.legacy_slug else "")
     if migrated:
         log(f"copied legacy concierge state from '{args.legacy_slug}': {', '.join(p.name for p in migrated)}")
@@ -1544,7 +1571,11 @@ def main() -> None:
     )
 
     while True:
+        if draining():
+            log("drained for a code update — exiting; farmd relaunches the agent on the new code")
+            return 0
         poll_turns_once(transport, state)
+        loaded.refresh()
         if args.once:
             return
         time.sleep(config.FARM_WA_POLL_S)

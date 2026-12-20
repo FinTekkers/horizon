@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 # tags this daemon relays are the ones the server classifies, by construction.
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
-from . import agent_reply_stats, design_backend, project_agent_inbox, project_agent_session, task_driver
+from . import agent_reply_stats, agent_version, design_backend, project_agent_inbox, project_agent_session, task_driver
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -133,8 +133,9 @@ AGENT_SESSION = "farm-agent-_shared"
 
 # HZ-1055: the web agent's change-set credential, minted once per farmd boot
 # and never written to an env file. Set in os.environ so tmux_mgr forwards it
-# to AGENT_SESSION alone; every boot relaunches that session, so no agent
-# keeps an older boot's value.
+# to AGENT_SESSION alone. A boot relaunches that session unless HZ-1056 keeps
+# it on unchanged code; then farmd checks the older boot's value it holds
+# against the hash it recorded (_agent_secret_matches), until its relaunch.
 farm_config.FARM_AGENT_SECRET = os.environ["FARM_AGENT_SECRET"] = secrets.token_urlsafe(32)
 
 # run_id -> tmux session name for launched ephemeral runs (so cancel can kill).
@@ -634,10 +635,11 @@ def _select_pm_dispatchable(task_paths: list, sessions: list[str], now: float | 
     return launch, unusable
 
 
-def _forward_result(body: dict) -> int | None:
+def _forward_result(body: dict, *, upload_test_runs: bool = True) -> int | None:
     """Relays an agent's result to the Node server's /complete, /blocked or
     /fail. Returns the server's status code, or None if it could not be
-    reached."""
+    reached. upload_test_runs=False (HZ-1075's outbox) leaves the test-runs
+    upload to the caller."""
     run_id = body.get("run_id")
     path = "complete" if body.get("ok") else "fail"
     if body.get("ok") and isinstance(body.get("blocked"), dict):
@@ -689,9 +691,14 @@ def _forward_result(body: dict) -> int | None:
             print(f"farmd: server REJECTED run {run_id} {path} ({res.status_code}): {res.text[:300]}", flush=True)
         status = res.status_code
         break
-    if status is not None and isinstance(body.get("test_runs"), list) and body["test_runs"]:
+    if upload_test_runs and status is not None and isinstance(body.get("test_runs"), list) and body["test_runs"]:
         _in_background(_forward_test_runs, run_id, body["test_runs"])
     return status
+
+
+def _post_result(body: dict) -> int | None:
+    """_forward_result's post alone, without the test-runs upload after it."""
+    return _forward_result(body, upload_test_runs=False)
 
 
 def _in_background(fn, *args) -> None:
@@ -722,15 +729,24 @@ def _forward_test_runs(run_id, test_runs: list) -> None:
     replaces the run's rows, so it never adds a copy) or 4xx (rejected: a
     retry cannot help). On a 5xx or no answer — a deploy restarting the
     server — _test_runs_outbox_loop tries again."""
+    path = _spool_test_runs(run_id, test_runs)
+    if path is None:
+        _post_test_runs(run_id, test_runs)
+        return
+    _drain_outbox_file(path)
+
+
+def _spool_test_runs(run_id, test_runs: list) -> Path | None:
+    """Writes the run's TEST_RUNS_OUTBOX file. None when it could not be
+    written: the caller then posts once."""
     path = TEST_RUNS_OUTBOX / f"{run_id}.json"
     try:
         TEST_RUNS_OUTBOX.mkdir(parents=True, exist_ok=True)
         _write_task_atomic(path, {"run_id": run_id, "test_runs": test_runs, "spooled_at": time.time()})
     except OSError as exc:
         print(f"farmd: could not spool test results for run {run_id} ({exc}); one try only", flush=True)
-        _post_test_runs(run_id, test_runs)
-        return
-    _drain_outbox_file(path)
+        return None
+    return path
 
 
 def _post_test_runs(run_id, test_runs) -> str | None:
@@ -836,6 +852,159 @@ def _test_runs_outbox_loop(poll_s: float = 1.0) -> None:
                 next_at[name] = time.time() + TEST_RUNS_BACKOFF_S[min(n, len(TEST_RUNS_BACKOFF_S) - 1)]
         except Exception as exc:
             print(f"farmd: test-results outbox error: {exc}", flush=True)
+
+
+# HZ-1075: a farm step's result not yet taken by the server, one file per run,
+# kept across a server restart (and a farmd one) the way HZ-570 keeps test
+# runs. So a deploy no longer has to wait for, or stop, a running farm step.
+# PM-lane steps and jobs are not spooled: PM results go straight through as
+# before, and jobs keep their own poll (HZ-408).
+RESULTS_OUTBOX = STATE_DIR / "results-outbox"
+# How long a spooled result is retried, longer than a deploy's 25-minute
+# drain. Past it the run falls back to reconcile and the server's watchdog.
+RESULT_RETRY_MAX_S = float(os.environ.get("FARM_RESULT_RETRY_MAX_S", "1800"))
+# A 4xx that a retry can still get past (a secret mismatch while the server
+# restarts, a timeout, a rate limit): the file is kept, not dropped.
+RESULT_RETRY_STATUSES = frozenset({401, 403, 408, 429})
+_results_lock = threading.Lock()
+_results_busy: set[str] = set()
+
+
+def _result_outbox_path(run_id) -> Path:
+    return RESULTS_OUTBOX / f"{run_id}.json"
+
+
+def _result_spools(run_id) -> bool:
+    """Whether this run's result goes through RESULTS_OUTBOX: a run farmd
+    claimed (queue/runs/active) whose step is a `farm` row."""
+    if isinstance(run_id, bool) or not str(run_id).isdigit():
+        return False
+    try:
+        task = json.loads((QUEUE_DIR / "runs" / "active" / f"{run_id}.json").read_text())
+        index = task["step"]["index"]
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        return False
+    row = next((e for e in LANE_ROWS if e["index"] == index), None)
+    return row is not None and row["runsIn"] == "farm"
+
+
+def _claim_result(name: str) -> bool:
+    with _results_lock:
+        if name in _results_busy:
+            return False
+        _results_busy.add(name)
+        return True
+
+
+def _release_result(name: str) -> None:
+    with _results_lock:
+        _results_busy.discard(name)
+
+
+def _spool_result(body: dict) -> Path | None:
+    """Writes the result's RESULTS_OUTBOX file. None when it could not be
+    written: the caller then forwards it once, as before HZ-1075."""
+    run_id = body.get("run_id")
+    path = _result_outbox_path(run_id)
+    try:
+        RESULTS_OUTBOX.mkdir(parents=True, exist_ok=True)
+        _write_task_atomic(path, {"run_id": run_id, "body": body, "spooled_at": time.time()})
+    except OSError as exc:
+        print(f"farmd: could not spool the result for run {run_id} ({exc}); one try only", flush=True)
+        return None
+    return path
+
+
+def _deliver_claimed_result(path: Path) -> tuple[bool, int | None]:
+    """Posts one spooled result the caller holds the claim on. Returns (gone,
+    status): gone is True once the file is removed (taken, rejected,
+    abandoned or unreadable), status the server's answer or None.
+
+    On a 2xx the test runs are spooled before the result file goes, so a
+    crash in between only replays the result, which the server answers
+    stale, and rewrites the same test-runs file."""
+    try:
+        spooled = json.loads(path.read_text())
+        body = spooled["body"]
+        if not isinstance(body, dict):
+            raise TypeError("body is not an object")
+    except FileNotFoundError:
+        return True, None
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        print(f"farmd: unreadable result spool {path.name} dropped: {exc}", flush=True)
+        path.unlink(missing_ok=True)
+        return True, None
+    run_id = body.get("run_id")
+    status = _post_result(body)
+    if status is not None and 200 <= status < 300:
+        test_runs = body.get("test_runs")
+        if isinstance(test_runs, list) and test_runs:
+            spool = _spool_test_runs(run_id, test_runs)
+            path.unlink(missing_ok=True)
+            if spool is None:
+                _in_background(_post_test_runs, run_id, test_runs)
+            else:
+                _in_background(_drain_outbox_file, spool)
+        else:
+            path.unlink(missing_ok=True)
+        return True, status
+    if status is not None and 400 <= status < 500 and status not in RESULT_RETRY_STATUSES:
+        # HZ-184: a retry cannot help; _post_result logged it as REJECTED.
+        path.unlink(missing_ok=True)
+        return True, status
+    spooled_at = spooled.get("spooled_at")
+    age = time.time() - (spooled_at if isinstance(spooled_at, (int, float)) else path.stat().st_mtime)
+    if age >= RESULT_RETRY_MAX_S:
+        print(f"farmd: server never took run {run_id}'s result: ABANDONED after {int(age)}s", flush=True)
+        path.unlink(missing_ok=True)
+        return True, status
+    return False, status
+
+
+def _deliver_spooled_result(path: Path) -> bool:
+    """One try at a spooled result. True when the file is gone, False when it
+    stays for a retry. A file another thread is already posting is left to
+    it."""
+    if not _claim_result(path.name):
+        return False
+    try:
+        return _deliver_claimed_result(path)[0]
+    finally:
+        _release_result(path.name)
+
+
+def _results_outbox_loop(poll_s: float = 1.0) -> None:
+    """HZ-1075: retries spooled results with TEST_RUNS_BACKOFF_S, and picks up
+    the files a killed farmd left behind (tried at once)."""
+    tries: dict[str, int] = {}
+    next_at: dict[str, float] = {}
+    while True:
+        time.sleep(poll_s)
+        try:
+            now = time.time()
+            present = {p.name: p for p in RESULTS_OUTBOX.glob("*.json")}
+            for name in list(tries):
+                if name not in present:
+                    tries.pop(name, None)
+                    next_at.pop(name, None)
+            for name, path in sorted(present.items()):
+                if name not in next_at:
+                    # A file spooled moments ago is still on its first post.
+                    try:
+                        next_at[name] = path.stat().st_mtime + TEST_RUNS_BACKOFF_S[0]
+                    except OSError:
+                        continue
+                if now < next_at[name]:
+                    continue
+                if _deliver_spooled_result(path):
+                    tries.pop(name, None)
+                    next_at.pop(name, None)
+                    continue
+                n = tries.get(name, 0) + 1
+                tries[name] = n
+                next_at[name] = time.time() + TEST_RUNS_BACKOFF_S[min(n, len(TEST_RUNS_BACKOFF_S) - 1)]
+        except Exception as exc:
+            print(f"farmd: results outbox error: {exc}", flush=True)
 
 
 def _report_unusable_task(path: Path, why: str) -> bool:
@@ -958,6 +1127,8 @@ def _reconcile_one_claimed_run(task_path: Path) -> None:
         # finished creating the tmux session yet.
     if tmux_mgr.session_exists(name):
         return  # alive — never touch it, never report it, never remove it
+    if _result_outbox_path(run_id).exists():
+        return  # HZ-1075: its result is spooled for the server, not lost
     if not _notify_started(run_id):
         # The server no longer considers this run active (a cancel whose
         # /steps/cancel callback to farmd was dropped, or a prior reconcile
@@ -1895,7 +2066,7 @@ def _retire_legacy_concierge_sessions() -> list[str]:
     return killed
 
 
-def _maybe_launch_concierge() -> bool:
+def _maybe_launch_concierge(after_drain: bool = False) -> bool:
     """WhatsApp concierge (HZ-7) — launches only with FARM_WA_ENABLED=1.
     HZ-1055: it serves WhatsApp only; the Agent screen's turns are
     AGENT_SESSION's. FARM_AGENT_DISABLED (test harnesses only) keeps it from
@@ -1903,8 +2074,14 @@ def _maybe_launch_concierge() -> bool:
 
     HZ-209: one session, CONCIERGE_SESSION, for every enabled project. Every
     launch (boot and the watchdog's revive) retires per-project sessions
-    first, so a second concierge can never run alongside it."""
+    first, so a second concierge can never run alongside it.
+
+    HZ-1056: no launch while it drains for a code update — new_session would
+    kill it mid-message. Only the drain thread, once it ends, passes
+    after_drain."""
     if not farm_config.FARM_WA_ENABLED or farm_config.FARM_AGENT_DISABLED or not state["project"]:
+        return False
+    if not _launch_allowed(CONCIERGE_SESSION, after_drain):
         return False
     _retire_legacy_concierge_sessions()
     slug = slugify(state["project"]["name"])
@@ -1918,12 +2095,15 @@ def _maybe_launch_concierge() -> bool:
     return True
 
 
-def _maybe_launch_agent() -> bool:
+def _maybe_launch_agent(after_drain: bool = False) -> bool:
     """HZ-1055: the web project agent — launches whenever the farm has a
     project, whatever FARM_WA_ENABLED says. FARM_AGENT_DISABLED (test
     harnesses only) keeps it from launching. new_session kills a running
-    AGENT_SESSION first, so exactly one process drains the inbox."""
+    AGENT_SESSION first, so exactly one process drains the inbox — which is
+    why, HZ-1056, no launch replaces it while it drains."""
     if farm_config.FARM_AGENT_DISABLED or not state["project"]:
+        return False
+    if not _launch_allowed(AGENT_SESSION, after_drain):
         return False
     tmux_mgr.new_session(
         AGENT_SESSION,
@@ -1950,14 +2130,221 @@ def _retire_concierge_with_whatsapp_off() -> bool:
 
 def _launch_project_agents() -> None:
     """HZ-1055: at every boot — /farm/start and the adopt path alike — the
-    web agent and (WhatsApp on) the concierge are relaunched, so neither keeps
-    an older farmd's code or FARM_AGENT_SECRET."""
-    if _maybe_launch_agent():
-        print("farmd: project agent launched", flush=True)
-    if _maybe_launch_concierge():
-        print("farmd: WhatsApp concierge launched", flush=True)
+    web agent and (WhatsApp on) the concierge are brought up. HZ-1056: one
+    still running from before the restart is kept if the code it loaded is
+    unchanged, and drained and relaunched if not (_reconcile_agent_code)."""
+    with _lock:
+        _agent_code["deployed_commit"] = agent_version.repo_head()
+    _reconcile_agent_code(AGENT_SESSION)
+    if farm_config.FARM_WA_ENABLED:
+        _reconcile_agent_code(CONCIERGE_SESSION)
     else:
         _retire_concierge_with_whatsapp_off()
+
+
+# ---- HZ-1056: relaunch an agent after a deploy changed its code ----
+# Every deploy restarts farmd, but KillMode=process keeps the agents' sessions
+# alive on the code they loaded. At boot farmd compares what each loaded
+# (agent_version's version record) with the checkout: unchanged, it keeps
+# running; changed, farmd asks it to drain and relaunches it. Only
+# AGENT_SESSION and CONCIERGE_SESSION are ever stopped — never farmd or any
+# other session. Both follow the one rule.
+_agent_code = {"deployed_commit": None}  # the checkout's HEAD, read at boot
+_agents = {
+    session: {
+        "key": key,
+        "confirmed_pid": None,  # the process farmd found running unchanged code
+        "state": agent_version.STATE_CURRENT,  # or STATE_DRAINING
+        "drain_started_at": None,
+        # The kept web agent's FARM_AGENT_SECRET, hashed: an older boot
+        # minted it, and that process holds it until it is relaunched.
+        "kept_secret_sha256": None,
+    }
+    for session, key in ((AGENT_SESSION, agent_version.WEB), (CONCIERGE_SESSION, agent_version.WHATSAPP))
+}
+DRAIN_KILLED_ERROR = "No reply: the agent restarted for a deploy before this turn finished"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _agent_launchers() -> dict:
+    return {AGENT_SESSION: _maybe_launch_agent, CONCIERGE_SESSION: _maybe_launch_concierge}
+
+
+def _launch_allowed(session: str, after_drain: bool) -> bool:
+    """Every launch of `session` comes through here: none while it drains.
+    A launch starts a fresh process, so the record is reset for it."""
+    with _lock:
+        record = _agents[session]
+        if record["state"] == agent_version.STATE_DRAINING and not after_drain:
+            print(f"farmd: launch of {session} held — it is draining for a code update", flush=True)
+            return False
+        record.update(state=agent_version.STATE_CURRENT, confirmed_pid=None, drain_started_at=None, kept_secret_sha256=None)
+    agent_version.clear_drain(record["key"])
+    return True
+
+
+def _agent_draining(session: str) -> bool:
+    with _lock:
+        record = _agents.get(session)
+        return record is not None and record["state"] == agent_version.STATE_DRAINING
+
+
+def _agent_secret_matches(supplied: str) -> bool:
+    """FARM_AGENT_SECRET from this boot, or the one a web agent kept on
+    unchanged code — or still draining — holds from the boot that launched it."""
+    if _secret_matches(supplied, farm_config.FARM_AGENT_SECRET):
+        return True
+    with _lock:
+        kept = _agents[AGENT_SESSION]["kept_secret_sha256"]
+    return bool(kept and supplied) and hmac.compare_digest(agent_version.secret_digest(supplied), kept)
+
+
+def _running_agent_pid(session: str, version: dict | None) -> int | None:
+    """The pid the version record names, if that process is alive in
+    `session`: a pane pid or one of its descendants."""
+    pid = (version or {}).get("pid")
+    if not isinstance(pid, int) or not Path(f"/proc/{pid}").exists():
+        return None
+    for pane in tmux_mgr.pane_pids(session):
+        if pid == pane or pid in pause.descendants(pane):
+            return pid
+    return None
+
+
+def _reconcile_agent_code(session: str) -> None:
+    """The session survived the restart: keep it if its code is unchanged,
+    drain it if not. With no session, launch it now."""
+    if farm_config.FARM_AGENT_DISABLED or _agent_draining(session):
+        return
+    launch = _agent_launchers()[session]
+    if not tmux_mgr.session_exists(session):
+        if launch():
+            print(f"farmd: {session} launched", flush=True)
+        return
+    if not _session_in_this_farm(session):
+        print(f"farmd: leaving {session} alone — not running under {farm_config.FARM_HOME}", flush=True)
+        return
+    record = _agents[session]
+    version = agent_version.read_version(record["key"])
+    pid = _running_agent_pid(session, version)
+    if pid is None:
+        print(f"farmd: {session} left no version record (it predates HZ-1056) — relaunching it", flush=True)
+    elif session == AGENT_SESSION and not _SHA256.fullmatch(str(version.get("secret_sha256") or "")):
+        print(f"farmd: {session} pid {pid} recorded no credential — relaunching it", flush=True)
+    else:
+        stale = agent_version.changed(version["fingerprint"])
+        if not stale:
+            with _lock:
+                record.update(confirmed_pid=pid, kept_secret_sha256=version.get("secret_sha256") if session == AGENT_SESSION else None)
+            print(f"farmd: {session} pid {pid} runs unchanged code — kept on {_agent_code['deployed_commit']}", flush=True)
+            return
+        print(f"farmd: a deploy changed {session}'s code ({len(stale)} file(s), e.g. {stale[0]}) — draining pid {pid}", flush=True)
+        if session == AGENT_SESSION:
+            # The turn it finishes may propose a change set with the older
+            # boot's credential, so farmd accepts that until the drain ends.
+            _start_drain(session, pid, farm_config.FARM_AGENT_DRAIN_LIMIT_S, version["secret_sha256"])
+            return
+    _start_drain(session, pid, farm_config.FARM_AGENT_DRAIN_LIMIT_S)
+
+
+def _start_drain(session: str, pid: int | None, limit_s: int, secret_sha256: str | None = None) -> None:
+    record = _agents[session]
+    with _lock:
+        record.update(state=agent_version.STATE_DRAINING, confirmed_pid=None, drain_started_at=_now(), kept_secret_sha256=secret_sha256)
+    agent_version.request_drain(record["key"], pid)
+    threading.Thread(target=_drain_agent, args=(session, pid, limit_s), name=f"farmd-drain-{record['key']}", daemon=True).start()
+
+
+def _drain_agent(session: str, pid: int | None, limit_s: int) -> None:
+    """Waits up to limit_s for the agent to finish its turn and exit, then
+    relaunches it. Past the limit it stops the agent (_force_stop_agent)."""
+    deadline = time.monotonic() + limit_s
+    while time.monotonic() < deadline and tmux_mgr.session_exists(session):
+        time.sleep(1)
+    if tmux_mgr.session_exists(session):
+        print(f"farmd: {session} still busy after the {limit_s}s drain limit — stopping it", flush=True)
+        _force_stop_agent(session, pid)
+    else:
+        print(f"farmd: {session} drained", flush=True)
+    try:
+        if _agent_launchers()[session](after_drain=True):
+            print(f"farmd: {session} relaunched on the deployed code", flush=True)
+    except Exception as exc:
+        print(f"farmd: {session} relaunch failed: {exc}", flush=True)
+    finally:
+        with _lock:
+            if _agents[session]["state"] == agent_version.STATE_DRAINING:
+                _agents[session].update(state=agent_version.STATE_CURRENT, drain_started_at=None, kept_secret_sha256=None)
+
+
+def _force_stop_agent(session: str, pid: int | None) -> None:
+    """Kills the session's whole process tree — the model it spawned too,
+    which tmux's SIGHUP may not reach — then the session. Fails only the
+    turns this agent claimed (or one with no claimedBy, from an agent older
+    than HZ-1056); pending() never returns a failed turn, so none runs
+    again."""
+    panes = tmux_mgr.pane_pids(session)
+    tree = set(panes)
+    for pane in panes:
+        tree.update(pause.descendants(pane))
+    # Frozen first, so the agent can not see its model die and record a
+    # failure of its own before its SIGKILL lands.
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        for victim in tree:
+            try:
+                os.kill(victim, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+    tmux_mgr.kill_session(session)
+    killed = tree | ({pid} if pid is not None else set())
+    for turn in project_agent_inbox.claimed():
+        by = turn.get("claimedBy")
+        if isinstance(by, dict) and by.get("pid") not in killed:
+            continue
+        if not isinstance(by, dict) and session != AGENT_SESSION:
+            continue  # an unattributed turn is the web agent's to fail
+        project_agent_inbox.fail(turn["projectId"], turn["turnId"], DRAIN_KILLED_ERROR)
+        print(f"farmd: turn {turn['turnId']} failed — the agent was stopped mid-turn for a deploy", flush=True)
+
+
+def _process_status(session: str) -> dict:
+    """One agent process: `commit` is the effective commit — the deployed
+    one once farmd confirmed the code it loaded is unchanged, else the one it
+    started on. `match` is false while it drains. Never raises."""
+    with _lock:
+        snap = dict(_agents[session])
+        deployed = _agent_code["deployed_commit"]
+    out = {
+        "state": agent_version.STATE_NOT_RUNNING,
+        "pid": None,
+        "commit": None,
+        "started_commit": None,
+        "deployed_commit": deployed,
+        "match": False,
+        "drain_started_at": snap["drain_started_at"],
+    }
+    try:
+        version = agent_version.read_version(snap["key"])
+        pid = _running_agent_pid(session, version)
+    except Exception:
+        pid = None
+    if pid is not None:
+        started = version.get("commit") if isinstance(version.get("commit"), str) else None
+        commit = deployed if pid == snap["confirmed_pid"] else started
+        out.update(pid=pid, commit=commit, started_commit=started, state=agent_version.STATE_CURRENT)
+    if snap["state"] == agent_version.STATE_DRAINING:
+        out["state"] = agent_version.STATE_DRAINING
+    out["match"] = out["state"] == agent_version.STATE_CURRENT and out["commit"] is not None and out["commit"] == deployed
+    return out
+
+
+def _agent_status() -> dict:
+    """/farm/status's agent block: the web project agent, with the WhatsApp
+    concierge's own process under `whatsapp` (None when WhatsApp is off)."""
+    out = _process_status(AGENT_SESSION)
+    out["drain_limit_s"] = farm_config.FARM_AGENT_DRAIN_LIMIT_S
+    out["whatsapp"] = _process_status(CONCIERGE_SESSION) if farm_config.FARM_WA_ENABLED else None
+    return out
 
 
 def _watchdog() -> None:
@@ -1975,7 +2362,8 @@ def _watchdog() -> None:
             if wanted and farm_config.FARM_WA_ENABLED:
                 wanted.append((_concierge_session_name(), _maybe_launch_concierge))
         for name, launch in wanted:
-            if tmux_mgr.session_exists(name):
+            # HZ-1056: a draining session is its drain thread's to relaunch.
+            if tmux_mgr.session_exists(name) or _agent_draining(name):
                 continue
             print(f"farmd: watchdog reviving dead session {name}", flush=True)
             try:
@@ -2096,6 +2484,8 @@ def farm_status():
         "default_provider": _default_provider_status(),
         # HZ-1058: the project agent's reply counts; None until a turn ran.
         "agent_replies": agent_reply_stats.read(),
+        # HZ-1056: the agent's effective commit and whether it is the deployed one.
+        "agent": _agent_status(),
     }
 
 
@@ -2308,7 +2698,12 @@ def _run_alive(run_id: str) -> bool:
     must resolve to False: the sweep only ever calls this for a run whose own
     server-side watchdog has already gone missing, so a false positive here
     (reporting alive when the farm has genuinely lost the run) would let a
-    truly stranded run sit forever."""
+    truly stranded run sit forever.
+
+    HZ-1075: a run whose result waits in RESULTS_OUTBOX is alive: it has
+    finished, and farmd delivers the result once the server takes it."""
+    if _result_outbox_path(run_id).exists():
+        return True
     active_path = QUEUE_DIR / "runs" / "active" / f"{run_id}.json"
     if active_path.exists():
         try:
@@ -3643,7 +4038,7 @@ async def internal_project_change_set(project_id: int, request: Request):
     headers = request.headers
     if not (
         _secret_matches(headers.get("x-wa-approval-secret", ""), farm_config.WA_APPROVAL_SECRET)
-        or _secret_matches(headers.get("x-farm-agent-secret", ""), farm_config.FARM_AGENT_SECRET)
+        or _agent_secret_matches(headers.get("x-farm-agent-secret", ""))
     ):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     body = await _tasks_body(request)
@@ -4073,9 +4468,31 @@ async def steps_checks(request: Request):
 
 @app.post("/internal/steps/result")
 async def steps_result(request: Request):
-    """Agents report here; we forward to the Node server with the secret."""
+    """Agents report here; we forward to the Node server with the secret.
+
+    HZ-1075: a farm step's result is spooled to RESULTS_OUTBOX first. If the
+    server cannot take it now (down for a deploy), the agent still gets a 200
+    and ends; _results_outbox_loop delivers it later. The delivery runs off
+    the event loop, so a down server stalls no other route."""
     body = await request.json()
-    status = _forward_result(body)
+    run_id = body.get("run_id") if isinstance(body, dict) else None
+    if _result_spools(run_id):
+        name = _result_outbox_path(run_id).name
+        if not _claim_result(name):
+            # An agent's retry while its first post is still being delivered.
+            return {"ok": True, "spooled": True, "forwarded": None}
+        try:
+            path = await asyncio.to_thread(_spool_result, body)
+            if path is None:
+                status = await asyncio.to_thread(_forward_result, body)
+            else:
+                gone, status = await asyncio.to_thread(_deliver_claimed_result, path)
+                if not gone:
+                    return {"ok": True, "spooled": True, "forwarded": status}
+        finally:
+            _release_result(name)
+    else:
+        status = _forward_result(body)
     if status is None:
         return JSONResponse({"error": "could not reach horizon server"}, status_code=502)
     # HZ-184: a rejected report (e.g. a 400 over the route's length limit)
@@ -4096,7 +4513,9 @@ assert_provider_auth()
 tmux_mgr.ensure_server()
 _adopt_existing()
 # HZ-1055: an adopted farm never goes through /farm/start, so its agents are
-# relaunched here; a tmux fault must not keep farmd's API down.
+# relaunched here; a tmux fault must not keep farmd's API down. HZ-1056:
+# before the watchdog starts, so it never races a drain, and an agent on
+# unchanged code is kept.
 if state["status"] == "running":
     try:
         _launch_project_agents()
@@ -4115,6 +4534,7 @@ threading.Thread(target=_watchdog, daemon=True).start()
 threading.Thread(target=_ephemeral_dispatcher, daemon=True).start()
 threading.Thread(target=_reconcile_loop, daemon=True).start()
 threading.Thread(target=_test_runs_outbox_loop, daemon=True).start()
+threading.Thread(target=_results_outbox_loop, daemon=True).start()
 threading.Thread(target=_run_sweep_loop, daemon=True).start()
 threading.Thread(target=_knowledge_loop, daemon=True).start()
 # HZ-1021: feature detection in the background; boot never waits on a detect.
