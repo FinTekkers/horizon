@@ -1401,6 +1401,14 @@ button { font-family: var(--font-sans); }
   border-radius: 10px; padding: 9px 16px; font: 700 13px var(--font-sans);
 }
 .btn-outline:hover { border-color: var(--hover-border); }
+.btn-outline:disabled { opacity: 0.5; cursor: default; }
+.btn-outline:disabled:hover { border-color: var(--border-strong); }
+.btn-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer;
+  width: 44px; height: 44px; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--deep); border-radius: 10px;
+}
+.btn-icon:disabled { opacity: 0.5; cursor: default; }
+.btn-icon svg { width: 18px; height: 18px; }
 
 .pause-banner {
   margin-top: 14px; padding: 12px 15px;
@@ -1606,6 +1614,16 @@ button { font-family: var(--font-sans); }
 .effort-card__row dd { margin: 0; color: var(--deep); text-align: right; overflow-wrap: anywhere; }
 .effort-card__note { font: 500 13px var(--font-sans); color: var(--muted); margin: 0 0 6px; }
 .effort-card__none { font: 600 14px var(--font-sans); color: var(--success-ink); margin: 0 0 8px; }
+/* HZ-1047: an unknown cost reads as a state, not a figure. */
+.effort-card__row dd.effort-card__unknown,
+.effort-card__unknown-inline { color: var(--warning-ink); font-weight: 600; }
+.effort-card__row-note {
+  display: flex; gap: 6px; align-items: flex-start;
+  font: 500 12px var(--font-sans); line-height: 1.4; color: var(--text-secondary);
+  background: var(--warning-bg-soft); border: 1px solid var(--warning-border-soft);
+  border-radius: 10px; padding: 6px 8px; margin: 4px 0 6px;
+}
+.effort-card__row-note svg { flex: none; margin-top: 1px; color: var(--warning-ink); }
 @media (max-width: 760px) {
   .effort-card { padding: 18px 16px; }
   .effort-card__grid { grid-template-columns: minmax(0, 1fr); }
@@ -2519,6 +2537,9 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   .agent--phone .msg { max-width: 90%; }
   .agent--phone .msg__body { font-size: 13px; }
   .agent--phone .compose { padding: 6px 12px 10px; }
+  .agent--phone .compose__foot { margin-top: 5px; }
+  .agent--phone .msg__body--long { font-size: 11.5px; }
+  .agent--phone .msg__more { min-height: 44px; }
   .agent--phone .btn-primary, .agent--phone .suggest__chip { min-height: 44px; }
   .agent--phone .agent__plan { border-left: 0; }
   .agent--phone .plan__head { padding: 12px 14px 10px; }
@@ -2611,10 +2632,6 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px;
   border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-alt);
   font: 700 13px var(--font-sans); color: var(--deep); cursor: pointer;
-}
-.autopilot-off-toggle--unavailable {
-  min-height: 0; padding: 8px 14px; border-style: dashed; background: none;
-  font-weight: 500; color: var(--text-secondary); cursor: default;
 }
 .autopilot-off-toggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary-ink); }
 .autopilot-off-toggle__error { font: 600 12px var(--font-sans); color: var(--danger-ink); }
@@ -2743,7 +2760,12 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .agent__tabpanel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .agent__tabpanel > * { flex: 1; min-height: 0; }
 .agent__chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.agent__chat-head { display: flex; align-items: baseline; gap: 10px; padding: 18px 28px 10px; min-width: 0; }
+.agent__chat-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 18px 28px 10px; min-width: 0; }
+/* HZ-1060: New conversation sits at the head's right; on a phone it is a
+   44px icon button and the head never wraps. */
+.agent__head-spacer { flex: 1; }
+.agent__chat-head--compact { padding: 12px 14px 8px; flex-wrap: nowrap; }
+.agent__chat-head--compact .agent__h { font-size: 18px; }
 .agent__h { font: 700 22px var(--font-sans); letter-spacing: -0.4px; margin: 0; flex: none; }
 .agent__meta { font: 500 13px var(--font-sans); color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .agent__thread { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 28px 12px; display: flex; flex-direction: column; gap: 12px; }
@@ -2759,6 +2781,11 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .msg__body p { margin: 0 0 6px; }
 .msg__body p:last-child { margin: 0; }
 .msg__body .banner { white-space: normal; }
+/* HZ-1059: a long owner message (a pasted log) folds to a few lines. */
+.msg__body--long { font: 500 12px/1.5 var(--font-mono); max-height: 132px; overflow: hidden; }
+.msg__body--long.is-open { max-height: none; }
+.msg__more { border: 0; background: none; padding: 2px 0; color: var(--primary-ink); font: 700 12px var(--font-sans); cursor: pointer; min-height: 28px; }
+.banner__reason { display: block; margin-top: 3px; font: 500 12px/1.45 var(--font-mono); overflow-wrap: anywhere; }
 .msg__notes { margin: 8px 0 0; padding-left: 18px; font: 500 12px var(--font-sans); color: var(--text-secondary); white-space: normal; }
 .msg__thinking { display: inline-flex; gap: 4px; align-items: center; }
 .msg__thinking span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: 0.6; animation: auraPulse 1.5s infinite; }
@@ -2771,13 +2798,43 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .propose__list li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
 .propose__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 2px; }
 .propose__done { font: 600 12px var(--font-sans); color: var(--success-ink); }
+/* HZ-1055: a reply's proposed actions — one row and one button each. */
+.propose__sub, .propose__foot { font: 500 12px var(--font-sans); color: var(--muted); }
+.propose__acts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.propose__act { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.propose__act--done { border-color: var(--success-bg); }
+.propose__act--refused { border-color: var(--danger-border-soft); }
+.propose__act-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.propose__act-what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.propose__act-line { font: 600 13px var(--font-sans); color: var(--deep); display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.propose__act-key { font: 500 12px var(--font-mono); color: var(--muted); }
+.propose__act-detail { font: 500 12px/1.45 var(--font-sans); color: var(--text-secondary); overflow-wrap: anywhere; }
+.propose__act-quote { font: 500 12px/1.45 var(--font-sans); color: var(--text-secondary); border-left: 3px solid var(--accent); padding: 2px 0 2px 9px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.propose__act-btn { flex: none; justify-content: center; }
+.propose__act-btn:disabled { opacity: 0.55; cursor: default; }
+.propose__act-status { font: 600 12px/1.45 var(--font-sans); display: flex; gap: 6px; align-items: center; }
+.propose__act-status--done { color: var(--success-ink); }
+.banner__reason { display: block; font-weight: 500; margin-top: 2px; overflow-wrap: anywhere; }
+.btn-outline--gate { border-color: var(--warning-border-soft); background: var(--warning-bg-soft); color: var(--warning-ink); }
+@media (max-width: 760px) {
+  .propose__act-row { flex-direction: column; align-items: stretch; }
+  .propose__act-btn { width: 100%; min-height: 44px; }
+}
 
 .compose { flex: none; padding: 10px 28px 20px; }
 .compose__box { display: flex; align-items: flex-end; gap: 10px; background: var(--surface); border: 1.5px solid var(--border-strong); border-radius: 14px; padding: 10px 10px 10px 14px; }
 .compose__box:focus-within { border-color: var(--primary); }
 .compose__input { flex: 1; min-width: 0; min-height: 40px; max-height: 160px; resize: none; border: 0; outline: none; background: transparent; font: 500 14px/1.5 var(--font-sans); color: var(--deep); padding: 8px 0; }
 .compose__input::placeholder { color: var(--muted); }
-.compose__hint { font: 600 11px var(--font-sans); color: var(--muted); margin-top: 6px; }
+/* HZ-1059: the foot row under the box — the hint (or how many characters
+   are left, or the over-limit error) on the left, the count on the right. */
+.compose__box--over, .compose__box--over:focus-within { border-color: var(--danger-ink); }
+.compose__foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-top: 6px; min-width: 0; }
+.compose__hint { font: 600 11px var(--font-sans); color: var(--muted); min-width: 0; }
+.compose__error { font: 600 12px/1.4 var(--font-sans); color: var(--danger-ink); min-width: 0; }
+.compose__count { flex: none; margin-left: auto; font: 500 11px var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.compose__count--near { color: var(--warning-ink); font-weight: 700; }
+.compose__count--over { color: var(--danger-ink); font-weight: 700; }
 .btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer; border: none; background: var(--primary); color: #fff; border-radius: 10px; padding: 10px 16px; font: 700 13px var(--font-sans); min-height: 40px; }
 .btn-primary:disabled { opacity: 0.5; cursor: default; }
 .btn-dots { width: 36px; height: 36px; border-radius: 9px; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--muted-strong); display: inline-flex; align-items: center; justify-content: center; font: 800 15px var(--font-sans); cursor: pointer; flex: none; }
@@ -2818,6 +2875,9 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .chg--add { background: var(--primary-bg); color: var(--primary-ink); }
 .chg--edit { background: var(--warning-bg); color: var(--warning-ink); }
 .chg--keep { background: var(--chip); color: var(--muted-strong); }
+.chg--priority { background: var(--primary-bg); color: var(--primary-ink); }
+.chg--feedback { background: var(--accent-bg); color: var(--agent-human-ink); }
+.chg--gate { background: var(--warning-bg); color: var(--warning-ink); }
 
 .empty { margin: auto; text-align: center; max-width: 320px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 20px; }
 .empty__icon { width: 46px; height: 46px; border-radius: 14px; background: var(--chip); color: var(--muted-strong); display: flex; align-items: center; justify-content: center; }
@@ -2830,6 +2890,31 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .banner { border-radius: 10px; padding: 9px 12px; font: 600 12px/1.45 var(--font-sans); }
 .banner--error { background: var(--danger-bg-soft); border: 1px solid var(--danger-border-soft); color: var(--danger-ink); }
 .banner--ok { background: var(--success-bg); color: var(--success-ink); }
+/* HZ-1060: a banner with one action (Retry) at its end. */
+.banner--action { display: flex; align-items: flex-start; gap: 10px; }
+.banner--action > span { flex: 1; min-width: 0; }
+.banner__action { flex: none; border: 0; background: none; padding: 0; color: inherit; font: 700 12px var(--font-sans); text-decoration: underline; cursor: pointer; }
+.banner__action:disabled { opacity: 0.5; cursor: default; }
+/* HZ-1060: earlier turns stay readable but are visibly out of the agent's
+   memory; a marker shows where each conversation began. */
+.thread-earlier { display: flex; flex-direction: column; gap: 12px; opacity: 0.62; }
+.convo-mark { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.convo-mark::before, .convo-mark::after { content: ''; flex: 1; min-width: 12px; height: 1px; background: var(--border-strong); }
+.convo-mark__pill {
+  display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: center; max-width: 80%;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 999px; padding: 5px 12px;
+  font: 600 12px var(--font-sans); color: var(--deep); text-align: center;
+}
+.convo-mark__pill svg { width: 14px; height: 14px; flex: none; color: var(--primary-ink); }
+.convo-mark__time { font: 500 12px var(--font-sans); color: var(--muted); }
+.convo-mark--rollover .convo-mark__pill { background: var(--accent-bg); border-color: var(--accent); }
+.convo-mark--rollover .convo-mark__pill svg { color: var(--agent-human-ink); }
+.convo-mark__detail { font: 500 12px var(--font-sans); color: var(--muted); text-align: center; margin: -4px auto 2px; max-width: 520px; }
+.keep-list { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.keep-list li { display: flex; gap: 9px; align-items: flex-start; font: 500 13px/1.45 var(--font-sans); color: var(--text-secondary); }
+.keep-list svg { width: 16px; height: 16px; flex: none; margin-top: 1px; color: var(--success-ink); }
+.keep-list .keep-list__reset svg { color: var(--primary-ink); }
+.keep-list b { color: var(--deep); font-weight: 700; }
 .tab-count { display: inline-flex; min-width: 18px; height: 18px; border-radius: 18px; padding: 0 5px; align-items: center; justify-content: center; font: 700 10px var(--font-sans); background: var(--primary); color: #fff; margin-left: 6px; }
 
 /* The PIN sheet is the composer dialog; on a phone it docks to the bottom. */

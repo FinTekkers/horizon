@@ -112,6 +112,16 @@ STUDIO_CLI_CALLS = {
 GOLDEN_CASES_BLOCK_CALLS = {
     FARM / "step_agent.py": 1,
 }
+# Muse usage-log exemption, by path and by count (HZ-1047).
+# farm/providers/muse_usage.py reads the usage records the Muse CLI wrote into
+# its own session log, one JSON event per line — Muse's framing, not a model
+# reply, and only the numeric figures and run ids are kept. A line that does
+# not parse is skipped or makes that run's usage unknown, never retried or
+# repaired: the opposite of parse_agent_reply()'s contract. Budgeted at one.
+MUSE_USAGE_LOG_CALLS = {
+    FARM / "providers" / "muse_usage.py": 1,
+}
+
 # Both spellings of the raw extractor. `_extract_json` is agent_runner's own
 # private variant — it returns which attempt produced the value, so it is even
 # more tempting to reach for and even less suitable outside the parser. Banning
@@ -168,6 +178,7 @@ def _offenders(paths: list[Path]) -> list[str]:
             + CAPTURE_WORKER_PROTOCOL_CALLS.get(path, 0)
             + STUDIO_CLI_CALLS.get(path, 0)
             + GOLDEN_CASES_BLOCK_CALLS.get(path, 0)
+            + MUSE_USAGE_LOG_CALLS.get(path, 0)
         )
         for node in ast.walk(tree):
             # Any reference to the raw extractor at all, however it is spelled:

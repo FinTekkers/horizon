@@ -198,6 +198,9 @@ class FakeMeta:
             return self._ok(dict(CLI["comment_create"]["output"], id=self.comments[number][-1]["id"], author="horizon_host"))
         if command == ("tasks.comment", "list"):
             return self._ok(self.comments[number])
+        if command == ("tasks.task", "edit"):
+            self.tasks[number]["title"] = flags["title"]
+            return self._ok(dict(CLI["task_edit"]["output"], number=f"T{number}", title=flags["title"]))
         if command == ("tasks.task", "close"):
             self.tasks[number]["status"] = "CLOSED"
             self.closes.append({"task": number, "outcome": flags["outcome"], "outcome-comment": flags["outcome-comment"]})
@@ -388,6 +391,30 @@ def test_the_service_saying_not_found_is_a_404(driver, fake):
     assert (res.status_code, res.json()) == (404, {"error": "task_not_found"})
 
 
+def test_retitle_sends_only_the_title_flag(driver, fake):
+    number = create().json()["number"]
+    mark = len(fake.calls)
+    res = post(f"/api/farm/tasks/{number}/title", {"repo": REPO, "title": f"SL-{number}: Fixture task"})
+    assert res.status_code == 200, res.text
+    assert res.json()["number"] == number
+    assert res.json()["title"] == f"SL-{number}: Fixture task"
+    assert fake.since(mark) == [["meta", "tasks.task", "edit", f"--task=T{number}", f"--title=SL-{number}: Fixture task", "-o", "json"]]
+    assert fake.tasks[number]["description"] == "## Outcome\nIt works.", "the body is untouched"
+    assert fake.tasks[number]["status"] == "OPEN"
+    assert driver._state["tasks"][str(number)]["labels"] == ["priority: medium"]
+
+
+def test_retitle_of_a_task_the_index_does_not_hold_is_not_found(driver, fake):
+    fake.add(333, "Hand-filed")
+    with pytest.raises(task_driver.TaskNotFound):
+        driver.retitle(REPO, 333, "SL-333: Hand-filed")
+    assert fake.calls == [], "an unknown Task gets no call"
+    number = create().json()["number"]
+    del fake.tasks[number]
+    with pytest.raises(task_driver.TaskNotFound):
+        driver.retitle(REPO, number, "x")
+
+
 def test_comment_ids_count_up_and_the_cursor_skips_what_was_read(driver, fake):
     a = create(key="a").json()["number"]
     b = create(key="b").json()["number"]
@@ -483,7 +510,7 @@ def test_an_unreadable_index_fails_loudly(tmp_path, fake):
 
 # ---- metric 4 + guardrail 1: only `meta tasks.*`, never git, gh, claim, delegate ----
 
-ALLOWED_COMMANDS = {("tasks.task", "create"), ("tasks.task", "close"), ("tasks.task", "list"), ("tasks.comment", "create"), ("tasks.comment", "list")}
+ALLOWED_COMMANDS = {("tasks.task", "create"), ("tasks.task", "edit"), ("tasks.task", "close"), ("tasks.task", "list"), ("tasks.comment", "create"), ("tasks.comment", "list")}
 
 
 def test_the_only_program_run_is_meta_with_tasks_commands(driver, fake):
@@ -561,12 +588,13 @@ def test_the_real_runner_passes_no_credential_and_the_secret_shows_nowhere(monke
 
 
 def test_ambient_sign_in_passes_no_secret_to_the_child_env(driver, fake):
-    """Sign-in is the host identity: every `meta` call, for each of the four
+    """Sign-in is the host identity: every `meta` call, for each of the five
     routes, gets only the allowlisted env names, and no secret farmd holds
     reaches the child in env, argv or stdin."""
     number = create().json()["number"]
     post(f"/api/farm/tasks/{number}/comments", {"repo": REPO, "body": "x"})
     get("/api/farm/tasks?repo=acme%2Fsl-app")
+    post(f"/api/farm/tasks/{number}/title", {"repo": REPO, "title": "SL-1: x"})
     post(f"/api/farm/tasks/{number}/close", {"repo": REPO, "summary": "s", "reason": "completed"})
     commands = {(c["argv"][1], c["argv"][2]) for c in fake.calls}
     assert commands == ALLOWED_COMMANDS

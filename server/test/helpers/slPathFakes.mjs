@@ -7,7 +7,8 @@
 // root itself:
 //
 //   <root>/horizon.db        the server's DB (HORIZON_DB)
-//   <root>/bin/              shims: sl, jf, eden, git, gh → slPath/fake_vcs.py
+//   <root>/bin/              shims: sl, jf, eden, git, gh → slPath/fake_vcs.py;
+//                            podman → no containers (see makeScratch)
 //   <root>/fake-vcs.json     the fake remote: master, Phabricator diffs, checkouts
 //   <root>/calls.jsonl       the one ordered log: shims, farmd's recorder, the server
 //   <root>/push.log          one line per `sl push` that pushed a commit
@@ -67,6 +68,13 @@ export function makeScratch() {
     writeFileSync(shim, `#!/bin/sh\nexec '${python}' -I '${FAKE_VCS}' ${name} "$@"\n`)
     chmodSync(shim, 0o755)
   }
+  // HZ-1073: farmd's boot reaps orphaned job containers (`podman ps -a`)
+  // before it listens. With this HOME, a real podman first builds a fresh
+  // store, which took ~20 s, up to the ready timeout. The sl path runs no
+  // container, so its podman lists none.
+  const podman = path.join(binDir, 'podman')
+  writeFileSync(podman, '#!/bin/sh\nexit 0\n')
+  chmodSync(podman, 0o755)
   const statePath = path.join(root, 'fake-vcs.json')
   const base = { node: '0'.repeat(39) + '1', desc: 'scratch base commit', files: {} }
   writeFileSync(statePath, JSON.stringify({ counter: 1, next_diff: 0, master: [base], diffs: {}, checkouts: {} }))

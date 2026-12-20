@@ -125,3 +125,24 @@ def test_main_reports_removed_and_kept(tmp_path, capsys):
     assert f"removed {old}" in out
     assert f"kept {fresh} (too new)" in out
     assert not old.exists() and fresh.exists()
+
+
+def test_a_check_runs_own_temp_dir_stays_however_old(tmp_path):
+    """HZ-1091 guardrail 1: run_reaper owns horizon-chk-tmp-* dirs. A long run
+    that writes only two levels deep looks idle by direct mtimes, and must not
+    lose its temp dir mid-run."""
+    idle = folder(tmp_path, "horizon-chk-tmp-idle", OLD)
+    deep = folder(tmp_path, "horizon-chk-tmp-deep", OLD)
+    sub = folder(deep, "a", OLD)
+    (folder(sub, "b", OLD) / "fresh.txt").write_text("x")
+    aged(sub, OLD)
+    aged(deep, OLD)
+    kept = []
+
+    assert sweep(tmp_path, on_keep=lambda path, reason: kept.append((path.name, reason))) == []
+
+    assert idle.is_dir() and (sub / "b" / "fresh.txt").exists()
+    assert sorted(kept) == [
+        ("horizon-chk-tmp-deep", "run temp (run_reaper owns it)"),
+        ("horizon-chk-tmp-idle", "run temp (run_reaper owns it)"),
+    ]

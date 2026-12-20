@@ -12,6 +12,10 @@ the newest mtime of the folder and its direct children, so a folder that
 something is still writing into is kept. Entries are read with lstat and only
 real directories qualify: a symlink is never followed, and never removed.
 shutil.rmtree unlinks symlinks inside a removed folder without following them.
+
+HZ-1091: a check run's own temp dir (run_reaper.RUN_TMP_PREFIX) is never
+removed here, whatever its age: a long run can write only deep in the tree,
+and its run removes it, or farmd's run sweep once the run is over.
 """
 
 import argparse
@@ -20,6 +24,8 @@ import shutil
 import stat
 import time
 from pathlib import Path
+
+from .run_reaper import RUN_TMP_PREFIX
 
 PREFIXES = ("horizon-", "tmp.")
 MAX_AGE_S = 2 * 60 * 60
@@ -43,6 +49,8 @@ def _newest_mtime(path: Path, st: os.stat_result) -> float | None:
 
 def _why_kept(path: Path, uid: int, max_age_s: float, now: float) -> str | None:
     """None when `path` is a sweepable folder, else why it stays."""
+    if path.name.startswith(RUN_TMP_PREFIX):
+        return "run temp (run_reaper owns it)"
     try:
         st = os.lstat(path)
     except OSError:

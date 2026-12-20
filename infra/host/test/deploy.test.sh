@@ -192,6 +192,8 @@ run_deploy_ui() {
   # (whichever call the stub happens to be on when it exhausts the queue) —
   # so tests pin exactly one iteration by making the poll interval longer
   # than the timeout, keeping each scenario's queue lines unambiguous.
+  # HZ-1073: 1 s is enough for that — the window is whole seconds ($SECONDS),
+  # so a 1 s sleep always ends it — and is half the old 2 s wait per failure.
   local repo="$1" state="$2" tag="$3"
   shift 3
   # -u: a stray HORIZON_BUILD_COMMAND here would replace the npm build.
@@ -201,7 +203,7 @@ run_deploy_ui() {
     HORIZON_SERVICE_NAME="fintekkers-ui-test" \
     HORIZON_HEALTH_URL="http://stub.invalid/" \
     HORIZON_HEALTH_TIMEOUT_S="1" \
-    HORIZON_HEALTH_POLL_S="2" \
+    HORIZON_HEALTH_POLL_S="1" \
     HORIZON_DEPLOY_LOCK_TIMEOUT_S="10" \
     "$@" \
     "$UI_DEPLOY_SH" "$tag"
@@ -285,8 +287,9 @@ run_deploy_ui() {
   curl_q="$base/curl.queue"
   printf '500|\n' >"$curl_q"
 
+  # HZ-1073: a 1 s health window, not 5 — every poll fails the same way.
   run_deploy "$repo" "$state" v1 \
-    CURL_QUEUE_FILE="$curl_q" CURL_STATE_FILE="$base/curl1.state"
+    CURL_QUEUE_FILE="$curl_q" CURL_STATE_FILE="$base/curl1.state" HORIZON_HEALTH_TIMEOUT_S="1"
   code=$?
 
   [ "$code" -ne 0 ] && ok "health-check failure: deploy-horizon.sh exits non-zero" || not_ok "health-check failure: deploy-horizon.sh exits non-zero"
@@ -442,8 +445,9 @@ run_deploy_ui() {
   curl_q="$base/curl.queue"
   printf '200|not valid json\n' >"$curl_q"
 
+  # HZ-1073: a 1 s health window, not 5 — every poll fails the same way.
   run_deploy "$repo" "$state" v1 \
-    CURL_QUEUE_FILE="$curl_q" CURL_STATE_FILE="$base/curl1.state"
+    CURL_QUEUE_FILE="$curl_q" CURL_STATE_FILE="$base/curl1.state" HORIZON_HEALTH_TIMEOUT_S="1"
 
   grep -q "DEPLOY FAILED: health-check" "$state/self-deploy.log" 2>/dev/null && \
     grep -Eq "not valid JSON|Unexpected token" "$state/self-deploy.log" 2>/dev/null && \

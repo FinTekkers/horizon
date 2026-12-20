@@ -16,7 +16,7 @@ import pytest
 
 from farm import concierge_agent as ca
 from farm import config, farmd, project_agent_inbox as inbox
-from test_project_agent import HZ, SNAP, US, clean_state, farmd_client, hubs, poll, serve, state_of, web_turn  # noqa: F401
+from test_project_agent import HZ, SNAP, US, clean_state, farmd_client, hubs, poll, poll_web, serve, state_of, web_turn  # noqa: F401
 from wa_fakes import FakeTransport, StubHorizon
 
 FAILED_ATTEMPTS = {"attempts": [{"attempt": 1, "runId": 811, "result": "Done"}, {"attempt": 2, "runId": 812, "result": "Checks failed"}]}
@@ -59,7 +59,7 @@ def test_metric_1_a_turn_reads_the_failed_attempt_and_check_then_answers_from_th
     model = Model(monkeypatch, {"reply": "Reading.", "actions": READ_FAILED}, {"reply": ANSWER})
     turn_id = web_turn(HZ, "Why did HZ-12 fail?")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     assert len(model.calls) == 2
     second = model.calls[1]
@@ -74,11 +74,27 @@ def test_metric_1_a_turn_reads_the_failed_attempt_and_check_then_answers_from_th
     assert reads == [f"/internal/projects/{HZ}/items/HZ-12/attempts", f"/internal/projects/{HZ}/items/HZ-12/checks"]
 
 
+def test_a_fresh_turns_read_round_resumes_only_its_own_session(monkeypatch, serve, stub, hubs):
+    """HZ-1061's fresh web turn resumes no saved session, so its re-ask goes
+    to the session its own first call started — and nothing is saved."""
+    model = Model(monkeypatch, {"reply": "Reading.", "actions": READ_FAILED}, {"reply": ANSWER})
+    state = state_of()
+    saved = []
+    monkeypatch.setattr(state, "save_session", lambda *a: saved.append(a))
+    turn_id = inbox.enqueue(HZ, "Why did HZ-12 fail?", "web", history=[])
+
+    ca.poll_inbox_once(state, stub.url, farmd_url=stub.url)
+
+    assert [c["session_id"] for c in model.calls] == [None, "sess-1"]
+    assert saved == []
+    assert inbox.status(HZ, turn_id)["reply"] == ANSWER
+
+
 def test_guardrail_1_a_reading_turn_sends_only_gets(monkeypatch, serve, stub, hubs):
     Model(monkeypatch, {"reply": "Reading.", "actions": [*READ_FAILED, {"type": "read_events", "item_id": "HZ-12"}, {"type": "read_run_log", "run_id": 812}]}, {"reply": ANSWER})
     web_turn(HZ, "Why did HZ-12 fail?")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     assert stub.posts() == []
     assert {m for (m, _p, _b) in stub.requests} == {"GET"}
@@ -102,7 +118,7 @@ def test_guardrail_2_a_read_of_another_projects_item_goes_to_the_turns_project(m
     model = Model(monkeypatch, {"reply": "Reading.", "actions": [{"type": "read_checks", "item_id": "US-12"}]}, {"reply": "Nothing there."})
     web_turn(HZ, "Why did my last item fail?")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     reads = [p for (_m, p, _b) in stub.requests if p.endswith("/checks")]
     assert reads == [f"/internal/projects/{HZ}/items/US-12/checks"]
@@ -177,7 +193,7 @@ def test_reads_run_at_most_two_rounds_and_leftover_reads_are_dropped(monkeypatch
     model = Model(monkeypatch, {"reply": "Still reading.", "actions": [{"type": "read_events", "item_id": "HZ-12"}]})
     turn_id = web_turn(HZ, "Why did HZ-12 fail?")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     assert len(model.calls) == 1 + ca.MAX_READ_ROUNDS
     assert len([p for (_m, p, _b) in stub.requests if p.endswith("/events")]) == ca.MAX_READ_ROUNDS
@@ -189,7 +205,7 @@ def test_a_read_round_then_an_invalid_reply_still_gets_its_one_retry(monkeypatch
     model = Model(monkeypatch, {"reply": "Reading.", "actions": READ_FAILED}, "not json at all", {"reply": ANSWER})
     turn_id = web_turn(HZ, "Why did HZ-12 fail?")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     assert len(model.calls) == 3
     assert inbox.status(HZ, turn_id)["reply"] == ANSWER
@@ -232,7 +248,7 @@ def test_reads_carry_no_credential_of_the_concierges_own(monkeypatch, serve, stu
     Model(monkeypatch, {"reply": "Reading.", "actions": READ_FAILED}, {"reply": ANSWER})
     web_turn(HZ, "Why did HZ-12 fail?")
 
-    poll(state_of(), stub)
+    poll_web(stub)
 
     assert config.WA_APPROVAL_SECRET
     assert all(names == [] for names in stub.credential_headers_for("/checks"))

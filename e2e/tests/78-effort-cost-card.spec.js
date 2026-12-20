@@ -21,6 +21,8 @@ import {
   EC_FINAL_IMPLEMENT_COST,
   EC_FINAL_IMPLEMENT_TURNS,
   EC_CLOSED_COST,
+  EC_UNPRICED_ID,
+  EC_UNPRICED_TOKENS,
 } from '../fixtures/effort-cost-seed.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
@@ -101,4 +103,29 @@ test('a closed item shows the card after a reload, with turns "not recorded" and
   await expect(section(page, 'Whole item')).toContainText(EC_CLOSED_COST)
   await expect(section(page, 'Clarification').getByText('No clarification needed')).toBeVisible()
   await shoot(page, testInfo, 'effort-cost-closed')
+})
+
+// HZ-1047: an item with priced runs ($1.25, $0.75) and one Muse run with
+// tokens and no price reads "cost unknown" — never the partial $2.00 — with
+// the no-price note, and keeps its tokens; the same over the stats route.
+test('a closed item with an unpriced run reads "cost unknown" with the note after a reload, and keeps its tokens', async ({ page, request }, testInfo) => {
+  const res = await request.get(`/api/items/${EC_UNPRICED_ID}/stats`)
+  expect(res.ok()).toBeTruthy()
+  const { stats } = await res.json()
+  expect(stats.totals.cost_usd).toBeNull()
+  expect(stats.totals.tokens).toBe(EC_UNPRICED_TOKENS)
+
+  await openItem(page, EC_UNPRICED_ID)
+  await page.reload()
+  await expect(page.locator('.tracker__id')).toHaveText(EC_UNPRICED_ID, { timeout: 10_000 })
+  const whole = section(page, 'Whole item')
+  await expect(whole).toContainText('cost unknown')
+  await expect(whole).not.toContainText('$2.00')
+  await expect(whole.getByText('Some runs used a provider with no price, so the total cost is unknown.')).toBeVisible()
+  await expect(whole).not.toContainText('tokens not recorded')
+  await expect(whole).toContainText('9,700') // input tokens: 1,000 + 8,000 + 700
+  const impl = section(page, 'Implementation')
+  await expect(impl).toContainText('cost unknown')
+  await expect(impl).not.toContainText('$2.00')
+  await shoot(page, testInfo, 'effort-cost-unpriced')
 })

@@ -45,7 +45,8 @@ export function createFarmTasksStub({ farmUrl = 'http://farm.test', secret = 'de
     const listed = method === 'GET' && path === '/api/farm/tasks'
     const commentMatch = method === 'POST' && /^\/api\/farm\/tasks\/(\d+)\/comments$/.exec(path)
     const closeMatch = method === 'POST' && /^\/api\/farm\/tasks\/(\d+)\/close$/.exec(path)
-    const route = created ? 'create' : listed ? 'list' : commentMatch ? 'comment' : closeMatch ? 'close' : null
+    const titleMatch = method === 'POST' && /^\/api\/farm\/tasks\/(\d+)\/title$/.exec(path)
+    const route = created ? 'create' : listed ? 'list' : commentMatch ? 'comment' : closeMatch ? 'close' : titleMatch ? 'title' : null
     if (!route) return null
     calls.push({ method, route, path: `${path}${url.search}`, body, secretOk: secretHeader === secret })
     if (secretHeader !== secret) return { status: 401, body: { error: 'unauthorized' } }
@@ -93,7 +94,16 @@ export function createFarmTasksStub({ farmUrl = 'http://farm.test', secret = 'de
       keys.set(`${b.repo}\n${b.idempotency_key}`, number)
       return { status: 201, body: { ...publicTask(task), created: true } }
     }
-    const number = Number((commentMatch || closeMatch)[1])
+    const number = Number((commentMatch || closeMatch || titleMatch)[1])
+    if (route === 'title') {
+      // HZ-1066: the title only, as StubTaskDriver.retitle sets it.
+      if (!nonEmpty(b.title) || b.title.length > 1000) return { status: 400, body: { error: 'title_required' } }
+      const task = taskIn(b.repo, number)
+      if (!task) return { status: 404, body: { error: 'task_not_found' } }
+      task.title = b.title
+      const retitled = publicTask(task)
+      return { status: 200, body: retitled }
+    }
     if (route === 'comment') {
       if (!nonEmpty(b.body)) return { status: 400, body: { error: 'body_required' } }
       if (!taskIn(b.repo, number)) return { status: 404, body: { error: 'task_not_found' } }
