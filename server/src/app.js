@@ -95,6 +95,7 @@ import * as planRevision from './planRevision.js'
 import * as planChangeSet from './planChangeSet.js'
 import * as changeSetApproval from './changeSetApproval.js'
 import * as projectAgent from './projectAgent.js'
+import * as agentReads from './agentReads.js'
 import { applyChangeSet, checkSet, previewChangeSet } from './changeSetApply.js'
 import * as screenshots from './screenshots.js'
 import { fileHeld, filedMap, holdPlan, outsideScope } from './planFiling.js'
@@ -6897,6 +6898,55 @@ export function buildApp({
     (request, reply) => {
       if (!farmAuthorized(request, reply)) return
       return agentItemDetail(reply, request.params.itemId, null)
+    },
+  )
+  // HZ-1063: the project agent's read-only reads of an item of its project —
+  // attempts, checks, events — and a run's log tail (agentReads.js). Scoped by
+  // the URL's project: another project's, an unowned or a missing item or
+  // run, or a disabled project, is the same 200 empty shape, never a 404.
+  const agentItemParams = {
+    type: 'object',
+    required: ['id', 'itemId'],
+    properties: { id: { type: 'integer', minimum: 1 }, itemId: agentItemIdParam },
+  }
+  const AGENT_ITEM_READS = {
+    attempts: (projectId, itemId) => agentReads.itemAttempts(projectId, itemId),
+    checks: (projectId, itemId) => agentReads.itemChecks(projectId, itemId),
+    events: (projectId, itemId) => agentReads.itemEvents(projectId, itemId),
+  }
+  for (const [name, read] of Object.entries(AGENT_ITEM_READS)) {
+    fastify.get(
+      `/api/farm/projects/:id/items/:itemId/${name}`,
+      { config: { scope: 'farm' }, schema: { params: agentItemParams } },
+      async (request, reply) => {
+        if (!farmAuthorized(request, reply)) return
+        return read(request.params.id, request.params.itemId)
+      },
+    )
+  }
+  fastify.get(
+    '/api/farm/projects/:id/runs/:runId/log-tail',
+    {
+      config: { scope: 'farm' },
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id', 'runId'],
+          properties: { id: { type: 'integer', minimum: 1 }, runId: { type: 'integer', minimum: 1 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!farmAuthorized(request, reply)) return
+      const { id, runId } = request.params
+      try {
+        return await agentReads.runLogTail(id, runId, async (run) => {
+          if (!FARM_URL) throw new Error('farm unavailable')
+          return orchestrator.fetchRunLogTail(run, agentReads.LOG_TAIL_FETCH_BYTES)
+        })
+      } catch {
+        return reply.code(503).send({ error: 'farm unavailable' })
+      }
     },
   )
   fastify.post(

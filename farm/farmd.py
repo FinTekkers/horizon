@@ -3333,9 +3333,14 @@ def _session_for_run(run_id: str) -> str | None:
 
 
 @app.get("/runs/{run_id}/log")
-def run_log(run_id: str, offset: int = 0):
+def run_log(run_id: str, offset: int = 0, tail: int = 0):
     """Tail the run's pipe-pane log (HZ-5): the same stream shown in the tmux
-    pane, paged by byte offset for the UI's Live activity panel."""
+    pane, paged by byte offset for the UI's Live activity panel.
+
+    HZ-1063: `tail` > 0 reads the log's last `tail` bytes (at most
+    LOG_READ_CAP) instead, for the project agent's log-tail read, and says
+    where that read started in `start` — the server drops the first line
+    when it starts mid-file. Without it the answer is unchanged."""
     name = _session_for_run(str(run_id))
     if not name:
         return JSONResponse({"error": "unknown run"}, status_code=404)
@@ -3344,13 +3349,18 @@ def run_log(run_id: str, offset: int = 0):
     content = b""
     if log_path.exists():
         with log_path.open("rb") as f:
+            if tail > 0:
+                offset = max(0, log_path.stat().st_size - min(tail, LOG_READ_CAP))
             f.seek(offset)
             content = f.read(LOG_READ_CAP)
-    return {
+    body = {
         "content": content.decode("utf-8", "replace"),
         "next_offset": offset + len(content),
         "active": tmux_mgr.session_exists(name),
     }
+    if tail > 0:
+        body["start"] = offset
+    return body
 
 
 PAUSE_POLL_S = 0.2
@@ -3602,6 +3612,28 @@ def internal_project_item(project_id: int, item_id: str):
 @app.get("/internal/unowned-items/{item_id}")
 def internal_unowned_item(item_id: str):
     return _relay_to_server("GET", f"/api/farm/unowned-items/{quote(item_id, safe='')}")
+
+
+# HZ-1063: the project agent's read-only reads (concierge_agent.run_reads).
+# The server scopes each by the URL's project, as for /plan above.
+@app.get("/internal/projects/{project_id}/items/{item_id}/attempts")
+def internal_project_item_attempts(project_id: int, item_id: str):
+    return _relay_to_server("GET", f"/api/farm/projects/{project_id}/items/{quote(item_id, safe='')}/attempts")
+
+
+@app.get("/internal/projects/{project_id}/items/{item_id}/checks")
+def internal_project_item_checks(project_id: int, item_id: str):
+    return _relay_to_server("GET", f"/api/farm/projects/{project_id}/items/{quote(item_id, safe='')}/checks")
+
+
+@app.get("/internal/projects/{project_id}/items/{item_id}/events")
+def internal_project_item_events(project_id: int, item_id: str):
+    return _relay_to_server("GET", f"/api/farm/projects/{project_id}/items/{quote(item_id, safe='')}/events")
+
+
+@app.get("/internal/projects/{project_id}/runs/{run_id}/log-tail")
+def internal_project_run_log_tail(project_id: int, run_id: int):
+    return _relay_to_server("GET", f"/api/farm/projects/{project_id}/runs/{run_id}/log-tail")
 
 
 @app.post("/internal/projects/{project_id}/change-sets")

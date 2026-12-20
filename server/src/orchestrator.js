@@ -1176,6 +1176,22 @@ export async function fetchRunLog(runId, offset = 0) {
   return { status: res.status, data }
 }
 
+// HZ-1063: the end of a run's log, for the project agent's log-tail read.
+// farmd reads the last `tailBytes` (capped at its own read cap) and says
+// where that read started in `start`. Same shape and failure as fetchRunLog.
+export async function fetchRunLogTail(runId, tailBytes = 65536) {
+  let res
+  try {
+    res = await fetch(`${FARM_URL}/runs/${runId}/log?tail=${encodeURIComponent(tailBytes)}`)
+  } catch (err) {
+    if (isFarmNetworkFailure(err)) markFarmReachable(false)
+    throw err
+  }
+  markFarmReachable(true)
+  const data = await res.json().catch(() => ({}))
+  return { status: res.status, data }
+}
+
 // ---- HZ-92: mechanical merge-conflict resolution ----
 // A PR whose only problem is a mechanical merge conflict (renames, a
 // deletion, non-overlapping edits — HZ-83's PR #90 was exactly this) does
