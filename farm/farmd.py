@@ -634,18 +634,11 @@ def _select_pm_dispatchable(task_paths: list, sessions: list[str], now: float | 
     return launch, unusable
 
 
-def _forward_result(body: dict) -> int | None:
+def _forward_result(body: dict, *, upload_test_runs: bool = True) -> int | None:
     """Relays an agent's result to the Node server's /complete, /blocked or
     /fail. Returns the server's status code, or None if it could not be
-    reached."""
-    status = _post_result(body)
-    if status is not None and isinstance(body.get("test_runs"), list) and body["test_runs"]:
-        _in_background(_forward_test_runs, body.get("run_id"), body["test_runs"])
-    return status
-
-
-def _post_result(body: dict) -> int | None:
-    """_forward_result's post alone, without the test-runs upload after it."""
+    reached. upload_test_runs=False (HZ-1075's outbox) leaves the test-runs
+    upload to the caller."""
     run_id = body.get("run_id")
     path = "complete" if body.get("ok") else "fail"
     if body.get("ok") and isinstance(body.get("blocked"), dict):
@@ -697,7 +690,14 @@ def _post_result(body: dict) -> int | None:
             print(f"farmd: server REJECTED run {run_id} {path} ({res.status_code}): {res.text[:300]}", flush=True)
         status = res.status_code
         break
+    if upload_test_runs and status is not None and isinstance(body.get("test_runs"), list) and body["test_runs"]:
+        _in_background(_forward_test_runs, run_id, body["test_runs"])
     return status
+
+
+def _post_result(body: dict) -> int | None:
+    """_forward_result's post alone, without the test-runs upload after it."""
+    return _forward_result(body, upload_test_runs=False)
 
 
 def _in_background(fn, *args) -> None:
