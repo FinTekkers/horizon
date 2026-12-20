@@ -2021,7 +2021,7 @@ export function listStepAttempts(itemId, stepIndex, substepId = null) {
 
 // `id` rides along so the UI can tail the run's live log (HZ-5).
 const selectActiveRun = db.prepare(
-  "SELECT id, step_index, attempt, started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+  "SELECT id, step_index, attempt, started_at, agent_started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
 )
 
 // The highest implement attempt the item has stored, whatever became of it.
@@ -2131,7 +2131,8 @@ export function listUsageWaits() {
 function withRunState(activeRun) {
   if (!activeRun) return null
   const cached = runStateProvider()[String(activeRun.id)]
-  return { ...activeRun, state: cached?.state || 'running', reason: cached?.reason || null }
+  // HZ-1078: `hold` names why farmd holds a queued run (check_capacity).
+  return { ...activeRun, state: cached?.state || 'running', reason: cached?.reason || null, hold: cached?.hold || null }
 }
 
 // ---- Farm health (HZ-563), read-only ----

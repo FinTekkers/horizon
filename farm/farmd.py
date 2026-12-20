@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 # tags this daemon relays are the ones the server classifies, by construction.
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
-from . import agent_reply_stats, agent_version, design_backend, project_agent_inbox, project_agent_session, task_driver
+from . import agent_reply_stats, agent_version, check_metrics, design_backend, project_agent_inbox, project_agent_session, task_driver
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -465,6 +465,15 @@ LANE_ROWS = [entry for view in steps.FARM_VIEWS.values() for entry in view]
 SHORT_STEPS = frozenset(
     row["index"] for kind in steps.FARM_VIEWS for row in steps.steps_for(kind) if row.get("short") is True
 )
+# HZ-1078: the step indexes that run the repo's checks (`"runsChecks": true`
+# in domain/steps.json). The dispatcher holds their start while the check
+# queue is full, so it never starts more runs than the check slots can serve.
+CHECK_RUNNING_STEPS = frozenset(
+    row["index"] for kind in steps.FARM_VIEWS for row in steps.steps_for(kind) if row.get("runsChecks") is True
+)
+# HZ-1078: the `hold` /runs/status names a run held for check capacity with;
+# server/src/orchestrator.js spares such a run from its queue watchdog.
+CHECK_CAPACITY_HOLD = "check_capacity"
 STAGE_BY_INDEX = {
     row["index"]: row["index"] - steps.first_step_index(kind) for kind in steps.FARM_VIEWS for row in steps.steps_for(kind)
 }
@@ -562,15 +571,36 @@ def _write_task_atomic(path: Path, body: dict) -> None:
         raise
 
 
-def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long_slots: int | None = None) -> list:
+def _check_start_budget() -> int | None:
+    """HZ-1078: how many check-running steps may start now — the check slot
+    limit less the runs already waiting for a slot. The threshold is the slot
+    limit itself; there is no setting of its own. None means no gate: the
+    limiter is off (FARM_MAX_CONCURRENT_CHECKS <= 0), or the markers could not
+    be read, which must never hold runs forever."""
+    try:
+        limit = check_slots.slot_limit()
+        if limit <= 0:
+            return None
+        return max(0, limit - check_slots.slot_waiting_count())
+    except Exception as exc:
+        print(f"farmd: check queue unreadable, not holding check-running steps: {exc}", flush=True)
+        return None
+
+
+def _select_dispatchable(
+    task_paths: list, sessions: list[str], slots: int, long_slots: int | None = None, check_budget: int | None = None
+) -> list:
     """Pure selection logic, factored out of the dispatcher loop so it's
     testable without tmux/threads: given queued task files (oldest first),
     the currently live ephemeral session names, and free slots, returns
     which task files to launch this tick. HZ-477: `long_slots`, when given,
     caps how many of them may be long steps; a long step past it is skipped,
-    not stopped at, so a short step behind it can still take the express slot."""
+    not stopped at, so a short step behind it can still take the express slot.
+    HZ-1078: `check_budget`, when given, caps how many check-running steps
+    may start; one past it is skipped the same way, and stays queued."""
     selected = []
     long_selected = 0
+    checks_selected = 0
     busy = list(sessions)
     for task_path in task_paths:
         if len(selected) >= slots:
@@ -593,8 +623,12 @@ def _select_dispatchable(task_paths: list, sessions: list[str], slots: int, long
         is_long = step_idx not in SHORT_STEPS
         if is_long and long_slots is not None and long_selected >= long_slots:
             continue  # HZ-477: general slots full; only a short step may start
+        runs_checks = step_idx in CHECK_RUNNING_STEPS
+        if runs_checks and check_budget is not None and checks_selected >= check_budget:
+            continue  # HZ-1078: the check queue is full; it waits in the queue
         selected.append(task_path)
         long_selected += is_long
+        checks_selected += runs_checks
         if step_idx in WORKSPACE_MUTATING_STEPS or task.get("substep"):
             busy.append(_run_session_name(task))
     return selected
@@ -2015,7 +2049,11 @@ def _dispatch_runs_lane(runs_dir: Path, repo_root: Path) -> None:
     slots, long_slots = _runs_lane_slots(sessions)
     if slots <= 0:
         return
-    for task_path in _select_dispatchable(_by_stage(_queued(runs_dir)), sessions, slots, long_slots):
+    queued = _by_stage(_queued(runs_dir))
+    if not queued:
+        return
+    check_budget = _check_start_budget()
+    for task_path in _select_dispatchable(queued, sessions, slots, long_slots, check_budget):
         _claim_and_launch(task_path, runs_dir, repo_root)
 
 
@@ -2475,7 +2513,9 @@ def farm_status():
         "agents": {"limit": MAX_EPHEMERAL, "busy": min(busy["runs"], MAX_EPHEMERAL)},
         "express": {"limit": FARM_EXPRESS_SLOTS, "busy": max(0, busy["runs"] - MAX_EPHEMERAL)},
         "pm_agents": {"limit": PM_LANE_CAP, "busy": busy["pm"]},
-        "checks": check_slots.status(),
+        # HZ-1078: unthrottled_24h counts check rounds that ran with no slot
+        # after the wait ceiling; None if the metrics file is unreadable.
+        "checks": {**check_slots.status(), "unthrottled_24h": check_metrics.unthrottled_since(time.time() - 86400)},
         # HZ-571: free memory and how many runs wait on it to start.
         "memory": check_slots.memory_status(),
         # HZ-670: {count, parents: [{ppid, count}], at} from the cleanup tick.
@@ -2631,6 +2671,7 @@ def _run_state(
     general_full: bool = False,
     memory_waits: frozenset = frozenset(),
     memory_note: str | None = None,
+    checks_note: str | None = None,
 ) -> dict:
     """A run's semantic state, never its tmux session name (HZ-54): queued
     while its task file sits in the PM or ephemeral-runs queue, running once
@@ -2639,12 +2680,16 @@ def _run_state(
     general slot held by a long step, a queued long step names that wait, not
     a free express slot it can never use. HZ-571: a claimed run whose checks
     are held by the memory gate (memory_waits, from check_slots' waiting
-    markers) is queued again, named with the current figure (memory_note)."""
+    markers) is queued again, named with the current figure (memory_note).
+    HZ-1078: while the check queue is full (checks_note set), a queued
+    check-running step is held for check capacity, and says so in `hold`."""
     if any(p.stem == run_id for p in pm_queue):
         return {"state": "queued", "reason": "waiting for the PM agent"}
     for p in runs_queue:
         if p.stem != run_id:
             continue
+        if checks_note and _queued_runs_checks(p):
+            return {"state": "queued", "reason": f"Waiting for check capacity ({checks_note})", "hold": CHECK_CAPACITY_HOLD}
         if general_full and not _queued_short(p):
             return {
                 "state": "queued",
@@ -2656,16 +2701,41 @@ def _run_state(
     return {"state": "running"}
 
 
-def _queued_short(task_path: Path) -> bool:
-    """HZ-477: whether a queued task file is a short step. An unreadable file
-    or one with no known index counts as long, as the dispatcher treats it."""
+def _queued_step_index(task_path: Path) -> int | None:
+    """A queued task file's step index, or None if unreadable or unknown."""
     try:
         task = json.loads(task_path.read_text())
     except (json.JSONDecodeError, OSError):
-        return False
+        return None
     step = task.get("step") if isinstance(task, dict) else None
     index = step.get("index") if isinstance(step, dict) else None
-    return isinstance(index, int) and index in SHORT_STEPS
+    return index if isinstance(index, int) else None
+
+
+def _queued_short(task_path: Path) -> bool:
+    """HZ-477: whether a queued task file is a short step. An unreadable file
+    or one with no known index counts as long, as the dispatcher treats it."""
+    return _queued_step_index(task_path) in SHORT_STEPS
+
+
+def _queued_runs_checks(task_path: Path) -> bool:
+    """HZ-1078: whether a queued task file is a check-running step. An
+    unreadable file is not, as the dispatcher treats it."""
+    return _queued_step_index(task_path) in CHECK_RUNNING_STEPS
+
+
+def _checks_full_note() -> str | None:
+    """HZ-1078: "N runs waiting for N check slots" while the check queue is
+    full (no check-running step may start, as _check_start_budget() reads
+    it), else None."""
+    try:
+        limit = check_slots.slot_limit()
+        waiting = check_slots.slot_waiting_count() if limit > 0 else 0
+    except Exception:
+        return None
+    if limit <= 0 or waiting < limit:
+        return None
+    return f"{waiting} {'run' if waiting == 1 else 'runs'} waiting for {limit} check {'slot' if limit == 1 else 'slots'}"
 
 
 @app.post("/runs/status")
@@ -2684,9 +2754,11 @@ async def runs_status(request: Request):
     )
     reading = check_slots.memory_reading() if memory_waits else None
     memory_note = reading.describe() if reading else None
+    checks_note = _checks_full_note() if runs_queue else None
     return {
         "states": {
-            rid: _run_state(rid, pm_queue, runs_queue, busy, general_full, memory_waits, memory_note) for rid in run_ids
+            rid: _run_state(rid, pm_queue, runs_queue, busy, general_full, memory_waits, memory_note, checks_note)
+            for rid in run_ids
         }
     }
 

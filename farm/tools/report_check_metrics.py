@@ -83,7 +83,7 @@ def summarise(records: list[dict]) -> dict:
     # conflict-resolver run oversubscribes the host just as hard as an agent
     # one. Non-zero here means the limiter stopped limiting under load — HZ-144
     # guardrail 1 — and the answer is to report it, never to raise the ceiling.
-    unthrottled = [r for r in records if r.get("slot_wait_timed_out") or r.get("slot_mode") == "fail-open"]
+    unthrottled = [r for r in records if check_metrics.is_unthrottled(r)]
     return {
         "runs": len(agent_runs),
         "resolver_runs": len(records) - len(agent_runs),

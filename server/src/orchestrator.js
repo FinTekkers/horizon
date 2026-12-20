@@ -1004,6 +1004,7 @@ export function pollRunStates() {
   return farmFetch('/runs/status', { run_ids: active.map((r) => String(r.id)) })
     .then((data) => {
       farm.runStates = data.states || {}
+      farm.runStatesAt = Date.now()
       notifyChange()
     })
     .catch(() => {}) // fail soft: an unreachable/old/slow farm just leaves the last-known cache in place
@@ -1017,9 +1018,23 @@ export function pollRunStates() {
 // This lets a spec seed farm.runStates directly, exactly the shape a real
 // /runs/status reply would populate, so the board's queued/running rendering
 // gets real end-to-end coverage without standing up a fake farm process.
-export function setRunStateForTest(runId, state, reason = null) {
-  farm.runStates = { ...farm.runStates, [String(runId)]: { state, reason } }
+export function setRunStateForTest(runId, state, reason = null, hold = null) {
+  farm.runStates = { ...farm.runStates, [String(runId)]: hold ? { state, reason, hold } : { state, reason } }
+  farm.runStatesAt = Date.now()
   notifyChange()
+}
+
+// HZ-1078: farmd's /runs/status names a run it holds back because the check
+// queue is full with this `hold` (farm/farmd.py CHECK_CAPACITY_HOLD). Such a
+// run is waiting by design, so the queue watchdog must not fail it as never
+// picked up. Only a fresh answer counts: a farm that stopped answering gets
+// today's watchdog back within a minute.
+export const CHECK_CAPACITY_HOLD = 'check_capacity'
+const RUN_STATES_FRESH_MS = 60_000
+
+function heldForCheckCapacity(runId) {
+  const cached = farm.runStates?.[String(runId)]
+  return cached?.hold === CHECK_CAPACITY_HOLD && Date.now() - (farm.runStatesAt || 0) < RUN_STATES_FRESH_MS
 }
 
 // e2e only (HZ-717), same wiring: the suite has no farm, so this is how a spec
@@ -2865,10 +2880,7 @@ async function dispatchToFarm(id, stepIndex, runId, attempt, scope, checkoutSha 
   // down, or a lost task file) within a bounded window (HZ-57).
   // HZ-378: unref'd — a watchdog fires while the server lives but must never
   // hold a process open for the whole timeout by itself.
-  timers[runId] = setTimeout(
-    () => failFarmRun(runId, 'step was never picked up by the farm', REASON.NEVER_PICKED_UP),
-    FARM_QUEUE_TIMEOUT_MS,
-  ).unref()
+  armQueueTimer(runId, FARM_QUEUE_TIMEOUT_MS)
 
   // HO-837: a code-run step gets no release, no inputs, no feedback, no
   // persona and no provider — only what its farm code checks.
@@ -3598,10 +3610,21 @@ function remainingQueueMs(run) {
 
 function armQueueTimer(runId, ms) {
   // HZ-378: unref'd like every other run watchdog.
-  timers[runId] = setTimeout(
-    () => failFarmRun(runId, 'step was never picked up by the farm', REASON.NEVER_PICKED_UP),
-    ms,
-  ).unref()
+  timers[runId] = setTimeout(() => queueTimedOut(runId), ms).unref()
+}
+
+// The queue watchdog firing. HZ-1078: a run farmd still holds for check
+// capacity is never failed — it waits, however long the queue stays full,
+// and the watchdog re-arms for another full queue timeout. Once the hold
+// clears, the next firing fails a run still not started, as before.
+function queueTimedOut(runId) {
+  const run = db.prepare('SELECT status, agent_started_at FROM step_run WHERE id = ?').get(runId)
+  if (run?.status === 'active' && !run.agent_started_at && heldForCheckCapacity(runId)) {
+    console.log(`queue watchdog: run ${runId} is held for check capacity; re-armed`)
+    armQueueTimer(runId, FARM_QUEUE_TIMEOUT_MS)
+    return
+  }
+  failFarmRun(runId, 'step was never picked up by the farm', REASON.NEVER_PICKED_UP)
 }
 
 function armStepTimer(runId, ms) {

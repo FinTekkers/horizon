@@ -449,6 +449,26 @@ def test_a_marker_from_a_dead_pid_is_pruned_not_reported(tmp_path):
     assert not dead.exists(), "a stale marker should be pruned on read, not just hidden"
 
 
+def test_slot_waiting_count_counts_live_slot_waiters_only(tmp_path):
+    """HZ-1078: farmd's start gate reads this. A dead waiter's marker never
+    counts, so it can never hold a run; a memory waiter is not in the slot
+    queue."""
+    waiting = check_slots.slot_dir() / "waiting"
+    waiting.mkdir(parents=True)
+    for n in (1, 2):
+        (waiting / f"99999{n}-r-dead{n}.json").write_text(
+            json.dumps({"pid": 999990 + n, "run_id": f"r-dead{n}", "waiting_on": "slot", "since": time.time()})
+        )
+    assert check_slots.slot_waiting_count() == 0
+    (waiting / f"{os.getpid()}-r-slot.json").write_text(
+        json.dumps({"pid": os.getpid(), "run_id": "r-slot", "waiting_on": "slot", "since": time.time()})
+    )
+    (waiting / f"{os.getpid()}-r-mem.json").write_text(
+        json.dumps({"pid": os.getpid(), "run_id": "r-mem", "waiting_on": "memory", "since": time.time()})
+    )
+    assert check_slots.slot_waiting_count() == 1
+
+
 def test_a_marker_older_than_the_age_cutoff_is_pruned_even_if_its_pid_is_alive(tmp_path):
     """Belt as well as braces: pids are recycled, and our own pid would make
     an ancient marker look live forever."""

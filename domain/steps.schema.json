@@ -106,6 +106,10 @@
         "providerLocked": { "type": "boolean" },
         "maxTurns": { "type": "integer", "minimum": 1 },
         "timeoutS": { "type": "integer", "minimum": 1 },
+        "runsChecks": {
+          "$comment": "HZ-1078: the step runs the repo's checks (farm/step_agent.py run_checks); farmd holds its start while the check queue is full.",
+          "type": "boolean"
+        },
         "short": {
           "$comment": "HZ-477: a short farm step — it may take the farm's express slot (farm/farmd.py FARM_EXPRESS_SLOTS) when every general agent slot is busy.",
           "type": "boolean"

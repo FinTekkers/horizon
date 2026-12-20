@@ -43,6 +43,10 @@ test.beforeAll(() => {
     }
     insertItem(db, { id: 'US-ACTIVE', title: 'E2E fixture — usual duration active', cursor: DEPLOY_STEP_INDEX })
     insertStepRun(db, { itemId: 'US-ACTIVE', stepIndex: DEPLOY_STEP_INDEX, attempt: 1, agent: 'DevOps', status: 'active', startedAt: sqliteAgo(8) })
+    // HZ-1078: dispatched 40 minutes ago, past twice the usual 10, and not
+    // started: farmd holds it for check capacity.
+    insertItem(db, { id: 'US-HELD', title: 'E2E fixture — held for check capacity', cursor: DEPLOY_STEP_INDEX })
+    insertStepRun(db, { itemId: 'US-HELD', stepIndex: DEPLOY_STEP_INDEX, attempt: 1, agent: 'DevOps', status: 'active', startedAt: sqliteAgo(40) })
   } finally {
     db.close()
   }
@@ -66,4 +70,48 @@ test('an active card shows the usual time, turns to running long past twice it, 
 
   await page.reload()
   await expect(elapsed).toHaveText(/· 2\dm · running long$/, { timeout: 10_000 })
+})
+
+// HZ-1078: a run farmd holds because the check queue is full reads Queued with
+// its reason and never running long; once it starts, the usual time counts
+// from its start, not from when it was queued.
+const HELD_REASON = 'Waiting for check capacity (2 runs waiting for 2 check slots)'
+
+test('a run held for check capacity shows Queued with its reason and no running long, then measures from its start', async ({ page, request }) => {
+  const db = openDb(DB_PATH)
+  let runId
+  try {
+    runId = db.prepare("SELECT id FROM step_run WHERE item_id = 'US-HELD' AND status = 'active'").get().id
+    db.prepare('UPDATE step_run SET agent_started_at = NULL WHERE id = ?').run(runId)
+  } finally {
+    db.close()
+  }
+  const held = await request.post('/api/test/run-state', { data: { run_id: runId, state: 'queued', reason: HELD_REASON, hold: 'check_capacity' } })
+  expect(held.ok()).toBeTruthy()
+
+  await page.goto('/')
+  const heldCard = card(page, 'US-HELD')
+  const pill = heldCard.locator('.status-pill')
+  const elapsed = heldCard.locator('.card__elapsed')
+  for (const pass of ['first load', 'after a reload']) {
+    await expect(pill, pass).toHaveText('Queued', { timeout: 10_000 })
+    await expect(pill, pass).toHaveAttribute('title', HELD_REASON)
+    await expect(elapsed.locator('.card__usual'), pass).toHaveCount(0)
+    await expect(heldCard, pass).not.toContainText('running long')
+    if (pass === 'first load') await page.reload()
+  }
+
+  // The farm starts it 3 minutes ago: 40 minutes after dispatch, but only 3
+  // into the run, so it reads the usual time.
+  const started = openDb(DB_PATH)
+  try {
+    started.prepare('UPDATE step_run SET agent_started_at = ? WHERE id = ?').run(sqliteAgo(3), runId)
+  } finally {
+    started.close()
+  }
+  const running = await request.post('/api/test/run-state', { data: { run_id: runId, state: 'running', reason: null } })
+  expect(running.ok()).toBeTruthy()
+  await expect(pill).not.toHaveText('Queued', { timeout: 10_000 })
+  await expect(elapsed).toHaveText(/· usually ~10m$/)
+  await expect(elapsed.locator('.card__usual--long')).toHaveCount(0)
 })

@@ -5,6 +5,7 @@
 // running Accept/Resolve action do.
 
 import { isClosed, isAbandoned, curStep } from '../../../domain/js/lifecycle.js'
+import { parseStoredUtc } from '../../../domain/js/runTime.js'
 import { gateActionOf, elapsedText } from './gateAction'
 import { isDependencyBlocked } from './status'
 
@@ -12,6 +13,9 @@ import { isDependencyBlocked } from './status'
 const GATE_ESTIMATE_KINDS = new Set(['premerge', 'resolve'])
 // Under a minute would read 'usually ~<1m': not worth showing.
 const MIN_ESTIMATE_SEC = 60
+// HZ-1078: the `hold` farmd gives a run it has not started because the check
+// queue is full (server/src/orchestrator.js CHECK_CAPACITY_HOLD).
+export const CHECK_CAPACITY_HOLD = 'check_capacity'
 
 function estimateKey(item) {
   const cur = curStep(item)
@@ -31,7 +35,11 @@ export function usualDurationHint(item, estimates, now) {
   if (isClosed(item) || isAbandoned(item) || item.rejected || item.paused) return null
   // HZ-335: nothing runs while a dependency holds the item up.
   if (isDependencyBlocked(item)) return null
-  const since = Date.parse(item.state_since)
+  // HZ-1078: a run held for check capacity has not started, so it has no
+  // clock to run long. Once started, the clock counts from this attempt's
+  // real start (agent_started_at), not from when it was queued.
+  if (item.activeRun?.hold === CHECK_CAPACITY_HOLD) return null
+  const since = parseStoredUtc(item.activeRun?.agent_started_at) ?? Date.parse(item.state_since)
   if (Number.isNaN(since)) return null
   const key = estimateKey(item)
   if (key == null || !Object.hasOwn(estimates, key)) return null
