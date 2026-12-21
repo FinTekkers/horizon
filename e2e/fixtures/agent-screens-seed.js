@@ -11,6 +11,9 @@
 //          proposes two edits. The set itself is built by the server's own
 //          builder: AGENT_CHANGE_SET_PLAN is recorded after these rows.
 // Stage 1 (empty) and stage 2 (drafting) need no rows beyond the project.
+// HZ-1057: the `agent-turn-failed` screen is a second project, `atlas-api`,
+// whose stored thread holds two failed turns with their cause codes: one the
+// agent was not running for, and a No reply turn last, with its Retry.
 // Every Plan sits at a gate and every item is paused, so nothing moves them:
 // they go in before the server boots.
 
@@ -26,6 +29,12 @@ export const FILE_PLAN = 'AW-50'
 export const AGENT_CHANGE_SET_PLAN = 'AW-60'
 export const MEMBERS = ['AW-61', 'AW-62', 'AW-63']
 export const PLAN_TITLE = 'Checkout redesign'
+export const FAILED_PROJECT_ID = 994
+export const FAILED_PROJECT = 'atlas-api'
+export const FAILED_TURNS = [
+  ['t_aafailed01', 'Is the deploy of the export service finished?', 'agent_not_running', 'the project agent is not running; nothing was changed'],
+  ['t_aafailed02', 'Why did the nightly export check fail?', 'no_reply', 'no reply within 600 s; nothing was changed'],
+]
 export const DRAFT_TITLES = ['One-page cart with inline quantity edits', 'Saved addresses on the account page', 'Address picker in checkout']
 
 const FIRST_GATE = stepIndexOf('plan.approve-prioritize')
@@ -103,4 +112,13 @@ export function seedAgentScreens(db) {
   ]
   db.prepare("INSERT INTO plan_draft (item_id, version, doc_json, source, created_by) VALUES (?, 1, ?, 'agent', 'PM agent')").run(AGENT_CHANGE_SET_PLAN, doc(revised))
   revision(db, AGENT_CHANGE_SET_PLAN, 1, [])
+
+  db.prepare('INSERT INTO project (id, name, enabled) VALUES (?, ?, 1)').run(FAILED_PROJECT_ID, FAILED_PROJECT)
+  const turn = db.prepare(
+    "INSERT INTO project_agent_turn (project_id, channel, turn_id, kind, text, error_code, created_at) VALUES (?, 'web', ?, ?, ?, ?, '2026-12-04 10:42:00')",
+  )
+  for (const [turnId, text, code, error] of FAILED_TURNS) {
+    turn.run(FAILED_PROJECT_ID, turnId, 'owner', text, null)
+    turn.run(FAILED_PROJECT_ID, turnId, 'failed', error, code)
+  }
 }

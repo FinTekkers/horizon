@@ -2,7 +2,8 @@
 // empty, drafting, Plan created, filing a subset, applying a change set — are
 // the `agent-*` screens in .horizon/screenshots.json, each at the desktop and
 // phone viewports in light and dark: 20 shots, whose baselines the farm's
-// capture keeps. Each shot is loaded the way farm/capture/worker.mjs loads it
+// capture keeps. HZ-1057 adds `agent-turn-failed`, a stored thread with two
+// failed turns named by their cause, the last a No reply with its Retry: 24. Each shot is loaded the way farm/capture/worker.mjs loads it
 // (`load`, then the screen's own waitFor) and its anchors are then read once,
 // with no auto-wait, so a waitFor that settles before the data would fail
 // here. Both themes are checked, as each shot's theme is part of its baseline.
@@ -16,14 +17,14 @@
 import { readFileSync } from 'node:fs'
 import { test, expect, verifySharedSession } from '../fixtures/test-base.js'
 import { openDb, setGatePinDirect } from '../fixtures/seed.js'
-import { seedAgentScreens, AGENT_CHANGE_SET_PLAN, AGENT_PROJECT, AGENT_PROJECT_ID, FILE_PLAN, MEMBERS } from '../fixtures/agent-screens-seed.js'
+import { seedAgentScreens, AGENT_CHANGE_SET_PLAN, AGENT_PROJECT, AGENT_PROJECT_ID, FAILED_PROJECT, FAILED_TURNS, FILE_PLAN, MEMBERS } from '../fixtures/agent-screens-seed.js'
 
 const DB_PATH = process.env.HORIZON_E2E_DB
 const ADMIN_EMAIL = 'admin@example.com'
 const GATE_PIN = '993417'
 const CONFIG = JSON.parse(readFileSync(new URL('../../.horizon/screenshots.json', import.meta.url), 'utf8'))
 const VIEWPORTS = Object.fromEntries(CONFIG.viewports.map((v) => [v.name, { width: v.width, height: v.height }]))
-const STAGES = ['agent-empty', 'agent-drafting', 'agent-plan-created', 'agent-file-subset', 'agent-change-set']
+const STAGES = ['agent-empty', 'agent-drafting', 'agent-plan-created', 'agent-file-subset', 'agent-change-set', 'agent-turn-failed']
 
 const pane = (page) => page.getByRole('complementary', { name: 'Plan' })
 const tab = (page, name) => page.getByRole('tab', { name: new RegExp(`^${name}`), selected: true })
@@ -57,6 +58,12 @@ const ANCHORS = {
     page.getByRole('region', { name: 'Change set' }).getByText(`${MEMBERS[1]}: Saved addresses on the account page`),
     viewport === 'phone' ? page.getByRole('tab', { name: 'Plan, 2 proposed changes' }) : pane(page).getByText('2 proposed changes'),
   ],
+  'agent-turn-failed': (page) => [
+    page.getByRole('note', { name: `Project: ${FAILED_PROJECT}` }),
+    page.getByText(FAILED_TURNS[0][1], { exact: true }),
+    page.getByRole('alert').filter({ hasText: 'The agent is not running' }).getByText('agent_not_running', { exact: true }),
+    page.getByRole('alert').filter({ hasText: 'No reply after 10 minutes' }).getByRole('button', { name: 'Retry' }),
+  ],
 }
 
 const shots = CONFIG.screens
@@ -77,10 +84,10 @@ test.beforeAll(() => {
 })
 test.afterAll(() => verifySharedSession(GATE_PIN))
 
-test('the five canvas stages, at both viewports in both themes, show their seeded state as soon as their waitFor does', async ({ page }) => {
+test('the canvas stages, at both viewports in both themes, show their seeded state as soon as their waitFor does', async ({ page }) => {
   test.setTimeout(90_000)
   expect(Object.keys(ANCHORS)).toEqual(STAGES)
-  expect(shots).toHaveLength(20)
+  expect(shots).toHaveLength(24)
   const recorded = await page.request.post(`/api/items/${AGENT_CHANGE_SET_PLAN}/plan-revisions`, { data: {}, headers: { 'x-human-key': GATE_PIN } })
   expect(recorded.ok(), await recorded.text()).toBe(true)
 
