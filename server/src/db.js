@@ -1902,6 +1902,13 @@ if (!db.prepare('PRAGMA table_info(ask_review)').all().some((column) => column.n
   db.exec('ALTER TABLE ask_review ADD COLUMN contradiction_json TEXT')
 }
 
+// HZ-1105: while an awaiting review has no reviewer to run on and at least one
+// candidate is usage-limited, the earliest reset among them (ISO). NULL = not
+// waiting on a usage limit.
+if (!db.prepare('PRAGMA table_info(ask_review)').all().some((column) => column.name === 'wait_until')) {
+  db.exec('ALTER TABLE ask_review ADD COLUMN wait_until TEXT')
+}
+
 // HZ-729: the provider a project's asks are reviewed on. NULL = the box
 // default (HORIZON_REVIEW_DEFAULT_PROVIDER, else Muse); 'off' turns ask review
 // off (HZ-1025). Set at DB level until an Admin control exists.

@@ -420,3 +420,99 @@ test('guardrail 1: Autopilot never dismisses — no ask was dismissed except by 
   assert.doesNotMatch(source, /import\s*\{[^}]*\bdismissAsk\b/)
   assert.doesNotMatch(source, /'dismissed'|\/dismiss\b/)
 })
+
+// ---- HZ-1105: a blocking ask awaiting a reviewer is not an open blocker to ping about ----
+
+const WAIT_UNTIL = '2026-11-05T05:00:00.000Z'
+const LIMITED = 'Muse (muse-spark-1.3-contributor) is usage-limited until 2026-11-05 05:00 UTC'
+const awaitingReview = (askId, { waitReason = LIMITED, waitUntil = WAIT_UNTIL } = {}) =>
+  db.prepare("INSERT INTO ask_review (ask_id, status, wait_reason, wait_until) VALUES (?, 'awaiting', ?, ?)").run(askId, waitReason, waitUntil)
+const AWAITING_EVENT = 'Autopilot did not approve “Review before execution”: the blocking ask “Needs a reviewer” is awaiting review (no reviewer until 2026-11-05 05:00 UTC)'
+
+test('HZ-1105 metric 4: a blocking ask awaiting review holds the gate with one "awaiting review" event and no ping; its verdict then pings once', async () => {
+  const p = project('on')
+  const id = newItem('CA-AWAIT', p, REVIEW_BEFORE - 1)
+  const askId = seedAsk(id, p, { d: draft(p, { title: 'Needs a reviewer' }) })
+  awaitingReview(askId)
+  arrive(id, REVIEW_BEFORE, PROCEED)
+  // Runs before the change signal's queued sweep, so its counts are this arrival's.
+  const counts = await caretakerAsks.sweepAsks({ now: () => clock })
+  assert.equal(counts.awaitingReview, 1)
+  assert.equal(counts.held, 0)
+  await settle()
+  await ticks(3)
+
+  assert.equal(cursorOf(id), REVIEW_BEFORE, 'the gate still holds')
+  assert.deepEqual(decisionsOf(id), [])
+  assert.deepEqual(pingsOf(id), [], 'nobody is pinged about it')
+  assert.deepEqual(eventsOf(id), [AWAITING_EVENT])
+  assert.deepEqual(
+    actionsOf(id).map((a) => [a.action, a.outcome, a.error]),
+    [['gate_hold', 'skipped', `awaiting review until ${WAIT_UNTIL}`]],
+  )
+
+  // The fallback reviewer's verdict lands: the owner hears once, about it.
+  db.prepare("UPDATE ask_review SET status = 'done', verdict = 'accept', reasons_json = '[]', wait_reason = NULL, wait_until = NULL WHERE ask_id = ?").run(askId)
+  await ticks(2)
+  assert.deepEqual(pingsOf(id).map((g) => g.reason), ['ask_escalated'])
+  assert.equal(cursorOf(id), REVIEW_BEFORE)
+})
+
+test('HZ-1105 guardrail 4: a review waiting with no wait_until (review off) is still an open blocker — one blocking_ask ping, as before', async () => {
+  const p = project('on')
+  const id = newItem('CA-AWAIT-OFF', p, REVIEW_BEFORE - 1)
+  const askId = seedAsk(id, p, { d: draft(p, { title: 'Review is off' }) })
+  awaitingReview(askId, { waitReason: "Ask review is off: this project's ask_review_provider is off.", waitUntil: null })
+  arrive(id, REVIEW_BEFORE, PROCEED)
+  await settle()
+  await ticks(2)
+  assert.equal(cursorOf(id), REVIEW_BEFORE)
+  assert.deepEqual(pingsOf(id).map((g) => g.reason), ['blocking_ask'])
+  assert.ok(pingsOf(id)[0].body.includes('Review is off'))
+  assert.ok(eventsOf(id).some((t) => t.includes('is open — pinged the owner')))
+  assert.ok(!eventsOf(id).some((t) => t.includes('awaiting review')))
+})
+
+test('HZ-1105 guardrail 4: awaiting review, then waiting for another reason with no verdict — the hold is released and the owner is pinged exactly once', async () => {
+  const p = project('on')
+  const id = newItem('CA-AWAIT-CLEAR', p, REVIEW_BEFORE - 1)
+  const askId = seedAsk(id, p, { d: draft(p, { title: 'Needs a reviewer' }) })
+  awaitingReview(askId)
+  arrive(id, REVIEW_BEFORE, PROCEED)
+  await settle()
+  assert.deepEqual(pingsOf(id), [])
+  assert.deepEqual(eventsOf(id), [AWAITING_EVENT])
+
+  // Muse's limit resets, then farmd answers 503 "not authenticated".
+  db.prepare("UPDATE ask_review SET wait_reason = 'Muse is unavailable: provider not authenticated', wait_until = NULL WHERE ask_id = ?").run(askId)
+  await ticks(3)
+  assert.deepEqual(pingsOf(id).map((g) => g.reason), ['blocking_ask'])
+  assert.equal(cursorOf(id), REVIEW_BEFORE)
+  assert.deepEqual(
+    actionsOf(id).map((a) => [a.action, a.outcome, a.error]),
+    [['gate_hold', 'ok', null]],
+  )
+})
+
+test('HZ-1105 guardrail 4: a blocking ask with no review row is still listed, still holds both gates and is still pinged', async () => {
+  const { openBlockingAsks } = await import('../src/asks.js')
+  const p = project('on')
+  const id = newItem('CA-NO-REVIEW', p, REVIEW_BEFORE - 1)
+  const askId = seedAsk(id, p, { d: draft(p, { title: 'Not swept yet' }) })
+  assert.deepEqual(openBlockingAsks(id), [{ id: askId, title: 'Not swept yet', review_status: null, review_wait_until: null }])
+  arrive(id, REVIEW_BEFORE, PROCEED)
+  await settle()
+  await ticks(1)
+  assert.equal(cursorOf(id), REVIEW_BEFORE, 'the gate holds')
+  assert.deepEqual(decisionsOf(id), [])
+  assert.deepEqual(pingsOf(id).map((g) => g.reason), ['blocking_ask'])
+
+  const acceptId = newItem('CA-NO-REVIEW-ACCEPT', p, ACCEPT_GATE_INDEX)
+  db.prepare('UPDATE work_item SET pr = 8, pr_mergeable = 1 WHERE id = ?').run(acceptId)
+  const reviewRun = Number(
+    db.prepare("INSERT INTO step_run (item_id, step_index, agent, status, output) VALUES (?, ?, 'x', 'done', 'review passed')").run(acceptId, ACCEPT_GATE_INDEX - 1).lastInsertRowid,
+  )
+  seedAsk(acceptId, p)
+  const row = { item_id: acceptId, arrival_run_id: reviewRun, forwarded_review_run_id: null, pr_mergeable: 1 }
+  assert.deepEqual(accept.decideAcceptGate(accept.gatherAcceptFacts(row)), { kind: 'wait', reason: accept.BLOCKING_ASK_WAIT })
+})
