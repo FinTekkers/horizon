@@ -98,6 +98,7 @@
       "label": "Specialist agent implements",
       "runsIn": "farm",
       "workspaceMutating": true,
+      "runsChecks": true,
       "providerOverrideEligible": true,
       "providerLocked": false,
       "maxTurns": 160,

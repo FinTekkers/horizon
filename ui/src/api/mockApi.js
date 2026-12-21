@@ -817,7 +817,7 @@ export async function getFarmHealth() {
     farm: { status: 'running', since: ago(3600) },
     // HZ-574: HZ-103 waits for a capacity slot while holding its agent slot, so
     // Running now (2) plus that waiter (1) is the 3 agents busy.
-    capacity: { agents: slot(3, 4, 0), express: slot(0, 1), pm: slot(0, 1), checks: slot(2, 2, 1) },
+    capacity: { agents: slot(3, 4, 0), express: slot(0, 1), pm: slot(0, 1), checks: { ...slot(2, 2, 1), unthrottled24h: 0 } },
     waitingCount: 1,
     running: [
       { itemId: 'HZ-101', step: 'Specialist agent implements', slot: 'agent', startedAt: ago(372), holdsAgentSlot: false },

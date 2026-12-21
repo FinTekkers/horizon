@@ -73,7 +73,7 @@ function ItemLink({ id, onOpenItem }) {
   )
 }
 
-function SlotTile({ name, slot, tone, note }) {
+function SlotTile({ name, slot, tone, note, warning = null }) {
   const limit = Math.max(0, slot.limit || 0)
   return (
     <div className="farm-health__tile">
@@ -87,8 +87,25 @@ function SlotTile({ name, slot, tone, note }) {
         ))}
       </div>
       <span className="farm-health__note">{note}</span>
+      {warning ? (
+        <span className="farm-health__unthrottled farm-health__unthrottled--warn">
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 1.5 15 14H1z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+            <rect x="7.25" y="6" width="1.5" height="4.2" rx=".6" fill="currentColor" />
+            <circle cx="8" cy="12" r=".9" fill="currentColor" />
+          </svg>
+          {warning}
+        </span>
+      ) : null}
     </div>
   )
+}
+
+// HZ-1078: check rounds that ran with no slot after the wait ceiling, last
+// 24 h. 0, or no reading, warns of nothing.
+function unthrottledWarning(count) {
+  if (typeof count !== 'number' || !(count >= 1)) return null
+  return `${plural(count, 'check round', 'check rounds')} ran unthrottled in the last 24 h`
 }
 
 function Meter({ name, value, pct, tone, note }) {
@@ -1132,6 +1149,7 @@ function Sections({ data, now, onOpenItem }) {
             slot={capacity.checks}
             tone="check"
             note={capacity.checks.waiting > 0 ? `${capacity.checks.waiting} waiting` : 'None waiting'}
+            warning={unthrottledWarning(capacity.checks.unthrottled24h)}
           />
         </div>
       </section>

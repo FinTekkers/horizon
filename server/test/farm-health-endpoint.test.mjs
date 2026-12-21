@@ -255,7 +255,7 @@ const SHAPE = {
   reason: null,
   collectedAt: null,
   farm: { status: null, since: null },
-  capacity: { agents: SLOT, express: SLOT, pm: SLOT, checks: SLOT },
+  capacity: { agents: SLOT, express: SLOT, pm: SLOT, checks: [...SLOT, 'unthrottled24h'] },
   waitingCount: null,
   running: [ROW],
   waiting: [ROW],
@@ -844,4 +844,24 @@ test('HZ-1046: parseLoadState reads real systemctl show output, blank lines and 
   assert.deepEqual([...farmHealth.parseLoadState('loaded\n\nnot-found\n', rows)], [])
   assert.deepEqual([...farmHealth.parseLoadState('not-found\n\nnot-found\n\nnot-found\n\nnot-found\n', rows)], [])
   assert.deepEqual([...farmHealth.parseLoadState(undefined, rows)], [])
+})
+
+// ---- HZ-1078: check rounds that ran unthrottled ----
+
+// farmd's checks block with `unthrottled_24h` set, as /farm/status sends it.
+const withUnthrottled = (count) => ({
+  ...deps,
+  farmFetch: async (path, body, opts) => {
+    const raw = await deps.farmFetch(path, body, opts)
+    return path === '/farm/status' ? { ...raw, checks: { ...raw.checks, unthrottled_24h: count } } : raw
+  },
+})
+
+test('HZ-1078 metric 3: farmd unthrottled_24h reaches capacity.checks.unthrottled24h, and never sets the overall state', async () => {
+  const before = await farmHealth.collectOnce(deps)
+  for (const [count, expected] of [[3, 3], [0, 0], [null, null], ['3', null]]) {
+    const { body } = await bodyFor(withUnthrottled(count))
+    assert.equal(body.capacity.checks.unthrottled24h, expected, JSON.stringify(count))
+    assert.deepEqual([body.state, body.reason], [before.state, before.reason], 'deriveHealth is unchanged')
+  }
 })

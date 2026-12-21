@@ -749,6 +749,9 @@ export async function collectOnce(deps = defaultDeps) {
   capacity.agents.waiting = agentsWaiting
   capacity.pm.waiting = pmWaiting
   capacity.checks.waiting = checksWaiting
+  // HZ-1078: check rounds that ran with no slot after the wait ceiling, last
+  // 24 h. A tile warning only, so deriveHealth never reads it.
+  capacity.checks.unthrottled24h = finite(checksRaw.unthrottled_24h)
   const checkHolders = checkHoldersOf(checksRaw.holders)
   const zombies = zombiesOf(farmRaw?.zombies)
   // HZ-1058: advisory only, so it never reaches deriveHealth below.
@@ -915,7 +918,7 @@ export function toPublic(snapshot) {
       agents: pubSlot(capacity.agents),
       express: pubSlot(capacity.express),
       pm: pubSlot(capacity.pm),
-      checks: pubSlot(capacity.checks),
+      checks: { ...pubSlot(capacity.checks), unthrottled24h: num(capacity.checks?.unthrottled24h) },
     },
     waitingCount: num(s.waitingCount) ?? 0,
     running: (s.running || []).map(pubRow),

@@ -2100,6 +2100,11 @@ export function listStepAttempts(itemId, stepIndex, substepId = null) {
 const selectActiveRun = db.prepare(
   "SELECT id, step_index, attempt, started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
 )
+// HZ-1078: itemView's activeRun also carries when the farm started it, so the
+// Board's usual-time hint counts from the run's start, not from its dispatch.
+const selectActiveRunForView = db.prepare(
+  "SELECT id, step_index, attempt, started_at, agent_started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+)
 
 // The highest implement attempt the item has stored, whatever became of it.
 // The item page shows the attempts timeline from attempt 2 on; a pause or a
@@ -2210,7 +2215,8 @@ function withRunState(activeRun) {
   const cached = runStateProvider()[String(activeRun.id)]
   // HZ-1079: a queued run's place in its farm lane (how many runs are ahead).
   const position = Number.isInteger(cached?.position) && cached.position >= 0 ? cached.position : null
-  return { ...activeRun, state: cached?.state || 'running', reason: cached?.reason || null, position }
+  // HZ-1078: `hold` names why farmd holds a queued run (check_capacity).
+  return { ...activeRun, state: cached?.state || 'running', reason: cached?.reason || null, position, hold: cached?.hold || null }
 }
 
 // ---- Farm health (HZ-563), read-only ----
@@ -3387,7 +3393,7 @@ function stepViewsFor(kind) {
 
 function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
   const noProject = hasNoProject(db, row.project_id)
-  const activeRun = withRunState(selectActiveRun.get(row.id) || null)
+  const activeRun = withRunState(selectActiveRunForView.get(row.id) || null)
   const overlay = projectOverlayFor(row.project_id)
   const personas = personasFromRow(row, overlay)
   const gateFields = itemGateFields(row)

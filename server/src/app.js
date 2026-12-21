@@ -7530,10 +7530,11 @@ export function buildApp({
   // SESSION_EXEMPT), same as every other /api/* route.
   if (TEST_HOOKS_ENABLED) {
     fastify.post('/api/test/run-state', { config: { scope: 'test' } }, async (request, reply) => {
-      const { run_id, state, reason, lane, position } = request.body || {}
+      const { run_id, state, reason, lane, position, hold } = request.body || {}
       orchestrator.setRunStateForTest(run_id, state, reason ?? null, {
         ...(lane !== undefined && { lane }),
         ...(position !== undefined && { position }),
+        ...(hold != null && { hold }),
       })
       return { ok: true }
     })

@@ -1024,11 +1024,19 @@ export function pollRunStates() {
 // This lets a spec seed farm.runStates directly, exactly the shape a real
 // /runs/status reply would populate, so the board's queued/running rendering
 // gets real end-to-end coverage without standing up a fake farm process.
-// HZ-1079: `extra` carries a queued run's `lane` and `position`.
+// HZ-1079: `extra` carries a queued run's `lane` and `position`; HZ-1078: and
+// its `hold`. A seeded state is as fresh as a real reply.
 export function setRunStateForTest(runId, state, reason = null, extra = {}) {
   farm.runStates = { ...farm.runStates, [String(runId)]: { state, reason, ...extra } }
+  farm.runStatesAt = Date.now()
   notifyChange()
 }
+
+// HZ-1078: farmd's /runs/status names a run it holds back because the check
+// queue is full with this `hold` (farm/farmd.py CHECK_CAPACITY_HOLD). Such a
+// run is waiting by design, so the queue watchdog never fails it as never
+// picked up (queueWaitVerdict). Only a fresh answer counts.
+export const CHECK_CAPACITY_HOLD = 'check_capacity'
 
 // e2e only (HZ-717), same wiring: the suite has no farm, so this is how a spec
 // shows the item page's "farm isn't reachable" banner and clears it again.
@@ -3648,12 +3656,16 @@ function lastLaneStartMs(lane) {
 //     RUN_STATE_STALE_MS;
 //   - the run is not `queued` (farmd reports a run whose task file is gone
 //     as running);
+//   - HZ-1078: a run farmd holds for check capacity is never stuck: it
+//     waits, however long the check queue stays full, and asks again after
+//     another FARM_QUEUE_TIMEOUT_MS;
 //   - the reply names no lane (an older farm);
 //   - no same-lane step started within FARM_QUEUE_TIMEOUT_MS. The clock runs
 //     from dispatch or the lane's last agent start, whichever is later.
 export function queueWaitVerdict({ nowMs, dispatchedMs, runState, farmUp, runStatesAt, lastLaneStart }) {
   if (!farmUp || !Number.isFinite(runStatesAt) || nowMs - runStatesAt > RUN_STATE_STALE_MS) return { stuck: true }
   if (runState?.state !== 'queued') return { stuck: true }
+  if (runState.hold === CHECK_CAPACITY_HOLD) return { rearmAt: nowMs + FARM_QUEUE_TIMEOUT_MS }
   const lane = runState.lane
   if (lane !== 'pm' && lane !== 'runs') return { stuck: true }
   if (!Number.isFinite(dispatchedMs)) return { stuck: true }

@@ -153,3 +153,33 @@ test('with no estimates at all every card renders as before', () => {
   expect(elapsedOf(container, 'U-NONE')).toBe('Implementing · 12m')
   expect(elapsedOf(container, 'U-NONE-GATE')).toBe('Running checks · 6m')
 })
+
+// HZ-1078: a run farmd holds for check capacity has not started, so its card
+// never reads running long; once started, the hint counts from this attempt's
+// own start (agent_started_at, stored UTC with no zone).
+const sqlAgo = (mins) => new Date(NOW - mins * 60_000).toISOString().slice(0, 19).replace('T', ' ')
+
+test('a card held for check capacity shows the reason and never running long', () => {
+  vi.useFakeTimers({ now: NOW })
+  const reason = 'Waiting for check capacity (2 runs waiting for 2 check slots)'
+  const heldRun = { id: 1, step_index: IMPLEMENT_STEP_INDEX, attempt: 1, state: 'queued', reason, hold: 'check_capacity' }
+  const { container } = renderBoard([item('U-HELD', { activeRun: heldRun, state_since: ago(180) })], { [IMPLEMENT_STEP_INDEX]: est(600) })
+  const card = cardOf(container, 'U-HELD')
+  const pill = card.querySelector('.status-pill')
+  expect(pill.textContent).toBe('Queued')
+  expect(pill.getAttribute('title')).toBe(reason)
+  expect(card.querySelector('.card__hold').textContent).toBe(reason)
+  expect(card.querySelector('.card__usual')).toBeNull()
+  expect(card.textContent).not.toContain('running long')
+})
+
+test('a retried run measures the usual time from its latest attempt start', () => {
+  vi.useFakeTimers({ now: NOW })
+  // Attempt 2 was queued 3 h ago behind a full check queue and started 12 min ago.
+  const retried = { id: 2, step_index: IMPLEMENT_STEP_INDEX, attempt: 2, state: 'running', hold: null, agent_started_at: sqlAgo(12) }
+  const { container } = renderBoard([item('U-RETRY', { activeRun: retried, state_since: ago(180) })], { [IMPLEMENT_STEP_INDEX]: est(1200) })
+  const card = cardOf(container, 'U-RETRY')
+  expect(card.querySelector('.card__usual').textContent).toBe('usually ~20m')
+  expect(card.querySelector('.card__usual--long')).toBeNull()
+  expect(card.querySelector('.card__hold')).toBeNull()
+})

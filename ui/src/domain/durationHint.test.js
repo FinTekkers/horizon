@@ -116,3 +116,32 @@ test('a dependency-blocked item gets no hint, even long past its usual time', ()
   expect(usualDurationHint(item({ blocked: true, state_since: ago(600) }), ALL, NOW)).toBeNull()
   expect(usualDurationHint(item({ blocked: false }), ALL, NOW)).not.toBeNull()
 })
+
+// HZ-1078: a run farmd holds for check capacity has not started.
+const held = { id: 9, state: 'queued', reason: 'Waiting for check capacity (2 runs waiting for 2 check slots)', hold: 'check_capacity' }
+
+test('a run held for check capacity gets no hint, even far past twice the usual time', () => {
+  const e = { [IMPLEMENT_STEP_INDEX]: est(600) }
+  expect(usualDurationHint(item({ state_since: ago(180), activeRun: held }), e, NOW)).toBeNull()
+})
+
+test('a run queued for memory or an agent slot keeps its hint', () => {
+  const e = { [IMPLEMENT_STEP_INDEX]: est(600) }
+  const memoryWait = { id: 9, state: 'queued', reason: 'waiting for memory', hold: null }
+  expect(usualDurationHint(item({ state_since: ago(21), activeRun: memoryWait }), e, NOW)).toEqual({ text: 'running long', long: true })
+  const slotWait = { id: 9, state: 'queued', reason: 'waiting for a free agent slot (5/5 in use)' }
+  expect(usualDurationHint(item({ state_since: ago(5), activeRun: slotWait }), e, NOW)).toEqual({ text: 'usually ~10m', long: false })
+})
+
+test("a started run's clock counts from its agent start, not from when it was queued", () => {
+  const e = { [IMPLEMENT_STEP_INDEX]: est(600) }
+  // Queued 3 h ago, started 12 min ago, as the server stores it (UTC, no zone).
+  const agentStartedAt = new Date(NOW - 12 * 60_000).toISOString().slice(0, 19).replace('T', ' ')
+  const started = { id: 9, state: 'running', reason: null, hold: null, agent_started_at: agentStartedAt }
+  expect(usualDurationHint(item({ state_since: ago(180), activeRun: started }), e, NOW)).toEqual({ text: 'usually ~10m', long: false })
+  const longStart = new Date(NOW - 21 * 60_000).toISOString().slice(0, 19).replace('T', ' ')
+  expect(usualDurationHint(item({ state_since: ago(180), activeRun: { ...started, agent_started_at: longStart } }), e, NOW)).toEqual({
+    text: 'running long',
+    long: true,
+  })
+})

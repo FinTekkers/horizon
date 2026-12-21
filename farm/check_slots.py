@@ -548,6 +548,13 @@ def waiting_runs() -> list[dict]:
     return out
 
 
+def slot_waiting_count() -> int:
+    """HZ-1078: how many live runs wait for a check slot (not for memory).
+    farmd holds a new check-running step while this reaches slot_limit().
+    Dead or stale markers are pruned by _live_markers, so they never count."""
+    return sum(1 for _path, data in _live_markers(time.time()) if data.get("waiting_on") == "slot")
+
+
 def _live_markers(now: float) -> list[tuple[Path, dict]]:
     """(path, data) for every live waiting marker, pruning stale ones (see
     waiting_runs()). A marker written before HZ-571 has no waiting_on: it

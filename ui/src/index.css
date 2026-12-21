@@ -342,6 +342,10 @@ button { font-family: var(--font-sans); }
 .farm-health__cell--lane { background: var(--agent-human); }
 .farm-health__cell--check { background: var(--success); }
 .farm-health__note { font-size: 13px; color: var(--text-secondary); }
+/* HZ-1078: the Capacity slots tile's unthrottled-rounds warning. */
+.farm-health__unthrottled { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.farm-health__unthrottled--warn { padding: 8px 10px; border-radius: 10px; background: var(--warning-bg); border: 1px solid var(--warning-border-soft); color: var(--admin-warning-text); font-weight: 600; }
+.farm-health__unthrottled--warn svg { flex: none; }
 .farm-health__row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
 .farm-health__card {
   display: flex; flex-direction: column; gap: 12px; padding: 20px;
@@ -1076,6 +1080,8 @@ button { font-family: var(--font-sans); }
 }
 /* HZ-333: waiting in its deploy target's queue. */
 .card__deploy-queue { font: 500 12px var(--font-sans); color: var(--warning-ink); margin-top: 4px; }
+/* HZ-1078: held before start because the check queue is full. */
+.card__hold { font: 500 12px var(--font-sans); color: var(--muted-strong); margin-top: 4px; overflow-wrap: anywhere; }
 /* HZ-230: past twice the usual duration. */
 .card__usual--long { color: var(--warning-ink); }
 

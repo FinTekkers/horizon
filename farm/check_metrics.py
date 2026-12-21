@@ -30,6 +30,7 @@ modes observed on 30 Sept 2026 — and an unrecognised failure is reported as
 `other`, never guessed into a friendlier class.
 """
 
+import calendar
 import json
 import os
 import re
@@ -206,3 +207,55 @@ def read_records(path: Path) -> tuple[list[dict], int]:
         else:
             skipped += 1
     return records, skipped
+
+
+def is_unthrottled(record: dict) -> bool:
+    """A check round that gave up waiting for a slot and ran without one
+    (check_slots' fail-open ceiling). HZ-1078: shared by the report and Farm
+    health, so the two count the same rounds."""
+    return bool(record.get("slot_wait_timed_out") or record.get("slot_mode") == "fail-open")
+
+
+def _record_epoch(record: dict) -> float | None:
+    """A record's `ts` (new_record()'s UTC format) as epoch seconds, or None."""
+    ts = record.get("ts")
+    if not isinstance(ts, str):
+        return None
+    try:
+        return float(calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")))
+    except ValueError:
+        return None
+
+
+# HZ-1078: (path, mtime_ns, size) -> [epoch of each unthrottled record], so a
+# Farm health poll never re-parses an unchanged file.
+_unthrottled_cache: dict = {}
+
+
+def unthrottled_since(since_epoch: float, path: Path | None = None) -> int | None:
+    """HZ-1078: how many check rounds ran unthrottled at or after since_epoch,
+    for Farm health's warning. 0 when the file does not exist yet (no round
+    has run); None when it cannot be read, so the caller shows no count
+    rather than a false 0."""
+    path = metrics_path() if path is None else path
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    stamps = _unthrottled_cache.get(key)
+    if stamps is None:
+        # read_records() reads an unreadable file as empty, which would be a
+        # false 0 here.
+        if not path.is_file() or not os.access(path, os.R_OK):
+            return None
+        try:
+            records, _skipped = read_records(path)
+        except ValueError:
+            return None
+        stamps = [epoch for epoch in map(_record_epoch, filter(is_unthrottled, records)) if epoch is not None]
+        _unthrottled_cache.clear()
+        _unthrottled_cache[key] = stamps
+    return sum(1 for epoch in stamps if epoch >= since_epoch)
