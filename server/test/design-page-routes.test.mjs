@@ -5,8 +5,9 @@
 // nosniff, no-referrer and no-store, with no Set-Cookie; its shots route only
 // a recorded design round's PNG. Members of the item's project only. It does
 // not depend on the project's web-page visuals switch (metric 2): with
-// visual_pages_enabled = 0 an internal project's page is stored and served; a
-// tenant project's never is. farmd is stubbed at http://farm.test.
+// visual_pages_enabled = 0 an internal project's page is stored and served;
+// HZ-1119: so is a tenant project's, the same way. farmd is stubbed at
+// http://farm.test.
 
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -81,9 +82,10 @@ const PAGE = { round: 1, sha256: 'b'.repeat(64), bytes: MOCK.length, shots: { de
 
 const get = (url, who = member) => app.inject({ method: 'GET', url, headers: who ? { cookie: who.cookie } : {} })
 
-test('with web-page visuals off, an internal project stores the design page round; a tenant project never does', () => {
+test('with web-page visuals off, an internal project and a tenant project both store the design page round', () => {
   assert.deepEqual(visualPages.recordDesignPageRound(runFor(ITEM), store.getItem(ITEM), PAGE), { ok: true })
-  assert.deepEqual(visualPages.recordDesignPageRound(runFor(TENANT), store.getItem(TENANT), PAGE), { error: 'design pages are off for this project' })
+  assert.deepEqual(visualPages.recordDesignPageRound(runFor(TENANT), store.getItem(TENANT), PAGE), { ok: true })
+  assert.deepEqual(visualPages.latestDesignPageRound(TENANT), { round: 1, sha256: PAGE.sha256, bytes: PAGE.bytes })
   assert.equal(visualPages.latestPageRound(ITEM), null, 'the web-page visual slot is untouched')
 })
 
@@ -121,7 +123,7 @@ test('a recorded shot is a sandboxed nosniff PNG with no cookie; an unrecorded n
   assert.equal(farmCalls.length, before)
 })
 
-test('no session is 401; a non-member is refused; a tenant item is 404; farmd is never asked', async () => {
+test('no session is 401; a non-member is refused; farmd is never asked', async () => {
   const before = farmCalls.length
   for (const url of [`/api/items/${ITEM}/design-page`, `/api/items/${ITEM}/design-page/shots/page-r1-desktop.png`]) {
     assert.equal((await get(url, null)).statusCode, 401, url)
@@ -129,12 +131,21 @@ test('no session is 401; a non-member is refused; a tenant item is 404; farmd is
     assert.equal(res.statusCode, 404, url)
     assert.doesNotMatch(res.body, /Design round marker/)
   }
-  for (const url of [`/api/items/${TENANT}/design-page`, `/api/items/${TENANT}/design-page/shots/page-r1-desktop.png`]) {
-    const res = await get(url)
-    assert.equal(res.statusCode, 404, url)
-    assert.deepEqual(res.json(), { error: 'not_found' })
-  }
   assert.equal(farmCalls.length, before)
+})
+
+test("HZ-1119: a tenant item's recorded design page and shot are served like an internal one's, under PAGE_CSP", async () => {
+  const res = await get(`/api/items/${TENANT}/design-page`)
+  assert.equal(res.statusCode, 200, res.body)
+  assert.equal(res.headers['content-security-policy'], visualPages.PAGE_CSP)
+  assert.equal(res.headers['x-content-type-options'], 'nosniff')
+  assert.equal(res.headers['set-cookie'], undefined)
+  assert.match(res.body, /Design round marker/)
+  assert.deepEqual(farmCalls.at(-1), { base: 'design-pages', item: TENANT, name: 'page.html' })
+  const shot = await get(`/api/items/${TENANT}/design-page/shots/page-r1-desktop.png`)
+  assert.equal(shot.statusCode, 200)
+  assert.equal(shot.headers['content-security-policy'], "default-src 'none'; sandbox")
+  assert.equal((await get(`/api/items/${TENANT}/design-page`, outsider)).statusCode, 404, 'a non-member of the tenant project is refused')
 })
 
 test('an item with no design round is 404 no_page; farmd down is 503', async () => {

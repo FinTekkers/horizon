@@ -15,15 +15,17 @@ import time
 import types
 
 import pytest
+from fastapi.testclient import TestClient
 
 from domain.py import providers as domain_providers
-from farm import agent_runner, credentials, design_backend, design_canvas, handoff, step_agent, visual_page
+from farm import agent_runner, credentials, design_backend, design_canvas, farmd, handoff, step_agent, visual_page
 from farm.providers import claude as claude_provider
 from farm.providers import muse as muse_provider
 from farm.providers.base import AgentError, AgentExhaustedError, AgentModelUnavailableError
 from farm.tests.test_design_substep import _task
 
 TENANT = {"id": 4, "name": "Parvati Real Estate", "isolation": "tenant"}
+TENANT_RUN = 11190
 HELP_WITH_TOOLS = "  --tools <tools...>    Specify the list of available tools from the built-in set.\n"
 HELP_WITHOUT_TOOLS = "  --allowedTools <tools...>    Allowed tools.\n  --model <model>    Model.\n"
 
@@ -38,6 +40,7 @@ def _page_reply(body: str = "<h1>News</h1>") -> str:
 
 def _tenant_task(project=TENANT) -> dict:
     task = _task()
+    task["run_id"] = TENANT_RUN
     if project == "absent":
         del task["project"]
     else:
@@ -54,9 +57,27 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(claude_provider, "_cli_tools_support", {})
 
 
+loopback = TestClient(farmd.app, client=("127.0.0.1", 50000))
+remote = TestClient(farmd.app, client=("203.0.113.9", 50000))
+
+
 @pytest.fixture
-def published(monkeypatch):
-    """visual_page.publish recorded: (item id, html, slot) per call."""
+def active_tenant_run():
+    """farmd's claimed task for the tenant design run TENANT_RUN."""
+    path = farmd.QUEUE_DIR / "runs" / "active" / f"{TENANT_RUN}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(_tenant_task()))
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def published(monkeypatch, active_tenant_run):
+    """visual_page.publish recorded: (item id, html, slot) per call. A tenant
+    round's calls to farmd go to farmd's real routes over loopback, so its
+    page is published there, as the farm user."""
     calls = []
 
     def fake(item_id, html, *, deadline, log=None, slot=visual_page.VISUAL_SLOT):
@@ -64,6 +85,9 @@ def published(monkeypatch):
         return {"round": len(calls)}
 
     monkeypatch.setattr(visual_page, "publish", fake)
+    route = lambda url: url.removeprefix(step_agent.FARMD)  # noqa: E731
+    monkeypatch.setattr(step_agent.httpx, "get", lambda url, timeout: loopback.get(route(url)))
+    monkeypatch.setattr(step_agent.httpx, "post", lambda url, json, timeout: loopback.post(route(url), json=json))
     return calls
 
 
@@ -273,6 +297,13 @@ def test_a_cli_without_the_tools_flag_refuses_a_no_tool_run(tmp_path, monkeypatc
     assert runs() == [], "no agent call is made"
 
 
+def test_a_cli_listing_only_a_longer_tools_flag_is_refused(tmp_path, monkeypatch):
+    runs = _fake_cli(tmp_path, monkeypatch, help_text="  --tools-foo <x>    Not the tools flag.\n" + HELP_WITHOUT_TOOLS)
+    with pytest.raises(AgentError, match="cannot run with no tools"):
+        claude_provider.run("p", model="m", no_tools=True)
+    assert runs() == []
+
+
 def test_the_cli_help_is_read_once(tmp_path, monkeypatch):
     _fake_cli(tmp_path, monkeypatch)
     real_run, helps = subprocess.run, []
@@ -473,3 +504,44 @@ def test_a_project_not_plainly_internal_is_a_tenant_round(project, monkeypatch):
 def test_only_isolation_internal_is_internal():
     assert credentials.is_internal_project({"isolation": "internal"}) is True
     assert credentials.is_tenant_project({}) is False, "is_tenant_project is unchanged"
+
+
+# ---- farmd captures and stores a tenant round's page, as the farm user ----
+
+
+def test_farmd_stores_a_tenant_page_only_for_its_active_design_run(published):
+    ok = loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()})
+    assert ok.status_code == 200, ok.text
+    assert ok.json() == {"design_page": {"round": 1}}
+    assert published == [("HO-9", _page(), visual_page.DESIGN_SLOT)]
+    assert remote.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()}).status_code == 403
+    assert loopback.post(f"/internal/design-pages/{TENANT_RUN + 1}", json={"html": _page()}).status_code == 404
+    assert len(published) == 1
+
+
+@pytest.mark.parametrize("change", ["internal", "not-design"])
+def test_farmd_refuses_an_internal_or_non_design_run(change, published, active_tenant_run):
+    task = _tenant_task()
+    if change == "internal":
+        task["project"] = {"id": 1, "name": "Horizon", "isolation": "internal"}
+    else:
+        task["substep"]["output"] = "spec"
+    active_tenant_run.write_text(json.dumps(task))
+    res = loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()})
+    assert (res.status_code, res.json()) == (404, {"error": "no active tenant design run"})
+    assert published == []
+
+
+def test_farmd_checks_the_tenant_page_again_and_names_a_capture_failure(monkeypatch, agent, published, no_other_tool):
+    bad = loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page('<script src="https://cdn.evil.test/a.js"></script>')})
+    assert bad.status_code == 422
+    assert "external URL (cdn.evil.test)" in bad.json()["error"]
+    assert published == []
+
+    def broken(*a, **k):
+        raise visual_page.VisualPageError("the capture worker could not start")
+
+    monkeypatch.setattr(visual_page, "publish", broken)
+    agent[0].append(_page_reply())
+    with pytest.raises(AgentError, match="could not be captured: the capture worker could not start"):
+        step_agent._execute_design(_tenant_task())

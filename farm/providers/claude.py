@@ -222,7 +222,7 @@ def cli_supports_no_tools() -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
-    supported = re.search(rf"(?m)^\s*{re.escape(NO_TOOLS_FLAG)}\b", proc.stdout or "") is not None
+    supported = re.search(rf"(?m)^\s*{re.escape(NO_TOOLS_FLAG)}(?=\s|$)", proc.stdout or "") is not None
     _cli_tools_support[CLAUDE_BIN] = supported
     return supported
 

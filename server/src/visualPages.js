@@ -117,15 +117,17 @@ export function pageShotRecorded(itemId, name) {
 
 // ---- HZ-938: the design sub-step's Horizon page ----
 //
-// Gated on the project being internal (or the item having none) only — NOT on
-// visual_pages_enabled, on purpose: the design page is the fallback a box
-// draws when its design tool cannot run, and an item must never pause because
-// a switch about something else is off. A tenant project never gets one: its
-// design sub-step never runs (farm/step_agent.py _execute_design).
+// NOT gated on visual_pages_enabled, on purpose: the design page is the
+// fallback a box draws when its design tool cannot run, and an item must
+// never pause because a switch about something else is off. HZ-1119: a
+// tenant project gets one too — its round is always this page, drawn by an
+// agent with no tools and captured and stored by farmd as the farm user
+// (farm/step_agent.py _execute_design), so farmd can serve it. Only an item
+// whose project row is missing is refused.
 export function designPagesAllowed(item) {
   if (!item) return false
   if (item.project_id == null || hasNoProject(db, item.project_id)) return true
-  return selectProject.get(item.project_id)?.isolation === 'internal'
+  return !!selectProject.get(item.project_id)
 }
 
 // Records one design page round from a design run's `artifacts.design_page`.

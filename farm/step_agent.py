@@ -3822,11 +3822,14 @@ def _design_html(task: dict, resolved, *, no_tools: bool = False) -> dict:
         else:
             before = f"{resolved.fallback_from} cannot run on this box ({resolved.reason}), and " if resolved.fallback_from else ""
         raise AgentError(f"{design_canvas.DESIGN_FAILED}: {before}a Horizon page cannot be drawn: {why}")
-    current = visual_page.stored_file(item_id, visual_page.PAGE_NAME, visual_page.DESIGN_SLOT)
-    try:
-        material = current.read_text(errors="replace")[:DESIGN_PAGE_MATERIAL_MAX_CHARS] if current else None
-    except OSError:
-        material = None
+    if no_tools:
+        current = material = _tenant_design_material(item_id)
+    else:
+        current = visual_page.stored_file(item_id, visual_page.PAGE_NAME, visual_page.DESIGN_SLOT)
+        try:
+            material = current.read_text(errors="replace")[:DESIGN_PAGE_MATERIAL_MAX_CHARS] if current else None
+        except OSError:
+            material = None
     model_agent, provider, model_choice = _design_model(task)
     parsed, provenance, notes = _run_and_parse(
         design_page_prompt(task, material),
@@ -3850,12 +3853,15 @@ def _design_html(task: dict, resolved, *, no_tools: bool = False) -> dict:
     # Again here: a reply salvaged from an exhausted run never passed the validator.
     if problems := visual_page.static_problems(html):
         raise AgentError(f"{design_canvas.DESIGN_FAILED}: {visual_page.OUTPUT_KEY}: {'; '.join(problems)}")
-    try:
-        page = visual_page.publish(
-            item_id, html, deadline=time.monotonic() + VISUAL_PAGE_CAPTURE_S, log=log, slot=visual_page.DESIGN_SLOT
-        )
-    except visual_page.VisualPageError as exc:
-        raise AgentError(f"{design_canvas.DESIGN_FAILED}: the design page could not be captured: {exc}") from None
+    if no_tools:
+        page = _publish_tenant_design_page(task["run_id"], html)
+    else:
+        try:
+            page = visual_page.publish(
+                item_id, html, deadline=time.monotonic() + VISUAL_PAGE_CAPTURE_S, log=log, slot=visual_page.DESIGN_SLOT
+            )
+        except visual_page.VisualPageError as exc:
+            raise AgentError(f"{design_canvas.DESIGN_FAILED}: the design page could not be captured: {exc}") from None
     round_no = page["round"]
     action = f"Updated the design page (round {round_no})." if current else "New design page."
     body = str(parsed.get("artifact_md") or "").strip()
@@ -3869,6 +3875,37 @@ def _design_html(task: dict, resolved, *, no_tools: bool = False) -> dict:
         "summary": summary,
         "artifacts": {"artifact_md": artifact, "design": resolved.provenance(), "design_page": page, **provenance},
     }
+
+
+def _tenant_design_material(item_id: str) -> str | None:
+    """HZ-1119: a tenant round runs as its run user, who cannot read farmd's
+    design slot: the current page comes from farmd's loopback route. None
+    when there is none or farmd cannot say."""
+    try:
+        res = httpx.get(f"{FARMD}/design-pages/{item_id}/{visual_page.PAGE_NAME}", timeout=10)
+    except httpx.HTTPError:
+        return None
+    return res.text[:DESIGN_PAGE_MATERIAL_MAX_CHARS] if res.status_code == 200 else None
+
+
+def _publish_tenant_design_page(run_id, html: str) -> dict:
+    """HZ-1119: a tenant round's run user has no capture browser, and its
+    FARM_HOME is not the one farmd serves from, so farmd captures and stores
+    the page (POST /internal/design-pages/<run_id>). Returns
+    `artifacts.design_page`; raises AgentError naming why nothing was stored."""
+    failed = f"{design_canvas.DESIGN_FAILED}: the design page could not be captured"
+    try:
+        res = httpx.post(f"{FARMD}/internal/design-pages/{run_id}", json={"html": html}, timeout=VISUAL_PAGE_CAPTURE_S + 30)
+    except httpx.HTTPError as exc:
+        raise AgentError(f"{failed}: farmd could not be reached ({type(exc).__name__})") from None
+    try:
+        body = res.json()
+    except ValueError:
+        body = {}
+    if res.status_code != 200 or not isinstance(body, dict) or not isinstance(body.get("design_page"), dict):
+        why = body.get("error") if isinstance(body, dict) else None
+        raise AgentError(f"{failed}: {why or f'farmd answered {res.status_code}'}")
+    return body["design_page"]
 
 
 def _design_claude_reply_validator(parsed):
