@@ -2341,7 +2341,8 @@ def _force_stop_agent(session: str, pid: int | None) -> None:
             continue
         if not isinstance(by, dict) and session != AGENT_SESSION:
             continue  # an unattributed turn is the web agent's to fail
-        project_agent_inbox.fail(turn["projectId"], turn["turnId"], DRAIN_KILLED_ERROR)
+        # HZ-1057: an agent stopped for a deploy is an agent that is not running.
+        project_agent_inbox.fail(turn["projectId"], turn["turnId"], project_agent_inbox.AGENT_NOT_RUNNING, DRAIN_KILLED_ERROR)
         print(f"farmd: turn {turn['turnId']} failed — the agent was stopped mid-turn for a deploy", flush=True)
 
 

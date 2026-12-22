@@ -252,11 +252,13 @@ def finish(
     )
 
 
-def fail(project_id: int, turn_id: str, code: str) -> None:
-    """Stores the turn as failed with one of CAUSES and its fixed text."""
+def fail(project_id: int, turn_id: str, code: str, text: str | None = None) -> None:
+    """Stores the turn as failed with one of CAUSES and its fixed text. A
+    caller may pass its own fixed sentence as `text` (farmd's deploy drain),
+    never exception text."""
     if code not in CAUSE_TEXT:
         raise ValueError(f"unknown turn cause {code!r}")
-    _update(project_id, turn_id, status="failed", errorCode=code, error=CAUSE_TEXT[code])
+    _update(project_id, turn_id, status="failed", errorCode=code, error=CAUSE_TEXT[code] if text is None else text)
 
 
 def expire_stale() -> int:
