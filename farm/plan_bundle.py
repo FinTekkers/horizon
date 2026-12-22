@@ -50,6 +50,12 @@ _BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
 # screenshot branches, and the farm's own item branches (other items push,
 # merge and delete them). The default branch may only fast-forward (a merge).
 _CONCURRENT_REMOTE_PREFIXES = ("refs/pull/", "refs/heads/e2e-artifacts/", "refs/heads/horizon/")
+# Release tags a concurrent deploy creates on origin (HZ-1122): refs/tags/deploy-*
+# and refs/tags/v* (any v-name, e.g. very-anything, not just semver). Only a
+# tag that did not exist before the step is skipped, so this is a pattern, not
+# a prefix: a moved or deleted release tag must still fail the step. `^{}` is
+# the peeled line ls-remote prints for an annotated tag.
+_NEW_RELEASE_TAG = re.compile(r"^refs/tags/(deploy-|v)[^/^]+(\^\{\})?$")
 
 
 class Bundle(NamedTuple):
@@ -334,8 +340,8 @@ def _hub_changes(repo: str, branch: str, before: _HubState, after: _HubState) ->
     # The skip list. Local: branches other items' worktrees have checked out
     # (their own steps commit on them). Origin: those, the concurrent writers
     # in _CONCURRENT_REMOTE_PREFIXES, `HEAD` (it mirrors the default branch,
-    # checked below), and the default branch moving to a descendant (a merge).
-    # refs/remotes/* is never compared: every farm fetch moves it, and
+    # checked below), the default branch moving to a descendant (a merge), and
+    # a newly created release tag (_NEW_RELEASE_TAG). refs/remotes/* is never compared: every farm fetch moves it, and
     # ls-remote is what catches a push.
     skip = before.other_worktrees | after.other_worktrees
     lines = [f"HEAD moved {before.head[:9]} -> {after.head[:9]}"] if before.head != after.head else []
@@ -349,6 +355,8 @@ def _hub_changes(repo: str, branch: str, before: _HubState, after: _HubState) ->
     for ref in sorted(before.remote.keys() | after.remote.keys()):
         old, new = before.remote.get(ref), after.remote.get(ref)
         if old == new or ref == "HEAD" or ref in skip or ref.startswith(_CONCURRENT_REMOTE_PREFIXES):
+            continue
+        if old is None and _NEW_RELEASE_TAG.match(ref):
             continue
         if ref == f"refs/heads/{branch}" and old and new and _fast_forward(repo, branch, old, new):
             continue

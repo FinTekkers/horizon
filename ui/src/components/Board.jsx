@@ -18,7 +18,7 @@ import { DEFAULT_SHOW_FILTERS, activeChips, chipPatch, showState } from '../doma
 import { SORT_LABELS, isAtSubstep, isWaitingOnMe, narrowItems, planPool, sortByWait, waitText } from '../domain/narrowing'
 import { currentSubstep } from '../../../domain/js/substeps.js'
 import { PRIMARY_PERSONA_AGENT, personaFor } from '../domain/personas'
-import { itemStatus, stateLabel, isDependencyBlocked, isRuleBlocked, ruleBlockSummary, queuedToMerge } from '../domain/status'
+import { itemStatus, stateLabel, isDependencyBlocked, isRuleBlocked, ruleBlockSummary, queuedToMerge, checkCapacityHold } from '../domain/status'
 import { gateActionOf, gateActionBusy, elapsedText } from '../domain/gateAction'
 import { usualDurationHint } from '../domain/durationHint'
 import { deployQueueLabel } from '../domain/deployQueue'
@@ -192,6 +192,8 @@ function BoardCard({ item, projects, durationEstimates, deployBlock, viewerName,
           )}
         </div>
       )}
+      {/* HZ-1078: why farmd has not started the run, readable without hover. */}
+      {checkCapacityHold(item) && <div className="card__hold">{checkCapacityHold(item)}</div>}
       {deployQueueLabel(item) && <div className="card__deploy-queue">{deployQueueLabel(item)}</div>}
       {/* HZ-365: the first line of what's needed, as plain text; the link
           lands on the item page's banner, which holds the rest. */}

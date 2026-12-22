@@ -36,7 +36,7 @@ import * as store from './store.js'
 import { STEPS, requiredStepIndex, ACCEPT_GATE_INDEX, humanOnlyGateIndexes, gateStepIndexes, stepKeyAt } from '../../domain/js/lifecycle.js'
 import { ACTOR, redact } from './caretakerRules.js'
 import { CHECK_HEADLINE_PREFIX, capWords } from './checkHeadline.js'
-import { loadPolicy, REPEAT_SEND_BACK_RULE } from './caretaker.js'
+import { ARRIVAL_RUN_SQL, loadPolicy, REPEAT_SEND_BACK_RULE } from './caretaker.js'
 import { actOnAcceptGate, failInterruptedAcceptActions } from './caretakerAccept.js'
 import { itemAutopilotOff } from './caretakerItemOff.js'
 // HO-880: an imported item is read-only, so it is never acted on or pinged about.
@@ -78,8 +78,7 @@ const FAILED_RUNS_STOP = 2
 const actionableEvalSql = (gates) => `p.autopilot = 'on' AND p.enabled = 1 AND c.mode = 'on'
      AND c.gate_index IN (${gates.join(',')}) AND w.cursor = c.gate_index
      AND w.abandoned_at IS NULL AND ${notImportedSql('w')}
-     AND c.arrival_run_id = COALESCE((SELECT MAX(s.id) FROM step_run s WHERE s.item_id = w.id
-           AND s.step_index = w.cursor - 1 AND s.substep_id IS NULL AND s.status = 'done'), 0)
+     AND c.arrival_run_id = ${ARRIVAL_RUN_SQL}
      AND NOT EXISTS (SELECT 1 FROM caretaker_action a WHERE a.eval_id = c.id)
      AND NOT EXISTS (SELECT 1 FROM project_event pe WHERE pe.project_id = p.id AND pe.kind = 'autopilot'
            AND pe.new_value <> 'on' AND pe.created_at >= c.created_at)`
@@ -157,8 +156,7 @@ const selectHelpCandidates = db.prepare(`
      AND c.gate_index IN (${HELP_GATES.join(',')}) AND w.cursor = c.gate_index AND w.abandoned_at IS NULL
      AND ${notImportedSql('w')}
      AND w.autopilot_off = 0
-     AND c.arrival_run_id = COALESCE((SELECT MAX(s.id) FROM step_run s WHERE s.item_id = w.id
-           AND s.step_index = w.cursor - 1 AND s.substep_id IS NULL AND s.status = 'done'), 0)
+     AND c.arrival_run_id = ${ARRIVAL_RUN_SQL}
    ORDER BY c.id`)
 
 // One 'needs_human' ping per caretaker_eval row, i.e. per gate arrival: the

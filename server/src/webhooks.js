@@ -20,11 +20,15 @@ import { ghHeaders } from './backends/github.js'
 import { isTenantRepo, tokenForRepo } from './tenantTokens.js'
 
 // Sorted, so a hook's events compare as a set by joining.
-export const HOOK_EVENTS = ['issue_comment', 'issues', 'pull_request', 'release', 'repository']
-// HZ-425: the set before `repository` was added. Such a hook still delivers
-// everything else, so it reads as ok (reason legacy_events), and Fix webhook
-// PATCHes it to HOOK_EVENTS. Until then the poll re-reads the default branch.
-export const LEGACY_HOOK_EVENTS = ['issue_comment', 'issues', 'pull_request', 'release']
+export const HOOK_EVENTS = ['issue_comment', 'issues', 'pull_request', 'pull_request_review', 'release', 'repository']
+// Older sets, newest first: HZ-1048's before `pull_request_review`, and
+// HZ-425's before `repository`. Such a hook still delivers everything else, so
+// it reads as ok (reason legacy_events), and Fix webhook PATCHes it to
+// HOOK_EVENTS. Until then the poll re-reads reviews and the default branch.
+export const LEGACY_HOOK_EVENT_SETS = [
+  ['issue_comment', 'issues', 'pull_request', 'release', 'repository'],
+  ['issue_comment', 'issues', 'pull_request', 'release'],
+]
 
 // Paths a Horizon webhook lives at: bare, and under nginx's /horizon/ prefix.
 const HOOK_PATHS = new Set(['/api/webhooks/github', '/horizon/api/webhooks/github'])
@@ -107,7 +111,7 @@ async function classify(repo) {
   const ours = hooks.filter((h) => h?.config?.url === webhookUrl()).sort((a, b) => a.id - b.id)
   const good = ours.find((h) => matches(h, HOOK_EVENTS))
   if (good) return { result: status('ok', lastCode(good)) }
-  const legacy = ours.find((h) => matches(h, LEGACY_HOOK_EVENTS))
+  const legacy = ours.find((h) => LEGACY_HOOK_EVENT_SETS.some((events) => matches(h, events)))
   if (legacy) return { result: status('ok', lastCode(legacy), 'legacy_events'), hookId: legacy.id }
   if (ours.length) return { result: status('mismatched', lastCode(ours[0])), hookId: ours[0].id }
   const foreign = hooks.find((h) => h && isForeignHorizonHook(h))

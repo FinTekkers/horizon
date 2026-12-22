@@ -79,6 +79,22 @@ export function verdictText(lines) {
   return lines.join('\n').replace(/\*\*([^*\n]+?)[.:!]\*\*/g, '**$1**')
 }
 
+// HZ-1077: a trivial-lane rule names its lane; an item on no lane, or a rule
+// with none, never matches (fail closed).
+const onLane = (rule, facts) => typeof rule.lane === 'string' && facts.lane === rule.lane
+const hasMarker = (text, markers) => (markers || []).some((m) => text.includes(m))
+// True when a review the lane ran has a block marker in its verdict, or a
+// summary naming a blocking finding (the trivial plan agent reports one only
+// in its summary).
+const reviewRaisedBlocker = (rule, facts) =>
+  (facts.reviews || []).some((review) => {
+    const summary = String(review.summary || '').toLowerCase()
+    return (
+      hasMarker(verdictText(section(review.artifact, rule.section)), rule.blockMarkers) ||
+      (rule.summaryMarkers || []).some((m) => summary.includes(m.toLowerCase()))
+    )
+  })
+
 export const EVALUATORS = {
   'any.operator_decide': (rule, facts) => {
     const [line] = operatorDecideLines(rule, facts.artifact)
@@ -123,12 +139,47 @@ export const EVALUATORS = {
     const marker = rule.markers.find((m) => verdict.includes(m))
     return marker ? { reason: `PM said ${marker.replace(/\*\*/g, '')}` } : null
   },
+  // HZ-1077: the trivial lane has no PM summary, so its own QA review (the
+  // source artifact) decides. Its findings are the comment.
+  'g10.trivial.send_back': (rule, facts) => {
+    if (!onLane(rule, facts)) return null
+    const verdict = verdictText(section(facts.artifact, rule.section))
+    const marker = rule.markers.find((m) => verdict.includes(m))
+    if (!marker) return null
+    const findings = rule.commentSections.flatMap((heading) => {
+      const lines = section(facts.artifact, heading)
+      return lines.length ? [heading, ...lines] : []
+    })
+    return {
+      reason: `trivial lane: QA said ${marker.replace(/\*\*/g, '')}`,
+      comment: (findings.length ? findings : section(facts.artifact, rule.section)).join('\n') || null,
+    }
+  },
+  // Only a clear pass, with no blocker in any review the lane ran, approves.
+  'g10.trivial.approve': (rule, facts) => {
+    if (!onLane(rule, facts)) return null
+    const verdict = verdictText(section(facts.artifact, rule.section))
+    if (!hasMarker(verdict, rule.markers) || hasMarker(verdict, rule.unclear)) return null
+    return reviewRaisedBlocker(rule, facts) ? null : { reason: 'trivial lane: QA passed' }
+  },
+  // Anything else on the lane: the owner looks, with the gap named.
+  'g10.trivial.ping': (rule, facts) => {
+    if (!onLane(rule, facts)) return null
+    if (!String(facts.artifact || '').trim()) return { reason: 'trivial lane: QA review missing' }
+    const verdict = verdictText(section(facts.artifact, rule.section))
+    if (hasMarker(verdict, rule.unclear)) return { reason: 'trivial lane: QA passed with conditions' }
+    if (!hasMarker(verdict, rule.markers)) return { reason: 'trivial lane: QA verdict unreadable' }
+    return { reason: 'trivial lane: QA passed, but a review raised a blocker' }
+  },
   // Advisory only (the "would …" event). What the caretaker DOES at gate 13 is
   // decideAcceptGate() in caretakerAccept.js — keep the two in step.
   'g13.wait': (rule, facts) => {
     const kind = rule.kinds.find((k) => (facts.runningKinds || []).includes(k))
     return kind ? { reason: `a ${kind} run is in progress` } : null
   },
+  // HZ-1048: decideAcceptGate's wait on a GitHub request for changes.
+  'g13.pr_changes_requested': (rule, facts) =>
+    facts.prReview === rule.prReview ? { reason: 'a reviewer requested changes on GitHub' } : null,
   'g13.conflicts': (rule, facts) =>
     facts.mergeable === rule.mergeable ? { reason: 'the PR does not merge cleanly' } : null,
   'g13.approve': (rule, facts) =>

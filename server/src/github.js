@@ -11,7 +11,7 @@ import * as store from './store.js'
 import { getToken, getSetting, setSetting } from './settings.js'
 import { isTenantRepo, tokenForRepo } from './tenantTokens.js'
 import { POLL_INTERVAL_MS, UI_URL } from './config.js'
-import { ACCEPT_GATE_INDEX } from '../../domain/js/lifecycle.js'
+import { ACCEPT_GATE_INDEX, IMPLEMENT_STEP_INDEX, isAbandoned, isClosed } from '../../domain/js/lifecycle.js'
 import { PRIORITY } from '../../domain/js/priorities.js'
 import { PRIORITY_LABEL_RE, priorityLabelName } from './priorityLabels.js'
 import { kindLabelName } from './kindLabels.js'
@@ -20,6 +20,7 @@ import { UI_LABEL } from './uiLabel.js'
 import { spliceIssueBody } from './caretakerRulingRules.js'
 import { msOf } from './sqlTime.js'
 import { SCREENSHOT_DIR } from './backends/artifact.js'
+import { isImportedItem } from './importedItem.js'
 // HO-878: the pure screenshot rules both artifact backends share — moved, unchanged.
 import { artifactPruneReason, isScreenshotResults, promotionEntries } from './backends/artifactRules.js'
 // HO-875: the body format and comment footer the sl adapter shares — moved, unchanged.
@@ -1574,11 +1575,20 @@ export function setPrMergedListener(fn) {
   prMergedListener = fn
 }
 
+// HZ-1048: an item at any step is looked up. Before Accept the code, a merge
+// only records merged_at and one event (store.recordMergedOnGithub) — the
+// cursor and any running step are left alone, and the gate is approved here
+// once the item reaches it. A PR closed unmerged before the gate changes
+// nothing.
 export function handlePrStateChange(repoFullName, prNumber, { merged, state }, log) {
-  const item = db
-    .prepare('SELECT id, cursor FROM work_item WHERE repo = ? AND pr = ?')
-    .get(repoFullName, prNumber)
-  if (!item || item.cursor !== ACCEPT_GATE_INDEX) return false
+  const item = store.itemByPr(repoFullName, prNumber)
+  if (!item) return false
+  if (item.cursor !== ACCEPT_GATE_INDEX) {
+    if (!merged || isClosed(item) || isAbandoned(item)) return false
+    const recorded = store.recordMergedOnGithub(item.id, prNumber)
+    if (recorded) log?.info(`PR #${prNumber} merged on GitHub before Accept the code — recorded for ${item.id}`)
+    return recorded
+  }
   if (merged) {
     log?.info(`PR #${prNumber} merged on GitHub — accepting the code for ${item.id}`)
     const accepted = !store.approveGateFromGithub(item.id).error
@@ -1608,11 +1618,31 @@ export function handlePrStateChange(repoFullName, prNumber, { merged, state }, l
 // Surface mergeability so the accept gate can offer a one-click
 // conflict-resolution rework (GitHub computes it async; null = unknown).
 // Returns the flag written: 1 mergeable, 0 conflicted, null unknown.
+// HZ-1048: the first 0 after the PR last merged writes one event, noted in
+// pr_conflict_noted_at; a 1 clears the note. A null (GitHub still computing)
+// changes neither, so 0 → null → 0 after a default-branch move adds nothing.
 export function recordPrMergeable(itemId, pr) {
   const flag = pr.merged || pr.state === 'closed' || pr.mergeable == null ? null : pr.mergeable ? 1 : 0
-  const row = db.prepare('SELECT pr_mergeable FROM work_item WHERE id = ?').get(itemId)
-  if (row && (row.pr_mergeable ?? null) !== flag) {
-    db.prepare("UPDATE work_item SET pr_mergeable = ?, updated_at = datetime('now') WHERE id = ?").run(flag, itemId)
+  const row = db.prepare('SELECT repo, pr, pr_mergeable, pr_conflict_noted_at FROM work_item WHERE id = ?').get(itemId)
+  if (!row) return flag
+  const noteConflict = flag === 0 && row.pr_conflict_noted_at == null && !isImportedItem(itemId)
+  const clearNote = flag === 1 && row.pr_conflict_noted_at != null
+  if ((row.pr_mergeable ?? null) !== flag || noteConflict || clearNote) {
+    db.transaction(() => {
+      db.prepare(
+        `UPDATE work_item SET pr_mergeable = ?,
+           pr_conflict_noted_at = CASE WHEN ? THEN datetime('now') WHEN ? THEN NULL ELSE pr_conflict_noted_at END,
+           updated_at = datetime('now') WHERE id = ?`,
+      ).run(flag, noteConflict ? 1 : 0, clearNote ? 1 : 0, itemId)
+      if (noteConflict) {
+        store.addEvent(itemId, {
+          who: 'Horizon',
+          text: `PR #${pr.number ?? row.pr} no longer merges into ${defaultBranchOf(row.repo)}`,
+          color: '#DFA200',
+          initials: 'HZ',
+        })
+      }
+    })()
     store.notifyChange()
   }
   return flag
@@ -1626,6 +1656,65 @@ export async function refreshPrMergeable(itemId, repo, prNumber) {
   const res = await gh(`/repos/${repo}/pulls/${prNumber}`)
   if (!res.ok) throw new Error(`GitHub returned ${res.status} for PR #${prNumber}`)
   return recordPrMergeable(itemId, await res.json())
+}
+
+// ---- PR reviews (HZ-1048) ----
+// A review on GitHub is recorded on the item (store.recordPrReview) and shown
+// on its page; Autopilot waits on a request for changes. The review list is
+// the source of truth: the webhook only triggers a re-read, so a late or
+// repeated delivery can never set an old state.
+
+const DECIDING_REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'])
+
+// Whether review `a` was submitted after `b`: by submitted_at, then id.
+function reviewIsNewer(a, b) {
+  const at = (r) => (typeof r.submitted_at === 'string' ? r.submitted_at : '')
+  if (at(a) !== at(b)) return at(a) > at(b)
+  return (Number(a.id) || 0) > (Number(b.id) || 0)
+}
+
+// Pure: the decision a PR's reviews add up to, { state, by, reviewId, at }.
+// Reviews by a Bot or by our own token's login are ignored (isOwnComment's
+// rules), and so are COMMENTED and PENDING ones. Each reviewer's newest
+// APPROVED, CHANGES_REQUESTED or DISMISSED review counts: any request for
+// changes wins, then any approval, else state null. A dismissed review keeps
+// its id and time on GitHub, with its state turned to DISMISSED. The named
+// review is the newest of the winning kind.
+export function prReviewDecision(reviews, { ourLogin = null } = {}) {
+  const newest = new Map()
+  for (const review of Array.isArray(reviews) ? reviews : []) {
+    const login = review?.user?.login
+    if (typeof login !== 'string' || !login || review.user.type === 'Bot' || (ourLogin && login === ourLogin)) continue
+    if (!DECIDING_REVIEW_STATES.has(review.state)) continue
+    const seen = newest.get(login)
+    if (!seen || reviewIsNewer(review, seen)) newest.set(login, review)
+  }
+  const newestOf = (state) =>
+    [...newest.values()].filter((r) => r.state === state).reduce((best, r) => (!best || reviewIsNewer(r, best) ? r : best), null)
+  const winner = newestOf('CHANGES_REQUESTED') ?? newestOf('APPROVED')
+  if (!winner) return { state: null, by: null, reviewId: null, at: null }
+  return {
+    state: winner.state === 'CHANGES_REQUESTED' ? 'changes_requested' : 'approved',
+    by: winner.user.login,
+    reviewId: Number.isInteger(winner.id) ? winner.id : null,
+    at: typeof winner.submitted_at === 'string' ? winner.submitted_at : null,
+  }
+}
+
+// One conditional read of the PR's reviews, recorded on the item. A 304
+// writes nothing. Resolves whether the item changed; throws on any other
+// non-OK reply, naming the status only (never the token).
+export async function refreshPrReviews(itemId, repo, prNumber) {
+  const key = `reviews:${repo}#${prNumber}`
+  const etag = getCursor.get(key)?.etag
+  const res = await gh(`/repos/${repo}/pulls/${prNumber}/reviews?per_page=100`, etag ? { headers: { 'If-None-Match': etag } } : {})
+  if (res.status === 304) return false
+  if (!res.ok) throw new Error(`GitHub returned ${res.status} for PR #${prNumber} reviews`)
+  const reviews = await res.json().catch(() => null)
+  if (!Array.isArray(reviews)) throw new Error(`GitHub returned no review list for PR #${prNumber}`)
+  const changed = store.recordPrReview(itemId, prNumber, prReviewDecision(reviews, { ourLogin: getSetting('github_login') }))
+  setCursor.run(key, res.headers?.get?.('etag') ?? null)
+  return changed
 }
 
 // HZ-235: the PRs merged into main by `sha`, so a main move the poll noticed
@@ -1691,12 +1780,74 @@ async function pollPrStates(log) {
   for (const item of waiting) {
     try {
       const res = await gh(`/repos/${item.repo}/pulls/${item.pr}`)
-      if (!res.ok) continue
+      if (!res.ok) {
+        log?.warn(`could not read ${item.repo} PR #${item.pr}: GitHub returned ${res.status}`)
+        continue
+      }
       const pr = await res.json()
       if (handlePrStateChange(item.repo, item.pr, { merged: !!pr.merged, state: pr.state }, log)) changed++
       recordPrMergeable(item.id, pr)
     } catch {
       // transient; next poll retries
+    }
+  }
+  changed += await pollMergedBeforeGate(log)
+  changed += await pollPrReviews(log)
+  return changed
+}
+
+// HZ-1048: open GitHub items with a PR from implement up to (not including)
+// Accept the code, and through it, for the two passes below.
+const selectPrItems = db.prepare(`
+  SELECT id, repo, pr FROM work_item
+   WHERE pr IS NOT NULL AND repo IS NOT NULL AND backend = 'github' AND abandoned_at IS NULL
+     AND cursor >= ? AND cursor <= ?
+   ORDER BY repo, id`)
+
+// HZ-1048: a PR merged on GitHub before its item reached Accept the code. One
+// conditional read of the repo's recently closed PRs per tick, and only for a
+// repo with such an item — never one read per PR. A 304 writes nothing. Each
+// merged PR that is such an item's goes through handlePrStateChange. A merge
+// that drops off the 50 between ticks is still approved at the gate; only its
+// dependents wait longer.
+async function pollMergedBeforeGate(log) {
+  let changed = 0
+  const byRepo = new Map()
+  for (const item of selectPrItems.all(IMPLEMENT_STEP_INDEX, ACCEPT_GATE_INDEX - 1)) {
+    if (!byRepo.has(item.repo)) byRepo.set(item.repo, new Set())
+    byRepo.get(item.repo).add(item.pr)
+  }
+  for (const [repo, prs] of byRepo) {
+    const key = `closed-prs:${repo}`
+    try {
+      const etag = getCursor.get(key)?.etag
+      const res = await gh(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`, etag ? { headers: { 'If-None-Match': etag } } : {})
+      if (res.status === 304) continue
+      if (!res.ok) throw new Error(`GitHub returned ${res.status}`)
+      const closed = await res.json().catch(() => null)
+      if (!Array.isArray(closed)) throw new Error('GitHub returned no PR list')
+      for (const pr of closed) {
+        if (!pr?.merged_at || !prs.has(pr.number)) continue
+        if (handlePrStateChange(repo, pr.number, { merged: true, state: 'closed' }, log)) changed++
+      }
+      setCursor.run(key, res.headers?.get?.('etag') ?? null)
+    } catch (err) {
+      log?.warn(`could not read closed PRs on ${repo}: ${err.message}`)
+    }
+  }
+  return changed
+}
+
+// HZ-1048: one conditional reviews read per open GitHub item with a PR from
+// implement through Accept the code. A failed read is logged and skipped; the
+// next tick retries.
+async function pollPrReviews(log) {
+  let changed = 0
+  for (const item of selectPrItems.all(IMPLEMENT_STEP_INDEX, ACCEPT_GATE_INDEX)) {
+    try {
+      if (await refreshPrReviews(item.id, item.repo, item.pr)) changed++
+    } catch (err) {
+      log?.warn(`could not read reviews on ${item.repo} PR #${item.pr}: ${err.message}`)
     }
   }
   return changed

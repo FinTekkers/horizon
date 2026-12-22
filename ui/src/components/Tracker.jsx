@@ -29,7 +29,7 @@ import { AGENTS, stepAgentToken } from '../domain/agentTokens'
 import { PHASE_ACCENT, PHASE_ACCENT_BG, priorityColor } from '../domain/lifecycle'
 import { choiceLabel } from '../../../domain/js/providers.js'
 import { PERSONAS, PERSONA_AGENT_ROLES, PRIMARY_PERSONA_AGENT, offeredPersonas, personaFor, personaId } from '../domain/personas'
-import { itemStatus, isDependencyBlocked, ruleBlockSummary, queuedToMerge } from '../domain/status'
+import { itemStatus, isDependencyBlocked, ruleBlockSummary, queuedToMerge, queuedLabel } from '../domain/status'
 import { pauseReason } from '../domain/pauseReason'
 import { holdFor } from '../domain/hold'
 import { gateActionOf } from '../domain/gateAction'
@@ -698,7 +698,7 @@ function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerNam
             style={{ color: queued ? 'var(--muted)' : ranAhead?.failed ? 'var(--danger-ink)' : STEP_META_COLOR[status] || 'var(--muted)' }}
           >
             {queued
-              ? 'Queued'
+              ? queuedLabel(item.activeRun)
               : mergeQueued
                 ? 'Queued to merge'
                 : ranAhead
@@ -975,6 +975,13 @@ function Step({ item, stepOutputs, outputsSettled, index, deployBlock, viewerNam
           {/* HZ-509: the latest publish's changed, new and removed shots, each
               approvable — informational; the gate's own Approve is unchanged. */}
           {status === 'awaiting' && st.label === 'Accept the code' && item.repo && <ScreenshotPanel item={item} />}
+          {/* HZ-1048: a reviewer asked for changes on GitHub. It disables
+              nothing — only Autopilot waits on it. */}
+          {status === 'awaiting' && st.label === 'Accept the code' && item.pr != null && item.pr_review?.state === 'changes_requested' && (
+            <div className="step-card__conflict step-card__conflict--review">
+              <CircleAlertIcon size={14} />@{item.pr_review.by} requested changes on GitHub.
+            </div>
+          )}
           {status === 'awaiting' && (
             <div className="step-card__actions">
               {item.pr != null && st.label === 'Accept the code' && (
@@ -1545,6 +1552,40 @@ function AutopilotOffNote({ item, backend }) {
 // HZ-547: "From Plan VS-110 · 6 of 13 done" — the Plan (or Task) that filed
 // this item and its progress, as the server summed it (planProgress). Opens
 // the board filtered to that Plan.
+// HZ-1048: the GitHub review decision on the item's PR (item.pr_review), as a
+// badge beside the PR link. None, or every review dismissed, shows nothing.
+function prReviewWhen(at) {
+  const date = at ? new Date(at) : null
+  return date && !Number.isNaN(date.getTime())
+    ? ` on ${date.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+    : ''
+}
+
+function PrReviewBadge({ review }) {
+  if (review?.state === 'approved') {
+    return (
+      <span className="status-pill status-pill--gh-approved" title={`@${review.by} approved${prReviewWhen(review.at)}`}>
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+          <path d="M3 8.5l3.2 3L13 4.5" />
+        </svg>
+        Approved on GitHub
+      </span>
+    )
+  }
+  if (review?.state === 'changes_requested') {
+    return (
+      <span className="status-pill status-pill--gh-changes" title={`@${review.by} requested changes${prReviewWhen(review.at)}`}>
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="M8 3v6" />
+          <circle cx="8" cy="12.5" r="0.6" fill="currentColor" />
+        </svg>
+        Changes requested on GitHub
+      </span>
+    )
+  }
+  return null
+}
+
 function FromPlanPill({ planId, planProgress, onOpenPlan }) {
   const progress = planProgress.find((p) => p.id === planId)
   return (
@@ -1713,6 +1754,7 @@ export default function Tracker({ item, projects, knownItemIds = null, deployBlo
                   PR #{item.pr}
                 </a>
               )}
+              {item.pr != null && <PrReviewBadge review={item.pr_review} />}
               {item.release_tag && item.release_url && (
                 <a className="tracker__issue" href={item.release_url} target="_blank" rel="noopener noreferrer">
                   <LinkIcon size={13} />

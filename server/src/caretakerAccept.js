@@ -47,6 +47,12 @@
 // HZ-731: an open blocking ask is a wait, not a stop, so the pass presses
 // Accept on the next tick after the ask is filed or dismissed.
 //
+// HZ-1075: the one exception to "never retried": a pre-merge run that its
+// own Accept started and a server restart cut off (the deploy drain's
+// interrupt, or the boot sweep of an orphaned row) is pressed again, once per
+// cut-off run. The claim row is re-armed rather than added, so the UNIQUE key
+// still holds.
+//
 // HO-877: an sl item is a candidate by its pinned diff (work_item.diff_id)
 // instead of a PR. It is accepted once its diff's recorded review status
 // (work_item.diff_status) is Accepted, and waits otherwise. While it waits the
@@ -57,6 +63,7 @@
 
 import { db } from './db.js'
 import * as store from './store.js'
+import { DEPLOY_INTERRUPTED_REASON, RESTART_INTERRUPTED_REASON } from './store.js'
 import { STEPS, ACCEPT_GATE_INDEX, stepKeyAt } from '../../domain/js/lifecycle.js'
 import { redact } from './caretakerRules.js'
 import { isDeployBlocked } from './deployDrain.js'
@@ -85,7 +92,7 @@ export const ACCEPT_STOP_TEXT = {
 // the same key caretaker.js judges an arrival by. Oldest arrival first, so
 // items are accepted in the order they reached the gate.
 const selectCandidates = db.prepare(`
-  SELECT w.id AS item_id, w.project_id, w.repo, w.pr, w.pr_mergeable, w.diff_id, w.diff_status, w.forwarded_review_run_id, p.name AS project_name,
+  SELECT w.id AS item_id, w.project_id, w.repo, w.pr, w.pr_mergeable, w.pr_review_state, w.diff_id, w.diff_status, w.forwarded_review_run_id, p.name AS project_name,
          COALESCE((SELECT MAX(s.id) FROM step_run s WHERE s.item_id = w.id
                AND s.step_index = w.cursor - 1 AND s.substep_id IS NULL AND s.status = 'done'), 0) AS arrival_run_id
     FROM work_item w JOIN project p ON p.id = w.project_id
@@ -102,8 +109,8 @@ const selectEscalated = db.prepare(`
     FROM gate_action g JOIN work_item w ON w.id = g.item_id JOIN project p ON p.id = w.project_id
    WHERE g.kind = 'resolve' AND g.state = 'escalated' AND p.autopilot = 'on' AND p.enabled = 1
      AND w.abandoned_at IS NULL AND w.cursor <> ${ACCEPT_GATE_INDEX} AND w.autopilot_off = 0`)
-const selectGateActions = db.prepare('SELECT kind, state, epoch, reason FROM gate_action WHERE item_id = ?')
-const selectClaims = db.prepare('SELECT action, outcome FROM caretaker_accept_action WHERE item_id = ? AND arrival_run_id = ?')
+const selectGateActions = db.prepare('SELECT kind, state, epoch, reason, finished_at FROM gate_action WHERE item_id = ?')
+const selectClaims = db.prepare('SELECT action, outcome, acted_at_ms FROM caretaker_accept_action WHERE item_id = ? AND arrival_run_id = ?')
 const selectMode = db.prepare('SELECT autopilot FROM project WHERE id = ?')
 // One caretaker Accept in flight per project: its own pending claim, or any
 // running pre-merge in the project, human-started included.
@@ -120,6 +127,10 @@ const insertClaim = db.prepare(`
   INSERT INTO caretaker_accept_action (project_id, item_id, arrival_run_id, action, outcome, acted_at_ms)
   VALUES (?, ?, ?, ?, 'pending', ?)`)
 const finishClaim = db.prepare('UPDATE caretaker_accept_action SET outcome = ?, result = ?, error = ? WHERE id = ?')
+// HZ-1075: re-arms the arrival's settled Accept claim for a second press.
+const rearmAcceptClaim = db.prepare(`
+  UPDATE caretaker_accept_action SET outcome = 'pending', result = NULL, error = NULL, acted_at_ms = ?
+   WHERE item_id = ? AND arrival_run_id = ? AND action = 'accept' AND outcome <> 'pending' RETURNING id`)
 const selectRowState = db.prepare('SELECT state, epoch FROM gate_action WHERE item_id = ? AND kind = ?')
 // The owner was asked about this arrival (caretaker.js judged it 'ping_human'
 // while 'on', which caretakerActor.js pings): the caretaker leaves it to them.
@@ -156,6 +167,8 @@ const epochRun = (epoch) => Number(String(epoch ?? '').split(':')[1]) || 0
 const reviewPassed = (row) => passedReview(row.arrival_run_id, row.forwarded_review_run_id)
 export const MERGEABLE_UNKNOWN = 'GitHub has not reported whether the PR merges'
 export const DIFF_NOT_ACCEPTED = 'the diff is not Accepted yet'
+// HZ-1075: a pre-merge row a server restart ended.
+const RESTART_REASONS = [DEPLOY_INTERRUPTED_REASON, RESTART_INTERRUPTED_REASON]
 // app.js records an sl refusal as `<code>: <reason>` on a blocked premerge row.
 const isWaitRefusal = (row) => row?.state === 'blocked' && WAIT_REFUSALS.some((code) => String(row.reason ?? '').startsWith(`${code}:`))
 
@@ -165,32 +178,48 @@ export function gatherAcceptFacts(row) {
   const current = (kind) => rows.find((r) => r.kind === kind && epochRun(r.epoch) >= row.arrival_run_id) ?? null
   const claims = selectClaims.all(row.item_id, row.arrival_run_id)
   const claim = (action) => claims.find((c) => c.action === action)?.outcome ?? null
+  const premerge = current('premerge')
+  const accept = claims.find((c) => c.action === 'accept')
   return {
     reviewPassed: reviewPassed(row),
     mergeable: row.pr_mergeable ?? null,
     // HO-877: an sl item's diff review status, or null for a PR item.
     diff: row.diff_id ? (row.diff_status ?? 'Unknown') : null,
     running: rows.some((r) => r.state === 'running'),
-    premerge: current('premerge')?.state ?? null,
+    premerge: premerge?.state ?? null,
+    // HZ-1075: this arrival's own Accept started the run a restart cut off,
+    // and it has not been pressed again since that run ended.
+    premergeCutByRestart:
+      premerge?.state === 'interrupted' &&
+      RESTART_REASONS.includes(premerge.reason) &&
+      accept != null &&
+      accept.outcome !== 'pending' &&
+      accept.acted_at_ms < Date.parse(premerge.finished_at),
     landRefusedForNow: row.diff_id ? isWaitRefusal(current('premerge')) : false,
     resolve: current('resolve')?.state ?? null,
     acceptClaim: claim('accept'),
     resolveClaim: claim('resolve'),
     blockingAsks: openBlockingAsks(row.item_id).length,
+    // HZ-1048: the GitHub review decision on the PR, or null.
+    prReview: row.pr_review_state ?? null,
   }
 }
 
 export const BLOCKING_ASK_WAIT = 'an open blocking ask needs the owner'
+// HZ-1048: a person asked for changes on GitHub. A human can still Accept.
+export const PR_CHANGES_REQUESTED_WAIT = 'a reviewer requested changes on GitHub'
 
 // Pure. First match wins. { kind: 'accept' | 'resolve' | 'wait' | 'stop', reason }
 export function decideAcceptGate(f) {
   if (f.blockingAsks > 0) return { kind: 'wait', reason: BLOCKING_ASK_WAIT }
   if (f.running) return { kind: 'wait', reason: 'a pre-merge or Resolve-conflicts run is in progress' }
+  if (f.prReview === 'changes_requested') return { kind: 'wait', reason: PR_CHANGES_REQUESTED_WAIT }
   // A forwarded failing review (or none on record) is a human's call.
   if (!f.reviewPassed) return { kind: 'wait', reason: 'the automated review did not pass' }
   // HO-877: an sl Accept refused because the diff (or gate) was not Accepted
   // yet blocked nothing; the diff rule below decides.
   const premerge = f.landRefusedForNow ? null : f.premerge
+  if (f.premergeCutByRestart) return { kind: 'accept', reason: 'its pre-merge checks were cut off by a server restart', again: true }
   if (premerge === 'blocked') return { kind: 'stop', reason: 'premerge_blocked' }
   if (['failed', 'timed_out', 'interrupted'].includes(premerge)) return { kind: 'stop', reason: 'premerge_failed' }
   if (premerge === 'merged') return { kind: 'wait', reason: 'the PR is already merged' }
@@ -300,12 +329,16 @@ function recordLimitHit(row, nowMs, owner, limit) {
 }
 
 // Claim, after re-reading the mode, in one transaction with its event.
-function claim(row, action, eventText, nowMs) {
+// again (HZ-1075) re-arms the arrival's Accept claim instead of adding one.
+function claim(row, action, eventText, nowMs, { again = false } = {}) {
   return db.transaction(() => {
     if (selectMode.get(row.project_id)?.autopilot !== 'on') return null
     if (itemAutopilotOff(row.item_id)) return null
     if (action === 'accept' && selectAcceptInFlight.get(row.project_id, row.project_id)) return null
-    const id = insertClaim.run(row.project_id, row.item_id, row.arrival_run_id, action, nowMs).lastInsertRowid
+    const id = again
+      ? rearmAcceptClaim.get(nowMs, row.item_id, row.arrival_run_id)?.id
+      : insertClaim.run(row.project_id, row.item_id, row.arrival_run_id, action, nowMs).lastInsertRowid
+    if (id == null) return null
     insertEvent.run(row.item_id, eventText)
     return id
   })()
@@ -403,7 +436,8 @@ export function actOnAcceptGate({ gateActions, actor, log, now = Date.now, owner
           continue
         }
         if (decision.kind === 'accept') {
-          const claimId = claim(row, 'accept', `caretaker pressed Accept (${decision.reason})`, nowMs)
+          const text = decision.again ? `caretaker pressed Accept again (${decision.reason})` : `caretaker pressed Accept (${decision.reason})`
+          const claimId = claim(row, 'accept', text, nowMs, { again: decision.again })
           if (claimId === null) continue
           changed = true
           counts.accepted++

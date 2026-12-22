@@ -144,6 +144,35 @@ const deps = {
       },
       // HZ-1057: only the five known cause codes reach the body.
       agent_turn_causes: { agent_not_running: 3, snapshot_timeout: 4, model_error: 2, invalid_reply: 1, no_reply: 1, [SECRET]: 9 },
+      // HZ-1058: counts and fixed codes reach the body, never a reply's text.
+      agent_replies: {
+        count: 3,
+        last_at: '2026-10-23T09:05:00Z',
+        updated_at: '2026-10-23T09:06:00Z',
+        window_days: 7,
+        turns: { web: 10, whatsapp: 4 },
+        invalid: 3,
+        failed: 1,
+        reply: SECRET,
+        events: [
+          { at: '2026-10-23T09:05:00Z', project: 'Horizon', channel: 'web', why: 'reply_missing', retry_why: 'not_json', outcome: 'turn_failed', text: SECRET },
+          { at: '2026-10-22T08:00:00Z', project: null, channel: 'whatsapp', why: 'empty', retry_why: null, outcome: 'retry_valid' },
+          { at: '2026-10-21T08:00:00Z', project: 'Horizon', channel: SECRET, why: 'empty', retry_why: null, outcome: 'retry_valid' },
+        ],
+      },
+      // HZ-1056: the agent's pid and any extra key must never reach the body.
+      agent: {
+        state: 'current',
+        pid: 4545,
+        commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6',
+        started_commit: SECRET,
+        deployed_commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6',
+        match: true,
+        whatsapp: { state: 'current', pid: 4546, commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6', started_commit: null, deployed_commit: '9715aeb3c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6', match: true, command: SECRET },
+        drain_started_at: null,
+        drain_limit_s: 600,
+        command: SECRET,
+      },
     }
   },
   farmConfigured: () => true,
@@ -175,6 +204,20 @@ const deps = {
       ['claude:claude-sonnet-5-5', '2026-10-23T09:10:00.000Z'],
       ['muse:muse-spark-1.3', SECRET],
     ]),
+  // HZ-1084: a red daily full run; its detail and any extra key stay out.
+  fullSuiteRuns: () => [
+    {
+      repo: 'FinTekkers/horizon',
+      outcome: 'fail',
+      mainSha: '1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec',
+      finishedAt: '2026-10-23 03:41:00',
+      seconds: 1500,
+      detail: SECRET,
+      failedSuites: ['e2e', 'pytest'],
+      lastGreen: { mainSha: '01c4d2a701c4d2a701c4d2a701c4d2a701c4d2a7', finishedAt: '2026-10-22 03:38:00' },
+      mergesSinceGreen: [{ sha: '1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec', subject: 'HZ-1047: Record tokens', diff: SECRET }],
+    },
+  ],
 }
 
 const get = (cookie) => app.inject({ method: 'GET', url: '/api/admin/farm-health', headers: { cookie } })
@@ -214,13 +257,23 @@ const SHAPE = {
   reason: null,
   collectedAt: null,
   farm: { status: null, since: null },
-  capacity: { agents: SLOT, express: SLOT, pm: SLOT, checks: SLOT },
+  capacity: { agents: SLOT, express: SLOT, pm: SLOT, checks: [...SLOT, 'unthrottled24h'] },
   waitingCount: null,
   running: [ROW],
   waiting: [ROW],
   checkHolders: [HOLDER],
   zombies: { count: null, parents: [['count', 'ppid']], at: null },
   agentTurnCauses: ['agent_not_running', 'invalid_reply', 'model_error', 'no_reply', 'snapshot_timeout'],
+  agentReplies: {
+    count: null,
+    lastAt: null,
+    updatedAt: null,
+    windowDays: null,
+    turns: ['web', 'whatsapp'],
+    invalid: null,
+    failed: null,
+    events: [['at', 'channel', 'outcome', 'project', 'retryWhy', 'why']],
+  },
   box: [
     'diskAvailBytes',
     'diskTotalBytes',
@@ -276,6 +329,29 @@ const SHAPE = {
   features: [['home', 'id', 'name', 'offState', 'process', 'reason', 'state', 'switch', 'whenOff']],
   // HZ-1023: a list of strings.
   provider: { notes: null },
+  // HZ-1056
+  agent: {
+    commit: null,
+    deployedCommit: null,
+    drainLimitS: null,
+    drainStartedAt: null,
+    match: null,
+    startedCommit: null,
+    state: null,
+    whatsapp: ['commit', 'deployedCommit', 'match', 'startedCommit', 'state'],
+  },
+  // HZ-1084
+  fullSuiteRuns: [
+    {
+      repo: null,
+      outcome: null,
+      mainSha: null,
+      finishedAt: null,
+      failedSuites: null,
+      lastGreen: ['finishedAt', 'mainSha'],
+      mergesSinceGreen: [['sha', 'subject']],
+    },
+  ],
 }
 
 // Walks the body against SHAPE: an object's keys must equal the allowlist
@@ -356,6 +432,20 @@ test("an admin's response holds only allowlisted keys, at every depth, and no pl
     at: '2026-10-23T09:00:00+00:00',
   })
   assert.deepEqual(body.agentTurnCauses, { agent_not_running: 3, snapshot_timeout: 4, model_error: 2, invalid_reply: 1, no_reply: 1 })
+  // HZ-1058: the agent's reply counts; a row with an unknown channel is dropped.
+  assert.deepEqual(body.agentReplies, {
+    count: 3,
+    lastAt: '2026-10-23T09:05:00Z',
+    updatedAt: '2026-10-23T09:06:00Z',
+    windowDays: 7,
+    turns: { web: 10, whatsapp: 4 },
+    invalid: 3,
+    failed: 1,
+    events: [
+      { at: '2026-10-23T09:05:00Z', project: 'Horizon', channel: 'web', why: 'reply_missing', retryWhy: 'not_json', outcome: 'turn_failed' },
+      { at: '2026-10-22T08:00:00Z', project: null, channel: 'whatsapp', why: 'empty', retryWhy: null, outcome: 'retry_valid' },
+    ],
+  })
   // HZ-802: an item not dispatched is listed with its reason, and is no alert.
   assert.deepEqual(body.notDispatched, [
     { itemId: 'HZ-4', title: 'Held task', step: 'Execute', kind: 'blocked_by', message: 'Blocked by HZ-5 (Rates)' },
@@ -520,6 +610,25 @@ test('a farmd that cannot be reached reads as not running, and the page goes red
   assert.equal(snapshot.reason, 'Farm is not running')
   assert.ok(!JSON.stringify(farmHealth.toPublic(snapshot)).includes(SECRET))
   assert.equal(farmHealth.toPublic(snapshot).zombies, null, 'no farmd, no zombie count')
+})
+
+// HZ-1058 metric 2: one more invalid reply in farmd's file is one more in the
+// body; a reading farmd could not make, or a malformed one, is null.
+test('agentReplies follows farmd: a new invalid reply shows, a malformed or missing reading is null', async () => {
+  const reading = (agentReplies) => async (path) => (path === '/farm/status' ? { status: 'running', agent_replies: agentReplies } : {})
+  const base = { count: 0, last_at: null, updated_at: '2026-10-23T09:00:00Z', window_days: 7, turns: { web: 1, whatsapp: 0 }, invalid: 0, failed: 0, events: [] }
+  const before = farmHealth.toPublic(await farmHealth.collectOnce({ ...deps, farmFetch: reading(base) })).agentReplies
+  assert.equal(before.count, 0)
+  const bumped = { ...base, count: 1, invalid: 1, last_at: '2026-10-23T09:01:00Z', turns: { web: 2, whatsapp: 0 } }
+  const after = farmHealth.toPublic(await farmHealth.collectOnce({ ...deps, farmFetch: reading(bumped) })).agentReplies
+  assert.deepEqual([after.count, after.invalid, after.lastAt], [1, 1, '2026-10-23T09:01:00Z'])
+  for (const bad of [null, { ...base, count: -1 }, { ...base, count: '1' }, { ...base, turns: null }, { ...base, last_at: 5 }]) {
+    assert.equal(farmHealth.toPublic(await farmHealth.collectOnce({ ...deps, farmFetch: reading(bad) })).agentReplies, null, JSON.stringify(bad))
+  }
+  const snapshot = await farmHealth.collectOnce({ ...deps, farmFetch: reading({ ...base, invalid: 4, failed: 2 }) })
+  assert.equal(snapshot.agentReplies.failed, 2)
+  assert.notEqual(snapshot.reason, 'Farm is not running')
+  assert.ok(!/repl/i.test(snapshot.reason || ''), 'the reply counts never set the overall state')
 })
 
 test('a failed horizon-farm launcher unit reads up while farmd reports running', async () => {
@@ -750,4 +859,24 @@ test('HZ-1057: agentTurnCausesOf keeps the five cause codes and drops any other 
   // An inherited key is not farmd's count.
   assert.equal(farmHealth.agentTurnCausesOf(Object.create(counts)), null)
   assert.equal(farmHealth.toPublic({}).agentTurnCauses, null, 'no farmd, no counts')
+})
+
+// ---- HZ-1078: check rounds that ran unthrottled ----
+
+// farmd's checks block with `unthrottled_24h` set, as /farm/status sends it.
+const withUnthrottled = (count) => ({
+  ...deps,
+  farmFetch: async (path, body, opts) => {
+    const raw = await deps.farmFetch(path, body, opts)
+    return path === '/farm/status' ? { ...raw, checks: { ...raw.checks, unthrottled_24h: count } } : raw
+  },
+})
+
+test('HZ-1078 metric 3: farmd unthrottled_24h reaches capacity.checks.unthrottled24h, and never sets the overall state', async () => {
+  const before = await farmHealth.collectOnce(deps)
+  for (const [count, expected] of [[3, 3], [0, 0], [null, null], ['3', null]]) {
+    const { body } = await bodyFor(withUnthrottled(count))
+    assert.equal(body.capacity.checks.unthrottled24h, expected, JSON.stringify(count))
+    assert.deepEqual([body.state, body.reason], [before.state, before.reason], 'deriveHealth is unchanged')
+  }
 })

@@ -347,6 +347,24 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_check_pass_lookup ON check_pass(repo, item_id, sha, finished_at);
 
+  -- HZ-1084: the daily full run of every suite on main (fullSuiteRun.js), one
+  -- row per run. outcome is NULL while it runs; failed_suites and merges (the
+  -- first-parent commits since the last green run, {sha, subject}) are JSON
+  -- arrays. No work_item reference: it belongs to the repo, not an item.
+  CREATE TABLE IF NOT EXISTS full_suite_run (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo          TEXT NOT NULL,
+    main_sha      TEXT NOT NULL,
+    started_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at   TEXT,
+    outcome       TEXT CHECK (outcome IN ('pass','fail','error')),
+    failed_suites TEXT NOT NULL DEFAULT '[]',
+    merges        TEXT NOT NULL DEFAULT '[]',
+    seconds       REAL,
+    detail        TEXT
+  );
+  CREATE INDEX IF NOT EXISTS full_suite_run_repo_started ON full_suite_run(repo, started_at DESC);
+
   -- HZ-327: one row per test per check run, from the JUnit XML the run's
   -- commands wrote (or one row per command that wrote none). tree_sha is the
   -- tree the run tested — "the same commit" for flake detection, since the
@@ -614,6 +632,19 @@ db.exec(`
 {
   const columns = new Set(db.prepare('PRAGMA table_info(work_item)').all().map((column) => column.name))
   for (const column of ['diff_status TEXT', 'diff_status_at TEXT']) {
+    if (!columns.has(column.split(' ')[0])) db.exec(`ALTER TABLE work_item ADD COLUMN ${column}`)
+  }
+}
+// HZ-1048: the GitHub review decision on the item's PR (store.recordPrReview,
+// from github.prReviewDecision): pr_review_state is 'approved',
+// 'changes_requested' or NULL (none, or all dismissed); by/id/at name the
+// review that set it. pr_conflict_noted_at is set when the PR is first seen
+// not merging and cleared when it merges again, so a 1 → 0 change writes one
+// event (github.recordPrMergeable). All cleared when implement opens a new PR.
+// Nullable, no index (read and written by primary key), no backfill.
+{
+  const columns = new Set(db.prepare('PRAGMA table_info(work_item)').all().map((column) => column.name))
+  for (const column of ['pr_review_state TEXT', 'pr_review_by TEXT', 'pr_review_id INTEGER', 'pr_review_at TEXT', 'pr_conflict_noted_at TEXT']) {
     if (!columns.has(column.split(' ')[0])) db.exec(`ALTER TABLE work_item ADD COLUMN ${column}`)
   }
 }
@@ -1882,6 +1913,13 @@ db.exec(`
 // before HZ-793, or a reply whose field was missing or malformed).
 if (!db.prepare('PRAGMA table_info(ask_review)').all().some((column) => column.name === 'contradiction_json')) {
   db.exec('ALTER TABLE ask_review ADD COLUMN contradiction_json TEXT')
+}
+
+// HZ-1105: while an awaiting review has no reviewer to run on and at least one
+// candidate is usage-limited, the earliest reset among them (ISO). NULL = not
+// waiting on a usage limit.
+if (!db.prepare('PRAGMA table_info(ask_review)').all().some((column) => column.name === 'wait_until')) {
+  db.exec('ALTER TABLE ask_review ADD COLUMN wait_until TEXT')
 }
 
 // HZ-729: the provider a project's asks are reviewed on. NULL = the box

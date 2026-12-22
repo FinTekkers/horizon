@@ -245,12 +245,31 @@ dispatched on):
 3. An unknown author, an unknown project setting, or no other declared
    provider: the review waits with a stated reason. It never guesses.
 
-**No fallback.** The reviewer runs on that provider's exact model
-(`defaultModel`, or the PM's Claude model). If that model is usage-limited
-(`model_limit`), or farmd answers 503 (the provider is not authenticated, or
-it hit a usage limit mid-call, which is also recorded on the ledger), the
-review stays `awaiting` with a `wait_reason`, and a later sweep tries again.
-It never falls back to the author's provider and never runs a chain.
+**Fallback to another non-author provider (HZ-1105).** The candidates are
+the target, then every other provider in `domain/providers.json`'s declared
+order, with the author's removed. Each runs on its exact model
+(`defaultModel`, or the PM's Claude model). A candidate whose model is
+usage-limited (`model_limit`) is skipped without a call, so no limited
+provider is called before its recorded reset. A farmd 503 (the provider is
+not authenticated, or it hit a usage limit mid-call, which is also recorded
+on the ledger) moves on to the next candidate. Each candidate is tried at
+most once per sweep. When none can run, the review stays `awaiting` with a
+`wait_reason`, and a later sweep (within 60s) tries again. If at least one
+candidate was usage-limited, `ask_review.wait_until` holds the earliest reset
+and `wait_reason` names that provider, even when another candidate waits for
+a different reason (for example, not authenticated). The board shows
+"Waiting for a reviewer until …". It never falls back to the author's
+provider: no self-review, even when the author's is the only provider free.
+Today only Claude and Muse are declared, so a Claude-written ask with Muse
+limited still waits; a third declared provider becomes a fallback with no
+code change.
+
+**Autopilot and an ask awaiting review.** A blocking ask whose review is
+`awaiting` with a `wait_until` still holds its gate, but Caretaker
+(`caretakerAsks.js`) writes one "awaiting review" event per arrival and pings
+nobody; the owner hears once the verdict lands. If the review goes back to
+waiting for another reason, that hold is released and the owner is pinged
+as for any other open blocking ask.
 
 **What the reviewer sees.** Only the ask draft, the project rules (the same
 ones agents receive; the server sends the DB-served overrides) and the

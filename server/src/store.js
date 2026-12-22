@@ -411,6 +411,40 @@ export function sweepGateActions({ bootedAt = BOOTED_AT, now = new Date() } = {}
   return moved
 }
 
+// HZ-1075: why a pre-merge row a restart orphaned ends. Its checks ran in the
+// old process: nothing left can record their result or merge the PR.
+export const RESTART_INTERRUPTED_REASON = 'server restarted while the checks ran'
+
+// HZ-1075: boot only. Ends every pre-merge row still running from before this
+// process started as `interrupted` at once, not when its lease runs out an
+// hour on, and says so on the item. The run_token is rotated, as
+// interruptGateActionsForDeploy does. Returns the item ids it moved.
+export function interruptOrphanedPremerge({ bootedAt = BOOTED_AT } = {}) {
+  const orphans = db
+    .prepare("SELECT item_id FROM gate_action WHERE kind = 'premerge' AND state = 'running' AND started_at < ?")
+    .all(bootedAt)
+  const end = db.prepare(
+    `UPDATE gate_action SET state = 'interrupted', reason = ?, finished_at = ?, run_token = ?
+      WHERE item_id = ? AND kind = 'premerge' AND state = 'running' AND started_at < ?`,
+  )
+  const at = new Date().toISOString()
+  const moved = db.transaction(() =>
+    orphans
+      .filter(({ item_id: itemId }) => end.run(RESTART_INTERRUPTED_REASON, at, `restart:${randomUUID()}`, itemId, bootedAt).changes > 0)
+      .map(({ item_id: itemId }) => {
+        addEvent(itemId, {
+          who: 'Horizon',
+          text: `pre-merge checks were stopped: ${RESTART_INTERRUPTED_REASON} — nothing was merged; click Accept again`,
+          color: '#9C333E',
+          initials: 'HZ',
+        })
+        return itemId
+      }),
+  )()
+  if (moved.length > 0) notify()
+  return moved
+}
+
 function gateActionView(row) {
   if (!row) return null
   return {
@@ -908,6 +942,83 @@ export function listRepos({ backend = null } = {}) {
 
 export function setScopeRepos(itemId, repos) {
   db.prepare('UPDATE work_item SET scope_repos_json = ? WHERE id = ?').run(JSON.stringify(repos), itemId)
+}
+
+// ---- HZ-1084: the daily full run (fullSuiteRun.js) ----
+
+export const FULL_SUITE_RUN_KEEP_DAYS = 90
+const jsonList = (text) => {
+  try {
+    const value = JSON.parse(text)
+    return Array.isArray(value) ? value : []
+  } catch {
+    return []
+  }
+}
+
+// startedAt: SQLite's UTC form (sqlTime); now when omitted.
+export function startFullSuiteRun({ repo, mainSha, startedAt = null }) {
+  return Number(
+    db
+      .prepare("INSERT INTO full_suite_run (repo, main_sha, started_at) VALUES (?, ?, COALESCE(?, datetime('now')))")
+      .run(repo, mainSha, startedAt).lastInsertRowid,
+  )
+}
+
+// A run that never started (no free slot, no map) leaves no row.
+export function discardFullSuiteRun(id) {
+  db.prepare('DELETE FROM full_suite_run WHERE id = ? AND outcome IS NULL').run(id)
+}
+
+// Closes a run, and drops runs older than FULL_SUITE_RUN_KEEP_DAYS.
+export function finishFullSuiteRun(id, { outcome, failedSuites = [], merges = [], seconds = null, detail = null }) {
+  db.prepare(
+    `UPDATE full_suite_run SET finished_at = datetime('now'), outcome = ?, failed_suites = ?, merges = ?, seconds = ?, detail = ?
+     WHERE id = ? AND outcome IS NULL`,
+  ).run(outcome, JSON.stringify(failedSuites), JSON.stringify(merges), seconds, detail, id)
+  db.prepare(`DELETE FROM full_suite_run WHERE started_at < datetime('now', ?)`).run(`-${FULL_SUITE_RUN_KEEP_DAYS} days`)
+}
+
+// A run still open at boot was killed with the old server: it is an error.
+export function closeUnfinishedFullSuiteRuns() {
+  return db
+    .prepare(`UPDATE full_suite_run SET finished_at = datetime('now'), outcome = 'error', detail = 'server restarted' WHERE outcome IS NULL`)
+    .run().changes
+}
+
+export function lastGreenFullSuiteRun(repo) {
+  const row = db
+    .prepare(`SELECT main_sha, finished_at FROM full_suite_run WHERE repo = ? AND outcome = 'pass' ORDER BY finished_at DESC, id DESC LIMIT 1`)
+    .get(repo)
+  return row ? { mainSha: row.main_sha, finishedAt: row.finished_at } : null
+}
+
+// Whether a run for the repo started at or after `sqlTimeText` (UTC, SQLite's format).
+export function fullSuiteRanSince(repo, sqlTimeText) {
+  return Boolean(db.prepare('SELECT 1 FROM full_suite_run WHERE repo = ? AND started_at >= ? LIMIT 1').get(repo, sqlTimeText))
+}
+
+// The newest finished run per repo, with that repo's last green run.
+export function latestFullSuiteRuns() {
+  const rows = db
+    .prepare(
+      `SELECT r.* FROM full_suite_run r
+       WHERE r.outcome IS NOT NULL AND r.id = (
+         SELECT id FROM full_suite_run WHERE repo = r.repo AND outcome IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 1)
+       ORDER BY r.repo`,
+    )
+    .all()
+  return rows.map((row) => ({
+    repo: row.repo,
+    outcome: row.outcome,
+    mainSha: row.main_sha,
+    finishedAt: row.finished_at,
+    seconds: row.seconds,
+    detail: row.detail,
+    failedSuites: jsonList(row.failed_suites),
+    mergesSinceGreen: jsonList(row.merges),
+    lastGreen: lastGreenFullSuiteRun(row.repo),
+  }))
 }
 
 // The newest check pass recorded for any item in the repo. check_pass keeps
@@ -1989,6 +2100,11 @@ export function listStepAttempts(itemId, stepIndex, substepId = null) {
 const selectActiveRun = db.prepare(
   "SELECT id, step_index, attempt, started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
 )
+// HZ-1078: itemView's activeRun also carries when the farm started it, so the
+// Board's usual-time hint counts from the run's start, not from its dispatch.
+const selectActiveRunForView = db.prepare(
+  "SELECT id, step_index, attempt, started_at, agent_started_at FROM step_run WHERE item_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+)
 
 // The highest implement attempt the item has stored, whatever became of it.
 // The item page shows the attempts timeline from attempt 2 on; a pause or a
@@ -2097,7 +2213,10 @@ export function listUsageWaits() {
 function withRunState(activeRun) {
   if (!activeRun) return null
   const cached = runStateProvider()[String(activeRun.id)]
-  return { ...activeRun, state: cached?.state || 'running', reason: cached?.reason || null }
+  // HZ-1079: a queued run's place in its farm lane (how many runs are ahead).
+  const position = Number.isInteger(cached?.position) && cached.position >= 0 ? cached.position : null
+  // HZ-1078: `hold` names why farmd holds a queued run (check_capacity).
+  return { ...activeRun, state: cached?.state || 'running', reason: cached?.reason || null, position, hold: cached?.hold || null }
 }
 
 // ---- Farm health (HZ-563), read-only ----
@@ -3274,7 +3393,7 @@ function stepViewsFor(kind) {
 
 function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
   const noProject = hasNoProject(db, row.project_id)
-  const activeRun = withRunState(selectActiveRun.get(row.id) || null)
+  const activeRun = withRunState(selectActiveRunForView.get(row.id) || null)
   const overlay = projectOverlayFor(row.project_id)
   const personas = personasFromRow(row, overlay)
   const gateFields = itemGateFields(row)
@@ -3298,6 +3417,9 @@ function itemView(row, { stepOutputs: withStepOutputs = true } = {}) {
     pr: row.pr,
     pr_url: row.pr_url,
     pr_mergeable: row.pr_mergeable == null ? null : !!row.pr_mergeable,
+    // HZ-1048: the GitHub review decision on the PR, only while there is one
+    // (an item with none reads as it did before, like projectRunsOnDefault).
+    ...(row.pr_review_state ? { pr_review: { state: row.pr_review_state, by: row.pr_review_by ?? null, at: row.pr_review_at ?? null } } : {}),
     release_tag: row.release_tag,
     release_url: row.release_url,
     deploy_queue: deployQueueStateFor(row.id),
@@ -3481,6 +3603,11 @@ function forwardedReview(row) {
     attempt: run?.attempt ?? null,
     artifact: run ? run.artifact || run.output || null : null,
   }
+}
+
+// HZ-1063: an item's latest 20 events, newest first (the item view's list).
+export function itemEvents(itemId) {
+  return selectEvents.all(itemId)
 }
 
 export function getItem(id) {
@@ -4769,6 +4896,70 @@ export function markMerged(id) {
   if (result.changes === 0) return false
   notify()
   wakeDependents(id)
+  return true
+}
+
+// HZ-1048: the item whose PR on `repo` is `pr`, at any step — { id, cursor,
+// kind, abandoned_at } — or null. For the GitHub webhook and
+// github.handlePrStateChange, so both find an item the same way.
+export function itemByPr(repo, pr) {
+  return db.prepare('SELECT id, cursor, kind, abandoned_at FROM work_item WHERE repo = ? AND pr = ?').get(repo, pr) ?? null
+}
+
+// HZ-1048: whether GitHub may write PR facts onto the item: it exists, is
+// neither closed nor abandoned, is not a read-only import, and `pr` is still
+// its PR. Returns the item, or null.
+function openItemForPr(id, pr) {
+  const it = getItem(id)
+  if (!it || isImportedItem(id) || isClosed(it) || isAbandoned(it) || it.pr !== pr) return null
+  return it
+}
+
+const GITHUB_ACTOR = { who: 'GitHub', color: '#2A2A2E', initials: 'GH' }
+
+// HZ-1048: records the GitHub review decision on the item's PR
+// (github.prReviewDecision; github.refreshPrReviews is the only caller). The
+// same state and review id again writes nothing; a change writes the four
+// columns and one event. A review never moves the item and never merges: an
+// approval is not Accept the code. Returns whether it wrote.
+export function recordPrReview(id, pr, { state = null, by = null, reviewId = null, at = null } = {}) {
+  const it = openItemForPr(id, pr)
+  if (!it) return false
+  const row = db.prepare('SELECT pr_review_state, pr_review_id FROM work_item WHERE id = ?').get(id)
+  if ((row.pr_review_state ?? null) === state && (row.pr_review_id ?? null) === reviewId) return false
+  db.prepare(`UPDATE work_item SET pr_review_state = ?, pr_review_by = ?, pr_review_id = ?, pr_review_at = ?, ${touch} WHERE id = ?`).run(
+    state,
+    by,
+    reviewId,
+    at,
+    id,
+  )
+  const text =
+    state === 'approved'
+      ? `PR #${pr} was approved on GitHub by @${by}`
+      : state === 'changes_requested'
+        ? `@${by} requested changes on PR #${pr} on GitHub`
+        : `the GitHub review on PR #${pr} was dismissed`
+  addEvent(id, { ...GITHUB_ACTOR, text })
+  notify()
+  return true
+}
+
+// HZ-1048: the item's PR was merged on GitHub before the item reached Accept
+// the code (github.handlePrStateChange is the only caller). Records merged_at
+// — which wakes its dependents — and one event, the first time only. The
+// cursor and any running step are left alone: approveGateFromGithub approves
+// the gate when the item gets there. Known gap: a fix pass pushed after this
+// merge never reaches the default branch, yet the gate is still approved.
+export function recordMergedOnGithub(id, pr) {
+  const it = openItemForPr(id, pr)
+  if (!it) return false
+  if (!markMerged(id)) return false
+  addEvent(id, {
+    ...GITHUB_ACTOR,
+    text: `PR #${pr} was merged on GitHub while the item was at ${STEPS[it.cursor]?.label ?? `step ${it.cursor}`}; Accept the code will be approved when it gets there`,
+  })
+  notify()
   return true
 }
 

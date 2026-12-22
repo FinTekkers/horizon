@@ -10,6 +10,7 @@ invisible: it produces a confident number that is wrong.
 
 import json
 import os
+import time
 
 import pytest
 
@@ -399,3 +400,55 @@ def test_the_reporter_reads_farm_home_by_default(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "cap4-nolimit" in out
     assert str(check_metrics.metrics_path()) in out
+
+
+# ---- HZ-1078: Farm health's unthrottled count over the last 24 h ----
+
+
+def _stamped(seconds_ago: float, **kw) -> dict:
+    """A record whose `ts` is in new_record()'s own format, seconds_ago old."""
+    record = {**_record(**kw), "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago))}
+    return record
+
+
+def _write(path, records):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+
+
+def test_unthrottled_since_counts_recent_fail_open_and_timed_out_rounds_only():
+    """Metric 3: a 25 h old unthrottled round is out of the window; a 1 h old
+    fail-open round and a timed-out one are in; a throttled one never counts."""
+    _write(
+        check_metrics.metrics_path(),
+        [
+            _stamped(25 * 3600, slot_mode="fail-open", slot_wait_timed_out=True),
+            _stamped(3600, slot_mode="fail-open"),
+            _stamped(1800, slot_mode="held", slot_wait_timed_out=True),
+            _stamped(600, slot_mode="held", slot_wait_timed_out=False),
+        ],
+    )
+    assert check_metrics.unthrottled_since(time.time() - 86400) == 2
+
+
+def test_unthrottled_since_reads_the_ts_new_record_writes():
+    """The real writer's `ts`, not a hand-made string: a format drift would
+    otherwise silently count nothing."""
+    record = check_metrics.new_record(slot=check_slots.SlotHold(limit=2, mode="fail-open", timed_out=True))
+    assert check_metrics.append_record(record)
+    assert check_metrics.unthrottled_since(time.time() - 60) == 1
+
+
+def test_unthrottled_since_is_zero_for_a_missing_file_and_none_for_an_unreadable_one(tmp_path):
+    assert check_metrics.unthrottled_since(0, tmp_path / "absent.jsonl") == 0
+    unreadable = tmp_path / "dir.jsonl"
+    unreadable.mkdir()  # reading a directory raises, as an unreadable file does
+    assert check_metrics.unthrottled_since(0, unreadable) is None
+
+
+def test_unthrottled_since_sees_a_record_appended_after_a_cached_read():
+    _write(check_metrics.metrics_path(), [_stamped(60, slot_mode="fail-open")])
+    assert check_metrics.unthrottled_since(time.time() - 86400) == 1
+    with open(check_metrics.metrics_path(), "a") as fh:
+        fh.write(json.dumps(_stamped(30, slot_wait_timed_out=True)) + "\n")
+    assert check_metrics.unthrottled_since(time.time() - 86400) == 2

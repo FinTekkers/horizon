@@ -57,3 +57,30 @@ test('a reading with no installed key (an older server) counts every row as befo
   expect(section.querySelector('.farm-health__svc-count').textContent).toBe('1 of 2 up')
   expect(item(section, 'nginx').querySelector('.farm-health__dot').className).toContain('--red')
 })
+
+// HZ-1078 metric 3: the Capacity slots tile warns with the count of check
+// rounds that ran unthrottled in the last 24 h; 0 or no reading shows nothing.
+async function renderUnthrottled(unthrottled24h) {
+  const base = await getFarmHealth()
+  const data = { ...base, capacity: { ...base.capacity, checks: { ...base.capacity.checks, unthrottled24h } } }
+  render(<FarmHealthPage health={{ data, error: null, loading: false }} onRefresh={() => {}} onOpenItem={() => {}} />)
+  return screen.getByRole('region', { name: 'Capacity' })
+}
+
+test('3 unthrottled rounds show a warning with the count on the Capacity slots tile', async () => {
+  const section = await renderUnthrottled(3)
+  const warning = within(section).getByText('3 check rounds ran unthrottled in the last 24 h')
+  expect(warning.className).toContain('farm-health__unthrottled--warn')
+  expect(warning.closest('.farm-health__tile').textContent).toContain('Capacity slots')
+})
+
+test('1 unthrottled round reads in the singular', async () => {
+  const section = await renderUnthrottled(1)
+  expect(within(section).getByText('1 check round ran unthrottled in the last 24 h')).toBeTruthy()
+})
+
+test.each([0, null])('%s unthrottled rounds show no warning', async (count) => {
+  const section = await renderUnthrottled(count)
+  expect(within(section).queryByText(/ran unthrottled/)).toBeNull()
+  expect(section.querySelector('.farm-health__unthrottled')).toBeNull()
+})

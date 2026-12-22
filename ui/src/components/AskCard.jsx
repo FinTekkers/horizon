@@ -6,9 +6,12 @@
 // the reviewer's finding that the ask contradicts its parent item shows too.
 // HZ-820: `parentClosed` — a soft ask Horizon dismissed when its item closed
 // or was abandoned. It shows why it closed and keeps File it; no Dismiss.
+// HZ-1105: a review waiting because every reviewer it may use is
+// usage-limited shows when the earliest one is back.
 
 import { useState } from 'react'
 import { fileAsk, dismissAsk } from '../api'
+import { dayTime } from './farmHealthFormat'
 
 const VERDICT_LABELS = { accept: 'Reviewer: accept', amend: 'Reviewer: amend', escalate: 'Reviewer: escalate' }
 const ERRORS = {
@@ -27,7 +30,9 @@ const errorText = (err) => (Object.hasOwn(ERRORS, err?.message ?? '') ? ERRORS[e
 export function reviewState(ask) {
   const review = ask.review
   if (!review || !review.verdict || review.status === 'awaiting' || review.status === 'running') {
-    return { reviewed: false, label: 'Not reviewed yet', reasons: review?.wait_reason ? [review.wait_reason] : [] }
+    const until = review?.status === 'awaiting' ? dayTime(review.wait_until) : null
+    const label = until ? `Waiting for a reviewer until ${until}` : 'Not reviewed yet'
+    return { reviewed: false, label, reasons: review?.wait_reason ? [review.wait_reason] : [] }
   }
   const label = review.status === 'done' ? VERDICT_LABELS[review.verdict] || `Reviewer: ${review.verdict}` : 'Review failed: escalated to you'
   const contradiction = review.contradiction?.contradicts === true ? review.contradiction.detail : null

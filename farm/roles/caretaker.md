@@ -44,8 +44,13 @@ matches, the decision is **ping the human**.
    - `**SEND BACK**`: **send back with comment**. The comment carries the
      PM's `## Actions` list.
    - `**PROCEED**` or `**PROCEED WITH CONDITIONS**`: **approve**.
+   - The trivial lane has no PM summary; its QA review decides. `**block**`:
+     **send back** with QA's findings. `**pass**`, and no review with a
+     `**block**` verdict or a summary naming a blocking finding: **approve**.
+     Anything else: **ping the human**.
 4. **Accept the code.**
    - A pre-merge or conflict-resolution run in progress: **wait**.
+   - A reviewer requested changes on GitHub: **wait**.
    - The PR does not merge cleanly: **resolve conflicts**.
    - The automated review passed and the PR merges cleanly: **approve**.
    - With Autopilot `on`, the server acts here too (HZ-272): it presses
@@ -106,11 +111,19 @@ copy. `gate` is a step label, or `any`.
         "\\b(?:[Cc]hoose|[Rr]ecommend(?:ed)?|[Gg]o with)\\s+(?:[Oo]ption\\s+)?\\**([A-Z])\\b"
       ],
       "negations": ["\\bnot\\b", "n't\\b", "n’t\\b", "\\bnever\\b", "\\breject", "\\bavoid", "\\bagainst\\b"] },
+    { "id": "g10.trivial.send_back", "gate": "Review before execution", "decision": "send_back", "lane": "trivial",
+      "section": "## Verdict", "markers": ["**block**"], "commentSections": ["## What could break", "## What depends on it"] },
+    { "id": "g10.trivial.approve", "gate": "Review before execution", "decision": "approve", "lane": "trivial",
+      "section": "## Verdict", "markers": ["**pass**"], "unclear": ["**pass-with-conditions**"],
+      "blockMarkers": ["**block**"], "summaryMarkers": ["blocking finding", "not small", "truncated"] },
+    { "id": "g10.trivial.ping", "gate": "Review before execution", "decision": "ping_human", "lane": "trivial",
+      "section": "## Verdict", "markers": ["**pass**"], "unclear": ["**pass-with-conditions**"] },
     { "id": "g10.send_back", "gate": "Review before execution", "decision": "send_back", "section": "## Recommendation",
       "markers": ["**SEND BACK**"], "commentSection": "## Actions" },
     { "id": "g10.approve", "gate": "Review before execution", "decision": "approve", "section": "## Recommendation",
       "markers": ["**PROCEED WITH CONDITIONS**", "**PROCEED**"] },
     { "id": "g13.wait", "gate": "Accept the code", "decision": "wait", "kinds": ["premerge", "resolve"] },
+    { "id": "g13.pr_changes_requested", "gate": "Accept the code", "decision": "wait", "prReview": "changes_requested" },
     { "id": "g13.conflicts", "gate": "Accept the code", "decision": "resolve_conflicts", "mergeable": 0 },
     { "id": "g13.approve", "gate": "Accept the code", "decision": "approve", "review": "pass", "mergeable": 1 },
     { "id": "g15.approve", "gate": "Review the work & close", "decision": "approve" },

@@ -598,7 +598,33 @@ def test_farm_status_reports_the_check_limiter_as_disabled_when_switched_off(tmp
     monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "0")
     monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
     checks_block = client.get("/farm/status").json()["checks"]
-    assert checks_block == {"limit": 0, "busy": 0, "waiting": [], "holders": []}
+    assert checks_block == {"limit": 0, "busy": 0, "waiting": [], "holders": [], "unthrottled_24h": 0}
+
+
+def test_farm_status_counts_check_rounds_that_ran_unthrottled_in_the_last_24h(tmp_path, monkeypatch):
+    """HZ-1078 metric 3: the count Farm health's warning reads."""
+    from farm import check_metrics
+
+    monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
+    path = check_metrics.metrics_path()
+    path.parent.mkdir(parents=True)
+    now = time.time()
+
+    def stamp(ago):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - ago))
+
+    path.write_text(
+        "".join(
+            json.dumps(r) + "\n"
+            for r in (
+                {"ts": stamp(3600), "slot_mode": "fail-open", "slot_wait_timed_out": True},
+                {"ts": stamp(25 * 3600), "slot_mode": "fail-open", "slot_wait_timed_out": True},
+                {"ts": stamp(60), "slot_mode": "held", "slot_wait_timed_out": False},
+            )
+        )
+    )
+
+    assert client.get("/farm/status").json()["checks"]["unthrottled_24h"] == 1
 
 
 def test_farm_status_reports_its_resolved_default_provider(tmp_path, monkeypatch):
@@ -683,7 +709,9 @@ def test_runs_status_reports_queued_for_a_pm_queued_task(queue_dirs):
     (QUEUE_DIR / "pm" / "201.json").write_text(json.dumps(make_task(201, step_index=9)))
     res = client.post("/runs/status", json={"run_ids": [201]})
     assert res.status_code == 200
-    assert res.json() == {"states": {"201": {"state": "queued", "reason": "waiting for the PM agent"}}}
+    assert res.json() == {
+        "states": {"201": {"state": "queued", "reason": "waiting for the PM agent", "lane": "pm", "position": 0}}
+    }
 
 
 def test_runs_status_reports_queued_for_an_ephemeral_queued_task_with_the_busy_count(queue_dirs, monkeypatch):
@@ -691,7 +719,14 @@ def test_runs_status_reports_queued_for_an_ephemeral_queued_task_with_the_busy_c
     (QUEUE_DIR / "runs" / "202.json").write_text(json.dumps(make_task(202)))
     res = client.post("/runs/status", json={"run_ids": ["202"]})
     assert res.json() == {
-        "states": {"202": {"state": "queued", "reason": f"waiting for a free agent slot (2/{farmd.MAX_EPHEMERAL + farmd.FARM_EXPRESS_SLOTS} in use)"}}
+        "states": {
+            "202": {
+                "state": "queued",
+                "reason": f"waiting for a free agent slot (2/{farmd.MAX_EPHEMERAL + farmd.FARM_EXPRESS_SLOTS} in use)",
+                "lane": "runs",
+                "position": 0,
+            }
+        }
     }
 
 
@@ -710,9 +745,38 @@ def test_runs_status_says_a_long_step_waits_for_a_general_slot_while_express_is_
             "203": {
                 "state": "queued",
                 "reason": "waiting for a free general agent slot (4/4 running long steps; the express slot takes short steps only)",
+                "lane": "runs",
+                "position": 0,
             },
-            "204": {"state": "queued", "reason": "waiting for a free agent slot (4/5 in use)"},
+            "204": {"state": "queued", "reason": "waiting for a free agent slot (4/5 in use)", "lane": "runs", "position": 1},
         }
+    }
+
+
+def test_runs_status_gives_each_queued_task_its_lane_and_position_in_dispatch_order(queue_dirs):
+    """HZ-1079: position counts the same-lane tasks ahead, in the order the
+    dispatcher claims them: oldest first in the PM lane, _by_stage in the runs
+    lane (an implement outranks an earlier-queued plan step)."""
+    now = time.time()
+    pm = [QUEUE_DIR / "pm" / f"{run_id}.json" for run_id in (301, 302, 303)]
+    for age, path in zip((30, 20, 10), pm):
+        path.write_text(json.dumps(make_task(int(path.stem), step_index=9)))
+        os.utime(path, (now - age, now - age))
+    early_plan = QUEUE_DIR / "runs" / "311.json"
+    late_implement = QUEUE_DIR / "runs" / "312.json"
+    early_plan.write_text(json.dumps(make_task(311, step_index=4)))
+    late_implement.write_text(json.dumps(make_task(312, step_index=11)))
+    os.utime(early_plan, (now - 30, now - 30))
+    os.utime(late_implement, (now - 10, now - 10))
+    assert farmd.stage_for_index(11) > farmd.stage_for_index(4), "the fixture needs the later task to outrank"
+
+    states = client.post("/runs/status", json={"run_ids": [303, 301, 302, 311, 312]}).json()["states"]
+    assert {rid: (s["lane"], s["position"]) for rid, s in states.items()} == {
+        "301": ("pm", 0),
+        "302": ("pm", 1),
+        "303": ("pm", 2),
+        "312": ("runs", 0),
+        "311": ("runs", 1),
     }
 
 
@@ -1509,6 +1573,10 @@ def runs_lane(tmp_path, monkeypatch):
     launches, in order. A launch adds its session, as tmux would."""
     monkeypatch.setattr(farmd, "MAX_EPHEMERAL", 4)
     monkeypatch.setattr(farmd, "FARM_EXPRESS_SLOTS", 1)
+    # HZ-1078: the dispatcher reads the check queue's waiting markers, so they
+    # come from a throwaway FARM_HOME and the default slot limit.
+    monkeypatch.setenv("FARM_HOME", str(tmp_path / "farm-home"))
+    monkeypatch.delenv("FARM_MAX_CONCURRENT_CHECKS", raising=False)
     lane = SimpleNamespace(sessions=[], launched=[], runs_dir=tmp_path / "runs")
     lane.runs_dir.mkdir()
     monkeypatch.setattr(farmd, "_ephemeral_sessions", lambda: list(lane.sessions))
@@ -1670,10 +1738,12 @@ def test_equal_stages_start_oldest_first(runs_lane):
     assert runs_lane.launched == [older]
 
 
-def test_one_tick_from_empty_starts_four_long_and_one_short(runs_lane):
+def test_one_tick_from_empty_starts_four_long_and_one_short(runs_lane, monkeypatch):
     """Metric 3: from an empty farm, one tick starts at most 4 long + 1
     short. The long steps past the general cap are skipped, not stopped at,
-    so the short step queued behind them still starts."""
+    so the short step queued behind them still starts. HZ-1078: with 4 check
+    slots and none waited on, the check gate leaves the lane caps to decide."""
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "4")
     _queue_runs(runs_lane.runs_dir, [(f"hz-{i}", 11) for i in range(6)] + [("hz-20", 6), ("hz-21", 6)])
 
     runs_lane.tick()
@@ -2765,3 +2835,206 @@ def test_restarted_farmd_readopts_live_run(queue_dirs, tmp_path, monkeypatch):
     assert [r["path"] for r in requests] == ["/api/farm/steps/9321/complete"]
     assert requests[0]["body"]["summary"] == "done after the restart"
     assert not any(r["path"].endswith("/fail") for r in requests)
+
+
+# ---- HZ-1078: no check-running run starts while the check queue is full ----
+
+IMPLEMENT = 11  # change.implement, the step with "runsChecks": true
+
+
+def test_implement_is_the_check_running_step():
+    from domain.py import steps as steps_module
+
+    assert farmd.CHECK_RUNNING_STEPS == frozenset({IMPLEMENT})
+    assert steps_module.STEP_BY_INDEX[IMPLEMENT]["key"] == "change.implement"
+
+
+def _slot_waiter(name, pid=None):
+    """A live run waiting for a check slot, as check_slots writes it."""
+    from farm import check_slots
+
+    waiting = check_slots.slot_dir() / "waiting"
+    waiting.mkdir(parents=True, exist_ok=True)
+    marker = waiting / f"{pid or os.getpid()}-{name}.json"
+    marker.write_text(json.dumps({"pid": pid or os.getpid(), "run_id": name, "waiting_on": "slot", "since": time.time()}))
+    return marker
+
+
+def test_a_full_check_queue_holds_an_implement_and_it_starts_once_a_waiter_clears(runs_lane, monkeypatch):
+    """Metric 1: limit 2 and 2 runs waiting for a slot. A queued implement
+    does not start, and /runs/status names the hold; one waiter gone, the
+    next tick starts it."""
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "2")
+    monkeypatch.setattr(farmd, "QUEUE_DIR", runs_lane.runs_dir.parent)
+    first = _slot_waiter("r-1")
+    _slot_waiter("r-2")
+    [implement] = _queue_runs(runs_lane.runs_dir, [("hz-1", IMPLEMENT)])
+
+    runs_lane.tick()
+
+    assert runs_lane.launched == []
+    assert implement.exists()
+    assert client.post("/runs/status", json={"run_ids": [implement.stem]}).json() == {
+        "states": {
+            implement.stem: {
+                "state": "queued",
+                "reason": "Waiting for check capacity (2 runs waiting for 2 check slots)",
+                "hold": farmd.CHECK_CAPACITY_HOLD,
+                "lane": "runs",
+                "position": 0,
+            }
+        }
+    }
+
+    first.unlink()
+    runs_lane.tick()
+
+    assert runs_lane.launched == [implement]
+
+
+def test_the_threshold_is_the_check_slot_limit(runs_lane, monkeypatch):
+    """Metric 2: two waiters. At limit 2 nothing starts; raising
+    FARM_MAX_CONCURRENT_CHECKS to 3 starts exactly one of two implements,
+    with no other setting."""
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "2")
+    _slot_waiter("r-1")
+    _slot_waiter("r-2")
+    _queue_runs(runs_lane.runs_dir, [("hz-1", IMPLEMENT), ("hz-2", IMPLEMENT)])
+
+    assert farmd._check_start_budget() == 0
+    runs_lane.tick()
+    assert runs_lane.launched == []
+
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "3")
+    assert farmd._check_start_budget() == 1
+    runs_lane.tick()
+    assert len(runs_lane.launched) == 1
+    assert len(list(runs_lane.runs_dir.glob("*.json"))) == 1
+
+
+def test_one_tick_spends_the_check_budget_once(runs_lane, monkeypatch):
+    """Metric 2: limit 2, one waiter, three implements queued. The budget is
+    1, so one tick starts exactly one, not a burst."""
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "2")
+    _slot_waiter("r-1")
+    _queue_runs(runs_lane.runs_dir, [("hz-1", IMPLEMENT), ("hz-2", IMPLEMENT), ("hz-3", IMPLEMENT)])
+
+    runs_lane.tick()
+
+    assert len(runs_lane.launched) == 1
+
+
+def test_a_full_check_queue_never_touches_running_runs(runs_lane, monkeypatch):
+    """Guardrail 1: the gate only holds starts. A claimed run's task file and
+    every live session are left exactly as they were."""
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "2")
+
+    def no_kill(*args, **kwargs):
+        raise AssertionError("the check gate must never stop a running step")
+
+    monkeypatch.setattr(tmux_mgr, "kill_session", no_kill)
+    monkeypatch.setattr(tmux_mgr, "kill_all_farm_sessions", no_kill)
+    active = runs_lane.runs_dir / "active"
+    active.mkdir()
+    claimed = _write_task(active / "700.json", 700, item_id="hz-7", step_index=IMPLEMENT)
+    before = claimed.read_bytes()
+    live = ["farm-run-hz-7-s11-a2"]
+    runs_lane.sessions = list(live)
+    _slot_waiter("r-1")
+    _slot_waiter("r-2")
+    _queue_runs(runs_lane.runs_dir, [("hz-1", IMPLEMENT)])
+
+    runs_lane.tick()
+
+    assert runs_lane.launched == []
+    assert claimed.read_bytes() == before
+    assert runs_lane.sessions == live
+
+
+def test_a_full_check_queue_holds_only_check_running_steps_in_stage_order(runs_lane, monkeypatch):
+    """Guardrail 2: with the queue full, a step that runs no checks gets no
+    hold and still starts in _by_stage order; once room frees, held
+    implements start oldest first, as the dispatcher ranks them."""
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "2")
+    monkeypatch.setattr(farmd, "QUEUE_DIR", runs_lane.runs_dir.parent)
+    first = _slot_waiter("r-1")
+    _slot_waiter("r-2")
+    older, newer, review, plan = _queue_runs(
+        runs_lane.runs_dir, [("hz-1", IMPLEMENT), ("hz-2", IMPLEMENT), ("hz-3", 12), ("hz-4", 4)]
+    )
+
+    states = client.post("/runs/status", json={"run_ids": [older.stem, review.stem]}).json()["states"]
+    assert states[older.stem]["hold"] == farmd.CHECK_CAPACITY_HOLD
+    assert "hold" not in states[review.stem]
+
+    runs_lane.tick()
+    assert runs_lane.launched == [review, plan]
+
+    first.unlink()
+    runs_lane.tick()
+    assert runs_lane.launched == [review, plan, older]
+    assert newer.exists()
+
+
+def test_unreadable_markers_fail_open_and_the_implement_starts(runs_lane, monkeypatch):
+    """Guardrail 4: a check queue farmd cannot read never holds a run."""
+    from farm import check_slots
+
+    def boom():
+        raise OSError("markers unreadable")
+
+    monkeypatch.setattr(check_slots, "slot_waiting_count", boom)
+    [implement] = _queue_runs(runs_lane.runs_dir, [("hz-1", IMPLEMENT)])
+
+    assert farmd._check_start_budget() is None
+    runs_lane.tick()
+    assert runs_lane.launched == [implement]
+
+
+def test_dead_waiters_never_hold_an_implement(runs_lane, monkeypatch):
+    """Guardrail 4: two markers left by killed waiters count as 0."""
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "2")
+    _slot_waiter("r-dead1", pid=999991)
+    _slot_waiter("r-dead2", pid=999992)
+    [implement] = _queue_runs(runs_lane.runs_dir, [("hz-1", IMPLEMENT)])
+
+    runs_lane.tick()
+
+    assert runs_lane.launched == [implement]
+
+
+def test_a_held_task_file_starts_from_a_fresh_farmd_process(runs_lane, monkeypatch):
+    """Guardrail 4: the queue file is the only state a hold has. It is left
+    byte-for-byte in queue/runs, and a newly started farmd process (a restart)
+    launches it on its first tick with room."""
+    monkeypatch.setenv("FARM_MAX_CONCURRENT_CHECKS", "2")
+    first = _slot_waiter("r-1")
+    _slot_waiter("r-2")
+    [implement] = _queue_runs(runs_lane.runs_dir, [("hz-1", IMPLEMENT)])
+    before = implement.read_bytes()
+    runs_lane.tick()
+    assert runs_lane.launched == []
+    assert implement.read_bytes() == before
+
+    first.unlink()
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from farm import farmd\n"
+        "launched = []\n"
+        "farmd._ephemeral_sessions = lambda: []\n"
+        "farmd._claim_and_launch = lambda path, runs_dir, repo_root: launched.append(path.name)\n"
+        "farmd._dispatch_runs_lane(Path(sys.argv[1]), Path('.'))\n"
+        "print(','.join(launched))\n"
+    )
+    # The other waiter stays live because this test process holds its pid.
+    out = subprocess.run(
+        [sys.executable, "-c", script, str(runs_lane.runs_dir)],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == implement.name

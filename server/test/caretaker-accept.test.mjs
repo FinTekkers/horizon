@@ -473,6 +473,38 @@ test('caretakerAccept.js imports nothing that can act and uses only notifyChange
   }
 })
 
+// ---- HZ-1048: a GitHub request for changes ----
+
+test('a clean PR with changes requested on GitHub waits with the reason and no accept claim; once approved it is accepted', async () => {
+  const pid = project()
+  const runId = atGate('GR-1', pid, { quiet: true })
+  db.prepare("UPDATE work_item SET pr_review_state = 'changes_requested', pr_review_by = 'bob' WHERE id = 'GR-1'").run()
+  store.notifyChange()
+  await settle()
+  for (let i = 0; i < 3; i++) await advance(minute)
+  assert.equal(callsFor('GR-1').length, 0, 'Autopilot pressed nothing')
+  assert.deepEqual(claimsOf('GR-1'), [], 'no accept claim')
+  assert.equal(cursorOf('GR-1'), 13)
+  const row = { item_id: 'GR-1', arrival_run_id: runId, forwarded_review_run_id: null, pr_mergeable: 1, pr_review_state: 'changes_requested', diff_id: null }
+  assert.deepEqual(accept.decideAcceptGate(accept.gatherAcceptFacts(row)), { kind: 'wait', reason: 'a reviewer requested changes on GitHub' })
+
+  db.prepare("UPDATE work_item SET pr_review_state = 'approved' WHERE id = 'GR-1'").run()
+  store.notifyChange()
+  await settle()
+  assert.deepEqual(callsFor('GR-1').map((c) => [c.fn, ...c.args]), [['approve', 'GR-1', 13, '', 'Caretaker']])
+  await finishPremerge('GR-1', 'merged')
+  assert.equal(cursorOf('GR-1'), 14)
+})
+
+test('a clean PR with no GitHub review is accepted as before', async () => {
+  const pid = project()
+  atGate('GR-2', pid)
+  await settle()
+  assert.equal(db.prepare("SELECT pr_review_state FROM work_item WHERE id = 'GR-2'").get().pr_review_state, null)
+  assert.deepEqual(callsFor('GR-2').map((c) => c.fn), ['approve'])
+  await finishPremerge('GR-2', 'merged')
+})
+
 // ---- the pure decision ----
 
 test('decideAcceptGate: first match wins', () => {
@@ -493,4 +525,11 @@ test('decideAcceptGate: first match wins', () => {
   assert.equal(kind({ mergeable: 0 }), 'resolve')
   assert.equal(kind({ mergeable: 0, resolve: 'resolved' }), 'wait')
   assert.equal(kind({ mergeable: null }), 'wait')
+  // HZ-1048: after the blocking-ask and running checks, before the mergeable rules.
+  assert.equal(kind({ prReview: 'changes_requested' }), 'wait')
+  assert.equal(kind({ prReview: 'changes_requested', mergeable: 0 }), 'wait')
+  assert.equal(kind({ prReview: 'changes_requested', running: true }), 'wait')
+  assert.equal(accept.decideAcceptGate({ ...base, prReview: 'changes_requested' }).reason, accept.PR_CHANGES_REQUESTED_WAIT)
+  assert.equal(kind({ prReview: 'approved' }), 'accept')
+  assert.equal(kind({ prReview: null }), 'accept')
 })

@@ -622,12 +622,19 @@ test('handlePrStateChange approves the gate when the item sits at the live ACCEP
   assert.equal(db.prepare("SELECT cursor FROM work_item WHERE id = 'HZ-30-A'").get().cursor, ACCEPT_GATE_INDEX + 1)
 })
 
-test('handlePrStateChange no-ops for an item not at the accept gate', () => {
+// HZ-1048: before the gate a merge is recorded (merged_at), never a move; a
+// close without merging changes nothing.
+test('handlePrStateChange never moves an item not at the accept gate', () => {
   db.prepare(
     'INSERT INTO work_item (id, title, priority, cursor, repo, issue, pr) VALUES (?, ?, ?, ?, ?, ?, ?)',
   ).run('HZ-30-B', 'Not at the gate yet', 'Medium', ACCEPT_GATE_INDEX - 1, REPO, 31, 56)
-  assert.equal(github.handlePrStateChange(REPO, 56, { merged: true, state: 'closed' }), false)
-  assert.equal(db.prepare("SELECT cursor FROM work_item WHERE id = 'HZ-30-B'").get().cursor, ACCEPT_GATE_INDEX - 1)
+  const row = () => db.prepare("SELECT cursor, merged_at FROM work_item WHERE id = 'HZ-30-B'").get()
+  assert.equal(github.handlePrStateChange(REPO, 56, { merged: false, state: 'closed' }), false)
+  assert.equal(row().merged_at, null)
+  assert.equal(github.handlePrStateChange(REPO, 56, { merged: true, state: 'closed' }), true)
+  assert.equal(row().cursor, ACCEPT_GATE_INDEX - 1)
+  assert.ok(row().merged_at)
+  assert.equal(github.handlePrStateChange(REPO, 56, { merged: true, state: 'closed' }), false, 'a second report writes nothing')
 })
 
 // ---- closeIssueAsAbandoned (HZ-59) ----
@@ -765,3 +772,96 @@ test('pruneArtifactRefs logs and moves on when the ref listing fails', async (t)
   assert.match(warn[0], /could not list e2e-artifacts refs in acme\/prune-fail: GitHub returned 500/)
   assert.equal(info.at(-1), 'artifacts prune: 0 ref(s) deleted')
 })
+
+// ---- HZ-1048: the PR watcher's GitHub reads per poll tick ----
+// Criterion 8: per repo per tick at most one closed-PR list read, plus one
+// reviews read per open item with a PR from implement through Accept the
+// code; every read is conditional, and a 304 writes nothing. A 403 or 500 on
+// any of the three reads (and the gate's own PR read) is logged with the
+// repo, PR number and status only, pollOnce still resolves, and the next tick
+// reads again.
+
+const BUDGET_REPO = 'acme/budget'
+const BUDGET_TOKEN = 'ghp-SENTINEL-budget-token'
+
+function budgetFetch(failing) {
+  const calls = []
+  const etagOf = (body) => `W/"${Buffer.from(JSON.stringify(body)).toString('base64').slice(0, 24)}"`
+  const fetch = async (url, opts = {}) => {
+    const path = String(url).replace('https://api.github.com', '')
+    const ifNoneMatch = new Headers(opts.headers || {}).get('if-none-match')
+    calls.push({ path, ifNoneMatch })
+    if (!path.startsWith(`/repos/${BUDGET_REPO}/`)) return new Response('{}', { status: 404 })
+    const status = failing.status && failing.re.test(path) ? failing.status : null
+    if (status) return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status })
+    let body = null
+    if (/\/pulls\?state=closed&sort=updated&direction=desc&per_page=50$/.test(path)) body = []
+    else if (/\/pulls\/\d+\/reviews\?per_page=100$/.test(path)) body = []
+    else if (/\/pulls\/\d+$/.test(path)) body = { number: Number(path.split('/').pop()), state: 'open', merged: false, mergeable: true }
+    if (body == null) return new Response('{}', { status: 404 })
+    const etag = etagOf(body)
+    if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: { etag } })
+    return new Response(JSON.stringify(body), { status: 200, headers: { etag, 'content-type': 'application/json' } })
+  }
+  return { calls, fetch }
+}
+
+test('HZ-1048: one closed-PR read per repo and one reviews read per item per tick, conditional; a 304 tick writes nothing', async (t) => {
+  t.after(() => delete process.env.GITHUB_TOKEN)
+  process.env.GITHUB_TOKEN = BUDGET_TOKEN
+  const insert = db.prepare('INSERT INTO work_item (id, title, priority, cursor, repo, issue, pr, abandoned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  insert.run('BG-IMPL', 'implementing', 'Medium', IMPLEMENT_STEP_INDEX, BUDGET_REPO, 701, 801, null)
+  insert.run('BG-REV', 'in review', 'Medium', ACCEPT_GATE_INDEX - 1, BUDGET_REPO, 702, 802, null)
+  insert.run('BG-GATE', 'at the gate', 'Medium', ACCEPT_GATE_INDEX, BUDGET_REPO, 703, 803, null)
+  insert.run('BG-EARLY', 'before implement', 'Medium', IMPLEMENT_STEP_INDEX - 1, BUDGET_REPO, 704, 804, null)
+  insert.run('BG-GONE', 'abandoned', 'Medium', ACCEPT_GATE_INDEX - 1, BUDGET_REPO, 705, 805, '2026-12-01 00:00:00')
+  const stub = budgetFetch({})
+  t.mock.method(globalThis, 'fetch', stub.fetch)
+  const ours = () => stub.calls.filter((c) => c.path.startsWith(`/repos/${BUDGET_REPO}/`))
+  const quiet = { info() {}, warn() {} }
+
+  await github.pollOnce(quiet)
+  const first = ours()
+  assert.equal(first.filter((c) => c.path.includes('/pulls?state=closed')).length, 1, 'one closed-PR list read')
+  assert.deepEqual(
+    first.filter((c) => c.path.includes('/reviews')).map((c) => c.path).sort(),
+    [801, 802, 803].map((n) => `/repos/${BUDGET_REPO}/pulls/${n}/reviews?per_page=100`),
+    'one reviews read per item from implement through the gate; none before implement or when abandoned',
+  )
+  assert.equal(first.length, 5, 'plus the gate item’s own PR read, and nothing else')
+
+  const changes = () => db.prepare('SELECT total_changes() AS n').get().n
+  const before = changes()
+  stub.calls.length = 0
+  await github.pollOnce(quiet)
+  const second = ours().filter((c) => c.path.includes('/reviews') || c.path.includes('/pulls?state=closed'))
+  assert.equal(second.length, 4)
+  assert.ok(second.every((c) => c.ifNoneMatch), 'every new read sends the stored ETag')
+  assert.equal(changes(), before, 'the 304 tick wrote nothing to work_item or event')
+})
+
+for (const status of [403, 500]) {
+  for (const [what, re] of [
+    ['reviews', /\/pulls\/80\d\/reviews/],
+    ['closed-PR list', /\/pulls\?state=closed/],
+    ['gate PR', /\/pulls\/803$/],
+  ]) {
+    test(`HZ-1048: a ${status} on the ${what} read is logged without the token, pollOnce resolves, and the next tick reads again`, async (t) => {
+      t.after(() => delete process.env.GITHUB_TOKEN)
+      process.env.GITHUB_TOKEN = BUDGET_TOKEN
+      const stub = budgetFetch({ re, status })
+      t.mock.method(globalThis, 'fetch', stub.fetch)
+      const lines = []
+      const log = { info: (m) => lines.push(String(m)), warn: (m) => lines.push(String(m)) }
+      await github.pollOnce(log)
+      const failed = lines.filter((l) => l.includes(BUDGET_REPO) && l.includes(String(status)))
+      assert.ok(failed.length > 0, lines.join('\n'))
+      if (what !== 'closed-PR list') assert.ok(failed.every((l) => /PR #80\d/.test(l)), failed.join('\n'))
+      assert.ok(!lines.some((l) => l.includes(BUDGET_TOKEN)), 'no line carries the token')
+      const reads = () => stub.calls.filter((c) => re.test(c.path)).length
+      const firstTick = reads()
+      await github.pollOnce(log)
+      assert.ok(reads() > firstTick, 'the next tick retries')
+    })
+  }
+}

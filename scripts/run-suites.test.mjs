@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSuite } from './run-suites.mjs';
+import { filterSuites, parseSuite } from './run-suites.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, 'run-suites.mjs');
@@ -126,6 +126,8 @@ test('guardrail 1: the root test script runs every suite of the old chain, in it
     { name: 'tenant-sites', command: 'npm --prefix scripts/tenant-sites test' },
     { name: 'parvati-site', command: 'npm --prefix scripts/tenant-sites/parvati-site test' },
     { name: 'runner', command: 'node --test scripts/run-suites.test.mjs' },
+    // HZ-1084: the map lint, added after the old chain.
+    { name: 'checks-map', command: 'node --test scripts/checks-map.test.mjs' },
   ]);
 });
 
@@ -199,4 +201,44 @@ test('guardrail 4: SIGTERM to the run\'s process group exits 143 at once and sta
   assert.equal(code, 143, `signal ${sig}`);
   assert.ok(elapsed < 5_000, `took ${elapsed} ms`);
   assert.equal(bravoRan, false);
+});
+
+// ---- HZ-1084: HORIZON_SUITES ----
+
+const ABC = ['alpha', 'bravo', 'charlie'].map((name) => ({ name, command: 'true' }));
+const names = (suites) => suites.map(({ name }) => name);
+
+test('HZ-1084 metric 3: HORIZON_SUITES unset or empty runs every suite, silently', () => {
+  for (const value of [undefined, '', ' , ']) {
+    const { suites, notice } = filterSuites(ABC, value);
+    assert.deepEqual(names(suites), ['alpha', 'bravo', 'charlie']);
+    assert.equal(notice, null);
+  }
+});
+
+test('HZ-1084 metric 3: HORIZON_SUITES runs only the named suites, in argument order', () => {
+  const { suites, notice } = filterSuites(ABC, 'charlie, alpha');
+  assert.deepEqual(names(suites), ['alpha', 'charlie']);
+  assert.equal(notice, 'run-suites: running alpha, charlie (HORIZON_SUITES)\n');
+});
+
+test('HZ-1084 metric 3: a name that is not a suite runs every suite, with a warning', () => {
+  const { suites, notice } = filterSuites(ABC, 'alpha,delta');
+  assert.deepEqual(names(suites), ['alpha', 'bravo', 'charlie']);
+  assert.match(notice, /warning: HORIZON_SUITES names no suite delta — running every suite/);
+});
+
+test('HZ-1084: the runner filters on HORIZON_SUITES and never passes it to a suite', (t) => {
+  const dir = scratch(t);
+  const stub = (name) => `${name}: echo "\${HORIZON_SUITES-unset}" > "$DIR/${name}"`;
+  const result = spawnSync(process.execPath, [RUNNER, stub('alpha'), stub('bravo'), stub('charlie')], {
+    env: { ...stubEnv(dir), HORIZON_SUITES: 'bravo' },
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(path.join(dir, 'alpha')), false);
+  assert.equal(existsSync(path.join(dir, 'charlie')), false);
+  assert.equal(readFileSync(path.join(dir, 'bravo'), 'utf8'), 'unset\n');
+  assert.equal(result.stderr, 'run-suites: running bravo (HORIZON_SUITES)\n');
 });

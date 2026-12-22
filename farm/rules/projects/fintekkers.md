@@ -15,8 +15,13 @@ commands live in `farm/rules/repos/`.
 
 Startup order matters: **Postgres → valuation → price → ledger → broker →
 ui-service**. The broker routes to everything else, so it comes up last
-before the UI. Start Postgres with `brew services start postgresql@17` and
-verify with `pg_isready`.
+before the UI. Check Postgres with `pg_isready`.
+
+**Never write to the live ledger from a test, probe or script.** Ledger
+127.0.0.1:8082 and broker 8085 (tenant `production`) on the Horizon box are
+the live site: use mocks, fixtures or the `ledger_test` DB
+(`/etc/fintekkers/ledger-test-db.env`). If a live write is truly needed,
+report `blocked`.
 
 On the Horizon host (where agents run) the services are systemd units
 listening on 127.0.0.1: broker 8085, valuation 8090, price 8083, ledger
@@ -29,8 +34,6 @@ listening on 127.0.0.1: broker 8085, valuation 8090, price 8083, ledger
   `JAVA_HOME="/opt/homebrew/opt/openjdk@17"`.
 - **Node 25+**: `node-sass` postinstall is broken — use
   `npm install --ignore-scripts` in Node projects that depend on it.
-- If brew-installed tools aren't on PATH, run
-  `eval "$(/opt/homebrew/bin/brew shellenv)"` first.
 - Database credentials are never written down: they come from environment
   variables, never from code or tracked files.
 - **One set of database variables per service, named with that service's
@@ -121,9 +124,8 @@ a green health check on one instance never means the whole path is healthy.
 
 - **Load balancer**: `fintekkers-lb` (application, internet-facing), region
   `us-east-1`, VPC `vpc-0ef340e7b25a10629`. Snapshotted before a cost-cleanup
-  teardown at `infra/aws/fintekkers-lb-snapshot.json` — treat that file as
-  historical reference, not a guarantee the LB is currently provisioned;
-  confirm live state before assuming any of these ARNs still resolve.
+  teardown at `infra/aws/fintekkers-lb-snapshot.json`, which is historical: confirm
+  live state before relying on any of these ARNs.
 - **Listeners → target groups** (from the snapshot): port `443`/`80` (HTTPS,
   web) → `fintekkers-http-web-target-group` / `fintekkers-broker-target-group`
   (broker-service); port `8080` → `fintekkers-target-group`; port `8082` →
@@ -143,7 +145,6 @@ a green health check on one instance never means the whole path is healthy.
   variables on each service's host, never literal values here — use the
   service-prefixed variables above (e.g. `$LEDGER_DB_URL`). Do not assume the local dev Postgres (Homebrew, above)
   and production RDS share an endpoint or credential.
-- Credentials/DNS not captured above (AWS account, GCP project for any
-  FinTekkers-side API keys, Route 53 zone) are held outside this repo — if a
-  deploy needs one you can't find as an `$ENV_VAR`, treat it as a blocking
-  gap, not something to guess at.
+- Credentials or DNS not available as an `$ENV_VAR` (AWS account, GCP
+  project, Route 53 zone) are held outside this repo: if a deploy needs one,
+  treat it as a blocking gap, never guess.

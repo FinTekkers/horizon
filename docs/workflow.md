@@ -92,8 +92,10 @@ in the UI.
 The **ask reviewer** (HZ-729) is not a lifecycle step. When a step's reply
 carries asks, the server sends each one, once, to a reviewer on a provider
 other than the ask's author: Muse by default, or the project's
-`ask_review_provider`. If that provider is unavailable, the ask waits for
-review; it never falls back to the author's provider. The reviewer only
+`ask_review_provider`. If that provider is unavailable, the next declared
+provider that is not the author's reviews it; if none is free, the ask waits
+for review and the board shows when a reviewer is back. It
+never falls back to the author's provider. The reviewer only
 reviews: its `accept`, `amend` or `escalate` verdict and reasons are stored
 on the ask and shown in the item snapshot. See
 [`docs/agent-architecture.md`](agent-architecture.md#ask-review--an-independent-check-on-a-different-provider-hz-729).

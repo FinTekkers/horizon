@@ -143,6 +143,8 @@ let items = SEED_ITEMS.map((it) => ({
   blockedByAbandoned: false,
   blockedBy: [],
   dependents: [],
+  // HZ-1048: mock mode has no GitHub PR, so no GitHub review.
+  pr_review: null,
   ...it,
   currentStepKey: STEPS[it.cursor].key,
   moves: SEED_MOVES[it.id] ?? null,
@@ -423,6 +425,7 @@ export async function createItem({ title, outcome, metric, guardrails, priority 
       blockedByAbandoned: false,
       blockedBy: [],
       dependents: [],
+      pr_review: null,
       paused: false,
       events: [{ who: 'You', text: 'created this work item', color: '#5E4380', initials: 'YOU' }],
       last_activity_at: new Date().toISOString(),
@@ -817,7 +820,7 @@ export async function getFarmHealth() {
     farm: { status: 'running', since: ago(3600) },
     // HZ-574: HZ-103 waits for a capacity slot while holding its agent slot, so
     // Running now (2) plus that waiter (1) is the 3 agents busy.
-    capacity: { agents: slot(3, 4, 0), express: slot(0, 1), pm: slot(0, 1), checks: slot(2, 2, 1) },
+    capacity: { agents: slot(3, 4, 0), express: slot(0, 1), pm: slot(0, 1), checks: { ...slot(2, 2, 1), unthrottled24h: 0 } },
     waitingCount: 1,
     running: [
       { itemId: 'HZ-101', step: 'Specialist agent implements', slot: 'agent', startedAt: ago(372), holdsAgentSlot: false },
@@ -845,6 +848,20 @@ export async function getFarmHealth() {
         { ppid: 88, count: 1 },
       ],
       at: ago(600),
+    },
+    // HZ-1058: the project agent's reply counts over the last 7 days.
+    agentReplies: {
+      count: 2,
+      lastAt: ago(5400),
+      updatedAt: ago(300),
+      windowDays: 7,
+      turns: { web: 98, whatsapp: 43 },
+      invalid: 2,
+      failed: 0,
+      events: [
+        { at: ago(5400), project: 'Horizon', channel: 'web', why: 'reply_missing', retryWhy: null, outcome: 'retry_valid' },
+        { at: ago(260000), project: 'Sample Shop', channel: 'whatsapp', why: 'empty', retryWhy: null, outcome: 'retry_valid' },
+      ],
     },
     box: {
       load: [2.1, 1.8, 1.5],
@@ -916,6 +933,17 @@ export async function getFarmHealth() {
     ],
     // HZ-1023: no default-provider notes with HORIZON_DEFAULT_PROVIDER unset.
     provider: { notes: [] },
+    // HZ-1056: the agent kept on unchanged code through the last deploy.
+    agent: {
+      state: 'current',
+      commit: '7f3d1b0c2e4a6b8d0f1e3c5a7b9d2f4e6a8c0b1d',
+      startedCommit: 'a41c9e2d4f6b8a0c2e4d6f8b0a2c4e6d8f0b2a4c',
+      deployedCommit: '7f3d1b0c2e4a6b8d0f1e3c5a7b9d2f4e6a8c0b1d',
+      match: true,
+      whatsapp: null,
+      drainStartedAt: null,
+      drainLimitS: 600,
+    },
     // HZ-1046: Muse off on farmd only; chain skip unset on both. Model ids
     // come from the catalogue (they live in domain/ only).
     models: {

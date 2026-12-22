@@ -1,7 +1,8 @@
 // HZ-729: every open ask gets one independent review on a provider other than
 // its author's (server/src/askReview.js). Muse by default, the project's
-// ask_review_provider when set; no fallback — an unavailable reviewer leaves
-// the ask awaiting. The verdict (accept, amend, escalate) and its reasons are
+// ask_review_provider when set; HZ-1105: an unavailable reviewer falls back to
+// the next provider that did not write the ask, and with none free the ask
+// stays awaiting. The verdict (accept, amend, escalate) and its reasons are
 // stored on the ask_review table and shown in the item snapshot; the review
 // changes no item and no ask field. The farm call is always an injected stub:
 // no test here reaches farmd.
@@ -386,7 +387,7 @@ test('accept, amend and escalate: each verdict and its reasons are stored and sh
 
   const view = (askId) => shown(itemId, askId).review
   assert.deepEqual(view(accept.askId), {
-    status: 'done', provider: 'muse', verdict: 'accept', reasons: ['Fits the rules.'], amended_draft: null, refers_to: [], wait_reason: null, contradiction: null,
+    status: 'done', provider: 'muse', verdict: 'accept', reasons: ['Fits the rules.'], amended_draft: null, refers_to: [], wait_reason: null, wait_until: null, contradiction: null,
   })
   assert.equal(view(amend.askId).status, 'done')
   assert.equal(view(amend.askId).verdict, 'amend')
@@ -771,5 +772,161 @@ test('HZ-820: a soft ask Horizon dismissed when its item closed, with no review 
   for (const { askId } of [byOwner, ownerAsHorizon, blocking]) {
     assert.equal(f.callsFor(askId).length, 0)
     assert.equal(reviewRow(askId), undefined, 'not queued')
+  }
+})
+
+// ---- HZ-1105: fallback to another provider that did not write the ask ----
+
+// A third provider, injected: only claude and muse are declared today.
+const GAMMA = Object.freeze({ name: 'gamma', label: 'Gamma', defaultModel: 'gamma-1', models: [{ id: 'gamma-1', label: 'Gamma 1', selectable: true }] })
+const WITH_GAMMA = [...PROVIDERS, GAMMA]
+const CLAUDE_MODEL = askReview.reviewerModel('claude')
+const HOUR = 60 * 60 * 1000
+const T = Date.parse('2030-03-04T05:00:00Z')
+const iso = (ms) => new Date(ms).toISOString()
+const limitModel = (provider, model, untilMs) => store.markModelLimited(provider, model, iso(untilMs), 'test')
+const unlimit = () => store.clearModelLimits([MUSE_MODEL, CLAUDE_MODEL, 'gamma-1'])
+const ledger = () => db.prepare('SELECT model, reset_at FROM model_limit ORDER BY model').all()
+const refuse = (code) => Object.assign(new Error(code), { status: 503, code })
+// One ask through reviewOne, as a sweep would run it.
+const reviewAsk = (askId, opts) => {
+  db.prepare('INSERT OR IGNORE INTO ask_review (ask_id) VALUES (?)').run(askId)
+  return askReview.reviewOne(db.prepare('SELECT * FROM ask WHERE id = ?').get(askId), opts)
+}
+
+test('HZ-1105 candidates: the target, then the other declared providers in order, never the author; the author alone waits', () => {
+  const list = (authorProvider, projectSetting = null) => askReview.reviewerCandidates({ authorProvider, projectSetting, providers: WITH_GAMMA })
+  assert.deepEqual(list('claude').providers, ['muse', 'gamma'])
+  assert.deepEqual(list('muse').providers, ['claude', 'gamma'])
+  assert.deepEqual(list('muse', 'gamma').providers, ['gamma', 'claude'])
+  assert.deepEqual(list('gamma').providers, ['muse', 'claude'])
+  assert.deepEqual(askReview.chooseReviewer({ authorProvider: 'gamma', providers: WITH_GAMMA }), { provider: 'muse' })
+  assert.match(askReview.reviewerCandidates({ authorProvider: 'gamma', projectSetting: 'gamma', providers: [GAMMA] }).wait, /no provider other than Gamma/)
+})
+
+test('HZ-1105 metric 1: Claude author with Muse limited: the review runs on the third provider, never Muse, and the verdict names it', async () => {
+  const f = farm()
+  const { itemId, askId } = seedAsk({ provider: 'claude' })
+  limitModel('muse', MUSE_MODEL, T + HOUR)
+  try {
+    assert.equal(await reviewAsk(askId, { review: f.review, now: () => T, providers: WITH_GAMMA }), 'done')
+  } finally {
+    unlimit()
+  }
+  assert.deepEqual(f.callsFor(askId).map((b) => [b.provider, b.model]), [['gamma', 'gamma-1']])
+  const row = reviewRow(askId)
+  assert.deepEqual([row.status, row.verdict, row.provider, row.model, row.author_provider], ['done', 'accept', 'gamma', 'gamma-1', 'claude'])
+  assert.equal(shown(itemId, askId).review.provider, 'gamma')
+  retire(askId)
+})
+
+test('HZ-1105 metric 2: fake clock — Muse hits a usage limit at T; the same sweep gets the verdict from the fallback within 60 minutes, one new limit row', async () => {
+  let clock = T
+  let gammaAt = null
+  const f = farm((body) => {
+    if (body.provider === 'muse') throw refuse(`usage limited until ${iso(T + 5 * HOUR)}`)
+    gammaAt = clock
+    return { verdict: 'accept', reasons: ['fits'], refers_to: [], provider: body.provider }
+  })
+  const { askId } = seedAsk({ provider: 'claude' })
+  const before = ledger()
+  try {
+    assert.equal(await reviewAsk(askId, { review: f.review, now: () => clock, providers: WITH_GAMMA }), 'done')
+    assert.deepEqual(f.callsFor(askId).map((b) => b.provider), ['muse', 'gamma'], 'each candidate once, the author never')
+    assert.ok(gammaAt !== null && gammaAt - T <= HOUR, 'the verdict came within 60 minutes of the limit')
+    assert.deepEqual(ledger(), [...before, { model: MUSE_MODEL, reset_at: iso(T + 5 * HOUR) }], 'exactly one new limit row, for Muse')
+    const row = reviewRow(askId)
+    assert.deepEqual([row.status, row.provider, row.wait_until], ['done', 'gamma', null])
+  } finally {
+    unlimit()
+    retire(askId)
+  }
+})
+
+test('HZ-1105 metric 3: no eligible provider — the ask stays awaiting and the board payload shows the earliest reset', async () => {
+  const auth = await import('../src/auth.js')
+  const { loginFixtureUser } = await import('./helpers/session.mjs')
+  const { buildApp } = await import('../src/app.js')
+  const app = buildApp({ logger: false })
+  const owner = loginFixtureUser(auth, config, { email: 'hz1105@example.com', name: 'HZ 1105' })
+  await app.ready()
+  const f = farm()
+  const { itemId, askId } = seedAsk({ provider: 'claude' })
+  limitModel('muse', MUSE_MODEL, T + 5 * HOUR)
+  limitModel('gamma', 'gamma-1', T + 2 * HOUR)
+  try {
+    assert.equal(await reviewAsk(askId, { review: f.review, now: () => T, providers: WITH_GAMMA }), 'awaiting')
+    assert.equal(f.callsFor(askId).length, 0, 'no limited provider is called')
+    const res = await app.inject({ method: 'GET', url: '/api/items?v=2', headers: { cookie: owner.cookie } })
+    assert.equal(res.statusCode, 200, res.body)
+    const ask = res.json().items.find((i) => i.id === itemId).asks.find((a) => a.id === askId)
+    assert.equal(ask.review.status, 'awaiting')
+    assert.equal(ask.review.wait_until, iso(T + 2 * HOUR), 'the earlier of the two resets')
+    assert.match(ask.review.wait_reason, /^Gamma \(gamma-1\) is usage-limited until 2030-03-04 07:00 UTC$/)
+  } finally {
+    unlimit()
+    retire(askId)
+    await app.close()
+  }
+})
+
+test('HZ-1105 metric 5: a provider never reviews its own ask, even when it is the only one not limited — the ask stays awaiting', async () => {
+  const f = farm()
+  const { askId } = seedAsk({ provider: 'gamma' })
+  limitModel('muse', MUSE_MODEL, T + 3 * HOUR)
+  limitModel('claude', CLAUDE_MODEL, T + 4 * HOUR)
+  try {
+    for (const at of [T, T + HOUR, T + 2 * HOUR]) {
+      await reviewAsk(askId, { review: f.review, now: () => at, providers: WITH_GAMMA })
+    }
+    assert.deepEqual(f.calls.filter((b) => b.provider === 'gamma'), [], 'gamma is never called')
+    assert.equal(f.callsFor(askId).length, 0)
+    const row = reviewRow(askId)
+    assert.deepEqual([row.status, row.verdict, row.author_provider, row.wait_until], ['awaiting', null, 'gamma', iso(T + 3 * HOUR)])
+  } finally {
+    unlimit()
+    retire(askId)
+  }
+})
+
+test('HZ-1105 guardrail 3: a provider limited until T+1h is not called at T or T+30m, and is called at T+61m', async () => {
+  const f = farm()
+  const { askId } = seedAsk({ provider: 'claude' })
+  limitModel('muse', MUSE_MODEL, T + HOUR)
+  try {
+    for (const at of [T, T + 30 * 60 * 1000]) {
+      assert.equal(await reviewAsk(askId, { review: f.review, now: () => at }), at === T ? 'awaiting' : 'waiting')
+      assert.equal(f.callsFor(askId).length, 0, `no Muse call at T+${(at - T) / 60000}m`)
+    }
+    assert.equal(await reviewAsk(askId, { review: f.review, now: () => T + 61 * 60 * 1000 }), 'done')
+    assert.deepEqual(f.callsFor(askId).map((b) => b.provider), ['muse'])
+  } finally {
+    unlimit()
+    retire(askId)
+  }
+})
+
+test('HZ-1105 guardrail 3: after a 503 limit, repeat sweeps call nothing, add no limit row and report waiting with the same wait', async () => {
+  const f = farm(() => {
+    throw refuse(`usage limited until ${iso(T + 5 * HOUR)}`)
+  })
+  const { askId } = seedAsk({ provider: 'claude' })
+  try {
+    assert.equal(await reviewAsk(askId, { review: f.review, now: () => T }), 'awaiting')
+    assert.equal(f.callsFor(askId).length, 1)
+    const limits = ledger()
+    assert.deepEqual(limits.filter((l) => l.model === MUSE_MODEL), [{ model: MUSE_MODEL, reset_at: iso(T + 5 * HOUR) }])
+    const first = reviewRow(askId)
+    assert.equal(first.wait_until, iso(T + 5 * HOUR))
+    for (const minutes of [1, 2]) {
+      assert.equal(await reviewAsk(askId, { review: f.review, now: () => T + minutes * 60 * 1000 }), 'waiting')
+    }
+    assert.equal(f.callsFor(askId).length, 1, 'no further calls')
+    assert.deepEqual(ledger(), limits, 'no new limit rows')
+    const row = reviewRow(askId)
+    assert.deepEqual([row.status, row.wait_reason, row.wait_until], ['awaiting', first.wait_reason, first.wait_until])
+  } finally {
+    unlimit()
+    retire(askId)
   }
 })

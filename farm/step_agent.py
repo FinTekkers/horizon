@@ -4152,6 +4152,9 @@ def _timed_checks(
                 capture_screenshots=only_slot is None,
                 only_slot=only_slot,
                 check_scope=check_scope,
+                # HZ-1084: the suites this branch's diff can affect; pre-merge
+                # selects the same way. A targeted run ignores it.
+                select_suites=True,
                 child_env=child_env,
                 # HZ-327: flakes and per-test results ride on the result.
                 **_recording(),

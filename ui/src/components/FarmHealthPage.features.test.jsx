@@ -72,3 +72,55 @@ test('a reading from an older server with no features key shows no card', async 
   render(<FarmHealthPage health={{ data, error: null, loading: false }} onRefresh={() => {}} onOpenItem={() => {}} />)
   expect(screen.queryByRole('region', { name: 'Features' })).toBeNull()
 })
+
+// HZ-1058 metric 2, on the page: the Agent replies card shows the invalid
+// reply count farmd reports, by its accessible name and its visible figure.
+async function renderReplies(agentReplies) {
+  const data = { ...(await getFarmHealth()), agentReplies }
+  render(<FarmHealthPage health={{ data, error: null, loading: false }} onRefresh={() => {}} onOpenItem={() => {}} />)
+  return screen.getByRole('region', { name: 'Agent replies' })
+}
+
+const REPLIES = {
+  count: 1,
+  lastAt: '2026-12-18T10:04:11Z',
+  updatedAt: '2026-12-18T10:04:11Z',
+  windowDays: 7,
+  turns: { web: 3, whatsapp: 1 },
+  invalid: 1,
+  failed: 0,
+  events: [{ at: '2026-12-18T10:04:11Z', project: 'Horizon', channel: 'web', why: 'reply_missing', retryWhy: null, outcome: 'retry_valid' }],
+}
+
+test('metric 2: one invalid reply reads Invalid agent replies: 1, with its row, in amber', async () => {
+  const section = await renderReplies(REPLIES)
+  const fig = within(section).getByRole('group', { name: 'Invalid agent replies: 1' })
+  expect(fig.textContent).toContain('Invalid replies')
+  expect(fig.textContent).toContain('25.0% of turns')
+  expect(within(section).getByText('1 retried').className).toContain('farm-health__tag--amber')
+  const row = within(section).getAllByRole('row')[1]
+  expect(row.textContent).toContain('18 Dec 10:04 UTC')
+  expect(row.textContent).toContain('Horizon')
+  expect(row.textContent).toContain('Web')
+  expect(row.textContent).toContain('reply missing')
+  expect(row.textContent).toContain('Retry valid')
+  expect(section.querySelectorAll('input, button, select, textarea')).toHaveLength(0)
+})
+
+test('a failed turn reads red and names both tries; no invalid reply reads green with the window', async () => {
+  const failed = { ...REPLIES, invalid: 2, failed: 1, events: [{ ...REPLIES.events[0], channel: 'whatsapp', retryWhy: 'reply_missing', outcome: 'turn_failed' }] }
+  let section = await renderReplies(failed)
+  expect(within(section).getByText('1 turn failed').className).toContain('farm-health__tag--red')
+  expect(section.querySelector('.farm-health__design-why').textContent).toContain('reply missing (×2)')
+  cleanup()
+  section = await renderReplies({ ...REPLIES, count: 0, invalid: 0, events: [] })
+  expect(within(section).getByText('All replies valid')).toBeTruthy()
+  expect(within(section).getByRole('group', { name: 'Invalid agent replies: 0' }).textContent).toContain('no retries')
+  expect(section.textContent).toContain('No reply broke the schema in the last 7 days.')
+})
+
+test('with no reading the card is Unknown, not measured', async () => {
+  const section = await renderReplies(null)
+  expect(within(section).getByText('Unknown')).toBeTruthy()
+  expect(within(section).getByRole('group', { name: 'Invalid agent replies: not measured' })).toBeTruthy()
+})

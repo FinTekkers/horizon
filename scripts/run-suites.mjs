@@ -12,10 +12,17 @@
 //
 // Ctrl-C (SIGINT) or SIGTERM stops the whole run at once: the signal goes to
 // the running suite, and no further suite starts. Exit is 130 / 143.
+//
+// HZ-1084: HORIZON_SUITES, a comma-separated list of suite names, runs only
+// those suites (farm/checks.py sets it from checks-map.json's selection).
+// Unset or empty runs every suite, as before; a name that is not a suite
+// here runs every suite too, with a warning. It never reaches the suites
+// themselves, so a nested run of this script is never filtered by it.
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const STOP_STATUS = { SIGINT: 130, SIGTERM: 143 };
+export const SUITES_ENV = 'HORIZON_SUITES';
 
 // Split at the first ": " — suite names never hold one, and commands may
 // (a later ": " stays in the command).
@@ -29,9 +36,29 @@ export function parseSuite(arg) {
   return { name, command };
 }
 
+// The suites HORIZON_SUITES (envValue) asks for, in argument order, and the
+// line to print about it, or null when every suite runs silently.
+export function filterSuites(suites, envValue) {
+  const wanted = [...new Set(String(envValue ?? '').split(',').map((name) => name.trim()).filter(Boolean))];
+  if (wanted.length === 0) return { suites, notice: null };
+  const known = new Set(suites.map(({ name }) => name));
+  const unknown = wanted.filter((name) => !known.has(name));
+  if (unknown.length > 0) {
+    return { suites, notice: `run-suites: warning: ${SUITES_ENV} names no suite ${unknown.join(', ')} — running every suite\n` };
+  }
+  const kept = suites.filter(({ name }) => wanted.includes(name));
+  return { suites: kept, notice: `run-suites: running ${kept.map(({ name }) => name).join(', ')} (${SUITES_ENV})\n` };
+}
+
+function suiteEnv() {
+  const env = { ...process.env };
+  delete env[SUITES_ENV];
+  return env;
+}
+
 function runOne(command, state) {
   return new Promise((resolve) => {
-    const child = spawn('sh', ['-c', command], { stdio: 'inherit' });
+    const child = spawn('sh', ['-c', command], { stdio: 'inherit', env: suiteEnv() });
     state.child = child;
     child.on('error', (err) => {
       process.stderr.write(`run-suites: ${err.message}\n`);
@@ -86,7 +113,9 @@ async function main(args) {
     process.stderr.write(`${err.message}\n`);
     return 2;
   }
-  const { failed, stoppedBy } = await runSuites(suites);
+  const filtered = filterSuites(suites, process.env[SUITES_ENV]);
+  if (filtered.notice) process.stderr.write(filtered.notice);
+  const { failed, stoppedBy } = await runSuites(filtered.suites);
   if (stoppedBy !== null) return stoppedBy;
   if (failed.length === 0) return 0;
   process.stdout.write(`Failed suites:\n${failed.map((name) => `  - ${name}\n`).join('')}`);

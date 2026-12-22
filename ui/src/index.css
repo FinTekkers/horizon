@@ -342,6 +342,10 @@ button { font-family: var(--font-sans); }
 .farm-health__cell--lane { background: var(--agent-human); }
 .farm-health__cell--check { background: var(--success); }
 .farm-health__note { font-size: 13px; color: var(--text-secondary); }
+/* HZ-1078: the Capacity slots tile's unthrottled-rounds warning. */
+.farm-health__unthrottled { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.farm-health__unthrottled--warn { padding: 8px 10px; border-radius: 10px; background: var(--warning-bg); border: 1px solid var(--warning-border-soft); color: var(--admin-warning-text); font-weight: 600; }
+.farm-health__unthrottled--warn svg { flex: none; }
 .farm-health__row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
 .farm-health__card {
   display: flex; flex-direction: column; gap: 12px; padding: 20px;
@@ -363,6 +367,17 @@ button { font-family: var(--font-sans); }
 .farm-health__slot--agent { background: var(--primary-bg); color: var(--primary-ink); }
 .farm-health__slot--check { background: var(--success-bg); color: var(--success-ink); }
 .farm-health__slot--pm, .farm-health__slot--server { background: var(--agent-human-bg); color: var(--agent-human-ink); }
+/* HZ-1058: the Agent replies card's channel chips and figures. */
+.farm-health__slot--web { background: var(--primary-bg); color: var(--primary-ink); }
+.farm-health__slot--wa { background: var(--agent-human-bg); color: var(--agent-human-ink); }
+.farm-health__slot--web, .farm-health__slot--wa { white-space: nowrap; }
+.farm-health__replies-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.farm-health__fig { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border: 1px solid var(--subtle); border-radius: 12px; min-width: 0; }
+.farm-health__fig-name { font-size: 12px; font-weight: 600; color: var(--muted-strong); }
+.farm-health__fig-n { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.farm-health__fig-n--amber { color: var(--admin-warning-text); }
+.farm-health__fig-n--red { color: var(--danger-ink); }
+.farm-health__fig-note { font-size: 12px; color: var(--text-secondary); }
 .farm-health__muted { color: var(--muted-strong); }
 .farm-health__empty { margin: 0; font-size: 14px; color: var(--muted-strong); }
 .farm-health__error { margin: 0; font-size: 14px; color: var(--danger-ink); }
@@ -418,10 +433,29 @@ button { font-family: var(--font-sans); }
 .farm-health__design-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 14px; }
 .farm-health__design-facts dt { font-weight: 700; color: var(--muted-strong); }
 .farm-health__design-facts dd { margin: 0; overflow-wrap: anywhere; }
+/* HZ-1056: the Agent card — the agent's commit against the deployed one. */
+.farm-health__agent code { font-family: var(--font-mono); font-size: 0.9em; }
+.farm-health__agent-note {
+  margin: 0; padding: 8px 12px; border-radius: 10px; font-size: 14px; font-weight: 700;
+  background: var(--warning-bg); color: var(--admin-warning-text);
+}
+.farm-health__agent-procs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.farm-health__agent-proc {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px;
+  border: 1px solid var(--subtle); border-radius: 12px; font-size: 14px;
+}
+.farm-health__agent-proc-name { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.farm-health__agent-proc-meta { font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere; }
 .farm-health__design-why {
   margin: 0; padding: 10px 14px; border-left: 3px solid var(--danger); border-radius: 6px;
   background: var(--subtle); font-size: 13px;
 }
+/* HZ-1084: the Daily full run card's failed suites and merges since green. */
+.farm-health__full-run { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.farm-health__full-run-list { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.farm-health__full-run-list li { padding: 6px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.farm-health__full-run-list li:last-child { border-bottom: 0; }
+.farm-health__full-run[data-outcome='fail'] .farm-health__full-run-list[aria-label='Failed suites'] li { color: var(--danger-ink); }
 /* HZ-1033: the waterfall, one row per tool, in order. */
 .farm-health__ladder { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
 .farm-health__rung { display: grid; grid-template-columns: 26px minmax(110px, max-content) minmax(0, 1fr); gap: 4px 10px; align-items: baseline; padding: 10px 12px; font-size: 13px; }
@@ -1046,6 +1080,8 @@ button { font-family: var(--font-sans); }
 }
 /* HZ-333: waiting in its deploy target's queue. */
 .card__deploy-queue { font: 500 12px var(--font-sans); color: var(--warning-ink); margin-top: 4px; }
+/* HZ-1078: held before start because the check queue is full. */
+.card__hold { font: 500 12px var(--font-sans); color: var(--muted-strong); margin-top: 4px; overflow-wrap: anywhere; }
 /* HZ-230: past twice the usual duration. */
 .card__usual--long { color: var(--warning-ink); }
 
@@ -1054,6 +1090,9 @@ button { font-family: var(--font-sans); }
   font: 700 11px var(--font-sans); border-radius: 20px; padding: 4px 10px;
 }
 .status-pill__dot { width: 6px; height: 6px; border-radius: 50%; }
+/* HZ-1048: the GitHub review badge beside PR #n in the item header. */
+.status-pill--gh-approved { background: var(--success-bg); color: var(--success-ink); }
+.status-pill--gh-changes { background: var(--danger-bg); color: var(--danger-ink); }
 
 /* Dependency badges (HZ-95) — independent of StatusPill so Blocked/Paused/
    Queued never collapse into one indicator. --danger reads as "blocked" the
@@ -2125,6 +2164,10 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   background: var(--danger-bg-soft); border: 1px solid var(--danger-border-soft); border-radius: 10px;
   font: 600 12.5px var(--font-sans); color: var(--danger-ink);
 }
+/* HZ-1048: the GitHub changes-requested line reuses the conflict banner's
+   shape; it blocks nothing. */
+.step-card__conflict--review { gap: 8px; }
+.step-card__conflict--review svg { flex-shrink: 0; }
 /* HZ-710: the findings "Accept despite review findings" accepts despite. */
 .step-card__findings { flex-basis: 100%; margin: 0; padding-left: 18px; font-weight: 500; overflow-wrap: anywhere; }
 
@@ -2479,6 +2522,9 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
   .farm-health__slot-col { display: none; }
   /* HZ-969: one card a row; the design tables become lists, one row a block. */
   .farm-health__design-pair { grid-template-columns: minmax(0, 1fr); }
+  .farm-health__agent-procs { grid-template-columns: minmax(0, 1fr); }
+  /* HZ-1058: the Agent replies figures stack. */
+  .farm-health__replies-figs { grid-template-columns: minmax(0, 1fr); }
   .farm-health__design-table thead { display: none; }
   .farm-health__design-table tr { display: block; padding: 10px 0; border-top: 1px solid var(--subtle); }
   .farm-health__design-table td { display: block; padding: 2px 0; border-top: 0; }

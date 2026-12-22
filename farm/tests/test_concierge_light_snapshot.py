@@ -64,7 +64,7 @@ def clean_state(monkeypatch):
     ensure_dirs()
 
     def wipe():
-        for path in inbox.INBOX_DIR.glob("*/t_*.json"):
+        for path in [*inbox.INBOX_DIR.glob("*/t_*.json"), *inbox.INBOX_DIR.glob("*/t_*.claim")]:
             path.unlink()
         for path in STATE_DIR.glob("concierge-session-_p*"):
             path.unlink()

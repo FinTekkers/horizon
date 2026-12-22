@@ -21,7 +21,12 @@ process.env.FARM_RECOVERY_POLL_MS = String(60 * 60 * 1000)
 delete process.env.HORIZON_FARM_DIR
 for (const key of ['FARM_STEP_INDEXES', 'GITHUB_WEBHOOK_SECRET', 'GITHUB_TOKEN', 'HORIZON_REPO']) delete process.env[key]
 
-globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })
+// /farm/status says running, so orchestrator.init's farm start settles at once
+// instead of polling every 3 s until FARM_START_TIMEOUT_MS (5 min) runs out.
+globalThis.fetch = async (url) => {
+  const data = new URL(String(url)).pathname === '/farm/status' ? { status: 'running' } : { ok: true }
+  return { ok: true, status: 200, json: async () => data }
+}
 
 const REPO = 'ParvatiRealEstate/parvati-site'
 

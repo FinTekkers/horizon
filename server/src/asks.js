@@ -63,7 +63,7 @@ const supersedeStep = db.prepare(
 const WITH_REVIEW = `SELECT a.*, r.id AS review_id, r.status AS review_status, r.provider AS review_provider, r.verdict AS review_verdict,
           r.reasons_json AS review_reasons_json, r.amended_draft_json AS review_amended_draft_json,
           r.refers_to_json AS review_refers_to_json, r.wait_reason AS review_wait_reason,
-          r.contradiction_json AS review_contradiction_json
+          r.wait_until AS review_wait_until, r.contradiction_json AS review_contradiction_json
      FROM ask a LEFT JOIN ask_review r ON r.ask_id = a.id`
 const selectOpen = db.prepare(`${WITH_REVIEW} WHERE a.item_id = ? AND a.status = 'open' ORDER BY a.id DESC`)
 
@@ -243,6 +243,7 @@ function reviewOf(row) {
     amended_draft: row.review_amended_draft_json ? parseJson(row.review_amended_draft_json, null) : null,
     refers_to: Array.isArray(refersTo) ? refersTo : [],
     wait_reason: row.review_wait_reason,
+    wait_until: row.review_wait_until ?? null,
     contradiction: parseJson(row.review_contradiction_json, null),
   }
 }
@@ -279,7 +280,11 @@ export function parentClosedAsks(itemId) {
 // ---- HZ-731: blocking asks hold gates and the start of work ----
 
 // Only kind 'blocking' is read: a soft ask or a split never holds anything.
-const selectOpenBlocking = db.prepare("SELECT id, draft_json FROM ask WHERE item_id = ? AND kind = 'blocking' AND status = 'open' ORDER BY id")
+// LEFT JOIN: an ask with no review row yet still holds (HZ-1105).
+const selectOpenBlocking = db.prepare(`
+  SELECT a.id, a.draft_json, r.status AS review_status, r.wait_until AS review_wait_until
+    FROM ask a LEFT JOIN ask_review r ON r.ask_id = a.id
+   WHERE a.item_id = ? AND a.kind = 'blocking' AND a.status = 'open' ORDER BY a.id`)
 // Open and filed blocking asks, oldest first, each with the item it filed (the
 // work_item row's fields the start check reads, or NULLs while unfiled).
 const selectStartAsks = db.prepare(`
@@ -289,10 +294,16 @@ const selectStartAsks = db.prepare(`
    WHERE a.item_id = ? AND a.kind = 'blocking' AND a.status IN ('open','filed') ORDER BY a.id`)
 const selectAskHolders = db.prepare("SELECT DISTINCT item_id FROM ask WHERE filed_item_id = ? AND kind = 'blocking' AND status = 'filed'")
 
-// The item's open blocking asks as { id, title }. Caretaker approves no gate
-// while this is non-empty.
+// The item's open blocking asks as { id, title, review_status,
+// review_wait_until } — the review fields null while no review row exists.
+// Caretaker approves no gate while this is non-empty.
 export function openBlockingAsks(itemId) {
-  return selectOpenBlocking.all(itemId).map((row) => ({ id: row.id, title: parseDraft(row.draft_json).title ?? '' }))
+  return selectOpenBlocking.all(itemId).map((row) => ({
+    id: row.id,
+    title: parseDraft(row.draft_json).title ?? '',
+    review_status: row.review_status ?? null,
+    review_wait_until: row.review_wait_until ?? null,
+  }))
 }
 
 // What lifecycle.askStartHold judges: each open or filed blocking ask, with

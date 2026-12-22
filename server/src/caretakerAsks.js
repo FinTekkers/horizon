@@ -25,12 +25,20 @@
 // UNIQUE key is the claim, so a restart or a second tick adds nothing. A
 // ping is claimed as action 'escalate'. A 'file' row is from before HZ-793:
 // that ask was filed, or its failure pinged, so it is never selected again.
+//
+// HZ-1105: a blocking ask whose review is 'awaiting' with a wait_until (every
+// reviewer it may use is usage-limited) is "awaiting review": the gate still
+// holds, one event says so, and nobody is pinged — the owner hears once the
+// verdict lands. Its claim is a 'gate_hold' row, outcome 'skipped', error
+// AWAITING_REVIEW…; if the review later waits for any other reason, holdGate
+// drops that row and pings as for any open blocker.
 
 import { db } from './db.js'
 import * as store from './store.js'
 import { STEPS, ACCEPT_GATE_INDEX, isClosed } from '../../domain/js/lifecycle.js'
 import { redact } from './caretakerRules.js'
 import { ACT_GATES } from './caretakerActor.js'
+import { ARRIVAL_RUN_SQL } from './caretaker.js'
 import { openBlockingAsks, stepLabel } from './asks.js'
 import { ownerJid } from './waApprovers.js'
 
@@ -59,8 +67,7 @@ const selectAskCandidates = db.prepare(`
 // key caretaker.js and caretakerActor.js use.
 const selectHeldItems = db.prepare(`
   SELECT w.id AS item_id, w.title, w.cursor, w.project_id, w.autopilot_off, p.autopilot,
-         COALESCE((SELECT MAX(s.id) FROM step_run s WHERE s.item_id = w.id
-               AND s.step_index = w.cursor - 1 AND s.substep_id IS NULL AND s.status = 'done'), 0) AS arrival_run_id
+         ${ARRIVAL_RUN_SQL} AS arrival_run_id
     FROM work_item w JOIN project p ON p.id = w.project_id
    WHERE p.autopilot IN ('shadow','on') AND p.enabled = 1 AND w.abandoned_at IS NULL
      AND w.cursor IN (${HOLD_GATES.join(',')})
@@ -71,6 +78,12 @@ const selectItemOff = db.prepare('SELECT autopilot_off FROM work_item WHERE id =
 const insertAction = db.prepare(`
   INSERT OR IGNORE INTO caretaker_ask_action (ask_id, item_id, project_id, action, mode, gate_index, arrival_run_id, outcome, error, acted_at_ms)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+// The awaiting-review claim of one (ask, gate, arrival), released for holdGate.
+const AWAITING_REVIEW = 'awaiting review until '
+const deleteAwaitingClaim = db.prepare(`
+  DELETE FROM caretaker_ask_action
+   WHERE ask_id = ? AND action = 'gate_hold' AND mode = ? AND gate_index = ? AND arrival_run_id = ?
+     AND outcome = 'skipped' AND error LIKE '${AWAITING_REVIEW}%'`)
 const insertEvent = db.prepare("INSERT INTO event (item_id, who, text, color, initials) VALUES (?, 'Caretaker', ?, '#4A6B5D', 'CT')")
 const insertPing = db.prepare(`
   INSERT OR IGNORE INTO caretaker_ping (project_id, item_id, reason, dedupe_key, recipient, body, created_at_ms)
@@ -137,12 +150,43 @@ function notifyOwner(row, nowMs, owner) {
   })()
 }
 
+// A blocking ask waiting only for a reviewer to be free (HZ-1105).
+const awaitingReview = (ask) => ask.review_status === 'awaiting' && typeof ask.review_wait_until === 'string' && ask.review_wait_until !== ''
+const untilText = (iso) => {
+  const ms = Date.parse(iso)
+  return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC` : iso
+}
+
+// One "awaiting review" per (blocking ask, gate, arrival): one event, no
+// ping, in either mode. The gate still holds.
+function awaitReview(row, ask, nowMs) {
+  const gate = STEPS[row.cursor].label
+  return db.transaction(() => {
+    const mode = row.autopilot
+    const error = `${AWAITING_REVIEW}${ask.review_wait_until}`
+    if (insertAction.run(ask.id, row.item_id, row.project_id, 'gate_hold', mode, row.cursor, row.arrival_run_id, 'skipped', error, nowMs).changes !== 1) {
+      return false
+    }
+    const until = untilText(ask.review_wait_until)
+    if (mode === 'on') {
+      insertEvent.run(row.item_id, `Autopilot did not approve “${gate}”: the blocking ask ${quote(ask.title)} is awaiting review (no reviewer until ${until})`)
+    } else {
+      insertEvent.run(row.item_id, `caretaker would hold “${gate}” for the blocking ask ${quote(ask.title)}, awaiting review (no reviewer until ${until})`)
+    }
+    return true
+  })()
+}
+
 // One hold per (open blocking ask, gate, arrival): in 'on', one owner ping
-// and one event; in shadow, the event.
+// and one event; in shadow, the event. A review back to 'awaiting' for any
+// other reason first releases its awaiting-review claim for this arrival, so
+// the ask is not left silent. Once a review runs the claim stays: the
+// verdict reaches the owner through notifyOwner.
 function holdGate(row, ask, nowMs, owner) {
   const gate = STEPS[row.cursor].label
   return db.transaction(() => {
     const mode = row.autopilot
+    if (ask.review_status === 'awaiting') deleteAwaitingClaim.run(ask.id, mode, row.cursor, row.arrival_run_id)
     if (insertAction.run(ask.id, row.item_id, row.project_id, 'gate_hold', mode, row.cursor, row.arrival_run_id, mode === 'on' ? 'ok' : 'skipped', null, nowMs).changes !== 1) {
       return false
     }
@@ -164,7 +208,7 @@ let sweeping = false
 // Exported for the tests; init() below is the only production caller. Never
 // throws.
 export async function sweepAsks({ log, now = Date.now, owner = ownerJid } = {}) {
-  const counts = { notified: 0, held: 0 }
+  const counts = { notified: 0, held: 0, awaitingReview: 0 }
   if (sweeping) return { ...counts, skipped: true }
   sweeping = true
   let changed = false
@@ -184,7 +228,12 @@ export async function sweepAsks({ log, now = Date.now, owner = ownerJid } = {}) 
       try {
         if (itemOff(row)) continue
         for (const ask of openBlockingAsks(row.item_id)) {
-          if (holdGate(row, ask, now(), owner())) {
+          if (awaitingReview(ask)) {
+            if (awaitReview(row, ask, now())) {
+              counts.awaitingReview++
+              changed = true
+            }
+          } else if (holdGate(row, ask, now(), owner())) {
             counts.held++
             changed = true
           }

@@ -306,6 +306,37 @@ export function agentTurnCausesOf(raw) {
   return out
 }
 
+// HZ-1058: the project agent's reply counts, from farmd's `agent_replies`
+// (farm/agent_reply_stats.py). Counts and fixed codes only, never reply text.
+// Null when farmd sent none (no turn yet, farmd down) or a count is malformed;
+// a malformed event row is dropped on its own.
+const AGENT_REPLY_CHANNELS = new Set(['web', 'whatsapp'])
+const AGENT_REPLY_WHYS = new Set(['empty', 'not_json', 'reply_missing'])
+const AGENT_REPLY_OUTCOMES = new Set(['retry_valid', 'turn_failed'])
+const MAX_AGENT_REPLY_EVENTS = 5
+const countOf = (v) => (Number.isInteger(v) && v >= 0 ? v : null)
+function agentRepliesOf(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const counts = [raw.count, raw.window_days, raw.turns?.web, raw.turns?.whatsapp, raw.invalid, raw.failed].map(countOf)
+  if (counts.includes(null) || typeof raw.updated_at !== 'string') return null
+  if (raw.last_at !== null && typeof raw.last_at !== 'string') return null
+  const [count, windowDays, web, whatsapp, invalid, failed] = counts
+  const events = []
+  for (const e of Array.isArray(raw.events) ? raw.events.slice(0, MAX_AGENT_REPLY_EVENTS) : []) {
+    if (!e || typeof e.at !== 'string' || !AGENT_REPLY_CHANNELS.has(e.channel) || !AGENT_REPLY_WHYS.has(e.why)) continue
+    if (!AGENT_REPLY_OUTCOMES.has(e.outcome) || (e.retry_why !== null && !AGENT_REPLY_WHYS.has(e.retry_why))) continue
+    events.push({
+      at: e.at,
+      project: typeof e.project === 'string' ? e.project : null,
+      channel: e.channel,
+      why: e.why,
+      retryWhy: e.retry_why,
+      outcome: e.outcome,
+    })
+  }
+  return { count, lastAt: raw.last_at, updatedAt: raw.updated_at, windowDays, turns: { web, whatsapp }, invalid, failed, events }
+}
+
 const isoOfSql = (sql) => {
   const ms = typeof sql === 'string' ? msOf(sql) : NaN
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null
@@ -338,6 +369,8 @@ export const defaultDeps = {
   // HZ-1046: the usage limits active now, by model id, and each model's last finished step.
   modelLimits: () => store.activeModelLimits(Date.now()),
   lastRunByModel: () => store.lastRunByModel(),
+  // HZ-1084: each repo's latest daily full run.
+  fullSuiteRuns: () => store.latestFullSuiteRuns(),
 }
 
 // ---- HZ-969: design steps ----
@@ -447,6 +480,44 @@ export function defaultProviderOf(raw) {
   const known = (v) => typeof v === 'string' && names.includes(v)
   if (!known(raw.provider) || !DEFAULT_PROVIDER_REASONS.includes(raw.reason)) return null
   return { provider: raw.provider, reason: raw.reason, requested: known(raw.requested) ? raw.requested : null }
+}
+
+// ---- HZ-1056: the project agent's code ----
+
+// farmd's agent states (farm/agent_version.py's STATE_*).
+export const AGENT_STATES = Object.freeze(['current', 'draining', 'not_running'])
+const COMMIT_SHAPE = /^[0-9a-f]{7,40}$/
+const commitOf = (v) => (typeof v === 'string' && COMMIT_SHAPE.test(v) ? v : null)
+
+// One agent process's code, field by field: `commit` is the effective commit
+// — the deployed one once farmd confirmed the process's code is unchanged.
+// `match` is re-checked here, so it is never true for a draining process or
+// unequal commits. Its pid never reaches the snapshot.
+function agentProcessOf(raw) {
+  if (!raw || typeof raw !== 'object' || !AGENT_STATES.includes(raw.state)) return null
+  const commit = commitOf(raw.commit)
+  const deployedCommit = commitOf(raw.deployed_commit)
+  return {
+    state: raw.state,
+    commit,
+    startedCommit: commitOf(raw.started_commit),
+    deployedCommit,
+    match: raw.match === true && raw.state === 'current' && commit !== null && commit === deployedCommit,
+  }
+}
+
+// The agent block of farmd's /farm/status, or null: farmd down, or older
+// than HZ-1056. It is the web project agent; `whatsapp` is the WhatsApp
+// concierge's own process (HZ-1055), null when WhatsApp is off.
+export function agentOf(raw) {
+  const web = agentProcessOf(raw)
+  if (!web) return null
+  return {
+    ...web,
+    whatsapp: agentProcessOf(raw.whatsapp),
+    drainStartedAt: typeof raw.drain_started_at === 'string' ? raw.drain_started_at.slice(0, 40) : null,
+    drainLimitS: Number.isInteger(raw.drain_limit_s) && raw.drain_limit_s >= 0 ? raw.drain_limit_s : null,
+  }
 }
 
 // The server's resolution with Muse's on/off taken from farmd, the box that
@@ -694,9 +765,14 @@ export async function collectOnce(deps = defaultDeps) {
   capacity.agents.waiting = agentsWaiting
   capacity.pm.waiting = pmWaiting
   capacity.checks.waiting = checksWaiting
+  // HZ-1078: check rounds that ran with no slot after the wait ceiling, last
+  // 24 h. A tile warning only, so deriveHealth never reads it.
+  capacity.checks.unthrottled24h = finite(checksRaw.unthrottled_24h)
   const checkHolders = checkHoldersOf(checksRaw.holders)
   const zombies = zombiesOf(farmRaw?.zombies)
   const agentTurnCauses = agentTurnCausesOf(farmRaw?.agent_turn_causes)
+  // HZ-1058: advisory only, so it never reaches deriveHealth below.
+  const agentReplies = agentRepliesOf(farmRaw?.agent_replies)
 
   // Recent: deploys that went live, farm (re)starts and this server's own boot, last 24 h.
   const sinceMs = now - RECENT_WINDOW_MS
@@ -739,6 +815,7 @@ export async function collectOnce(deps = defaultDeps) {
     checkHolders,
     zombies,
     agentTurnCauses,
+    agentReplies,
     box,
     services,
     recent,
@@ -748,6 +825,10 @@ export async function collectOnce(deps = defaultDeps) {
     provider,
     // HZ-1046: advisory only, so it never reaches deriveHealth above.
     models: modelsOf(providersRaw, { limits: readDep(deps.modelLimits), lastRun: readDep(deps.lastRunByModel), nowMs: now }),
+    // HZ-1056: advisory, like models; deriveHealth never reads it.
+    agent: agentOf(farmRaw?.agent),
+    // HZ-1084: advisory too; a red full run never turns the farm red.
+    fullSuiteRuns: readDep(deps.fullSuiteRuns) || [],
   }
 }
 
@@ -793,6 +874,55 @@ const pubFeatures = (rows) =>
     whenOff: str(f?.whenOff),
   }))
 
+const pubAgentReplies = (a) => ({
+  count: num(a.count) ?? 0,
+  lastAt: str(a.lastAt, 40),
+  updatedAt: str(a.updatedAt, 40),
+  windowDays: num(a.windowDays) ?? 0,
+  turns: { web: num(a.turns?.web) ?? 0, whatsapp: num(a.turns?.whatsapp) ?? 0 },
+  invalid: num(a.invalid) ?? 0,
+  failed: num(a.failed) ?? 0,
+  events: (a.events || []).slice(0, MAX_AGENT_REPLY_EVENTS).map((e) => ({
+    at: str(e?.at, 40),
+    project: str(e?.project, 100),
+    channel: pick(AGENT_REPLY_CHANNELS, e?.channel),
+    why: pick(AGENT_REPLY_WHYS, e?.why),
+    retryWhy: pick(AGENT_REPLY_WHYS, e?.retryWhy),
+    outcome: pick(AGENT_REPLY_OUTCOMES, e?.outcome),
+  })),
+})
+
+// The snapshot's agent block, through agentOf's checks again.
+const pubAgentProcess = (a) =>
+  a && typeof a === 'object' && AGENT_STATES.includes(a.state)
+    ? {
+        state: a.state,
+        commit: commitOf(a.commit),
+        startedCommit: commitOf(a.startedCommit),
+        deployedCommit: commitOf(a.deployedCommit),
+        match: a.match === true && a.state === 'current' && commitOf(a.commit) !== null && a.commit === a.deployedCommit,
+      }
+    : null
+
+const pubAgent = (a) => {
+  const web = pubAgentProcess(a)
+  return web && { ...web, whatsapp: pubAgentProcess(a.whatsapp), drainStartedAt: str(a.drainStartedAt, 40), drainLimitS: num(a.drainLimitS) }
+}
+
+// HZ-1084: named keys only. Shas, subjects and suite names, never output.
+const MAX_FULL_SUITE_MERGES = 50
+const pubFullSuiteRun = (r) => ({
+  repo: str(r?.repo, 120),
+  outcome: ['pass', 'fail', 'error'].includes(r?.outcome) ? r.outcome : null,
+  mainSha: str(r?.mainSha, 40),
+  finishedAt: isoOfSql(r?.finishedAt),
+  failedSuites: (Array.isArray(r?.failedSuites) ? r.failedSuites : []).map((v) => str(v, 60)).filter(Boolean),
+  lastGreen: r?.lastGreen ? { mainSha: str(r.lastGreen.mainSha, 40), finishedAt: isoOfSql(r.lastGreen.finishedAt) } : null,
+  mergesSinceGreen: (Array.isArray(r?.mergesSinceGreen) ? r.mergesSinceGreen : [])
+    .slice(0, MAX_FULL_SUITE_MERGES)
+    .map((m) => ({ sha: str(m?.sha, 40), subject: str(m?.subject, 200) })),
+})
+
 export function toPublic(snapshot) {
   const s = snapshot || {}
   const box = s.box || {}
@@ -806,7 +936,7 @@ export function toPublic(snapshot) {
       agents: pubSlot(capacity.agents),
       express: pubSlot(capacity.express),
       pm: pubSlot(capacity.pm),
-      checks: pubSlot(capacity.checks),
+      checks: { ...pubSlot(capacity.checks), unthrottled24h: num(capacity.checks?.unthrottled24h) },
     },
     waitingCount: num(s.waitingCount) ?? 0,
     running: (s.running || []).map(pubRow),
@@ -820,6 +950,8 @@ export function toPublic(snapshot) {
         }
       : null,
     agentTurnCauses: agentTurnCausesOf(s.agentTurnCauses),
+    // HZ-1058: named keys only, through agentRepliesOf's checks again.
+    agentReplies: s.agentReplies ? pubAgentReplies(s.agentReplies) : null,
     box: {
       load: Array.isArray(box.load) ? box.load.slice(0, 3).map(num) : null,
       vcpus: num(box.vcpus),
@@ -859,6 +991,8 @@ export function toPublic(snapshot) {
         .filter(Boolean),
     },
     models: pubModels(s.models),
+    agent: pubAgent(s.agent),
+    fullSuiteRuns: (Array.isArray(s.fullSuiteRuns) ? s.fullSuiteRuns : []).map(pubFullSuiteRun),
   }
 }
 
