@@ -5,6 +5,10 @@ import os
 from pathlib import Path
 
 FARM_PORT = int(os.environ.get("FARM_PORT", "4100"))
+# HZ-1125: farmd's second loopback listener, serving only the routes a step
+# posts to. A tenant session's FARM_PORT names it; the host firewall
+# (infra/host/tenant-firewall.nft) lets hz-tenants reach this port and not 4100.
+FARM_TENANT_PORT = int(os.environ.get("FARM_TENANT_PORT", "4101"))
 HORIZON_URL = os.environ.get("HORIZON_URL", "http://localhost:3001")
 # farmd's credential for /api/farm/* on the Node server. HZ-140: farmd is the
 # only farm process that holds it — tmux_mgr.py refuses to forward it into any

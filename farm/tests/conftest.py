@@ -108,6 +108,18 @@ os.environ["FARM_WA_ENABLED"] = "0"
 # in-process tests that exercise the launch turn it back on explicitly.
 os.environ["FARM_AGENT_DISABLED"] = "1"
 os.environ["FARM_SHARED_SECRET"] = STUB_SHARED_SECRET
+# HZ-1125: a test farmd binds its tenant listener on FARM_TENANT_PORT. The
+# default, 4101, is the live farmd's: a test farmd holding it across a live
+# restart would take tenant steps' only farmd port. Hard-assigned, never 4101.
+def _free_loopback_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+os.environ["FARM_TENANT_PORT"] = str(_free_loopback_port())
 # HZ-537: the knowledge cache defaults to ~/.horizon/knowledge, the real one.
 os.environ["FARM_KNOWLEDGE_DIR"] = os.path.join(TEST_FARM_HOME, "knowledge")
 # HZ-1047: Muse's session logs default to ~/.local/share/muse/sessions, the

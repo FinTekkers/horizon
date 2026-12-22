@@ -18,7 +18,17 @@
 #      farm user's, mode 0711, and re-runs the helper for every existing
 #      hz-p<id> whose primary group is hz-tenants, so each gets its 2750
 #      results dir for tenant Task jobs (the helper is idempotent),
-#   7. installs the sudoers rules (the helper's, and tenant-entry run as any
+#   7. HZ-1125: installs the tenant firewall — tenant-firewall.nft to
+#      /etc/horizon/, root-owned 0644, and horizon-tenant-firewall.service,
+#      which loads it at boot — then enables and restarts the unit, checks the
+#      inet horizon_tenants table is loaded and, when a run user exists to
+#      probe as, runs verify-tenant-firewall.sh. Before anything is installed
+#      the file is checked with `nft -c`, and the script refuses while
+#      nftables.service is enabled with a config that flushes the ruleset
+#      (it would wipe this table at its next start). It touches no other
+#      table, chain or unit. Install only once farmd serves its tenant
+#      listener (/farm/status tenantListener: true) — see DEPLOY.md,
+#   8. installs the sudoers rules (the helper's, and tenant-entry run as any
 #      member of hz-tenants) to /etc/sudoers.d/horizon-tenant, 0440, and checks
 #      the whole sudoers tree with `visudo -c` (removing it again on failure).
 # Any failure stops the script; a sudoers file that fails visudo is never
@@ -34,6 +44,16 @@
 #      HORIZON_TENANT_JOBS_ROOT  the tenant jobs root (default
 #                           /var/lib/horizon/tenant-jobs) — for the tests only:
 #                           farm/config.py and tenant-entry name the default.
+#      HORIZON_NFT_DEST     where tenant-firewall.nft goes (default
+#                           /etc/horizon/tenant-firewall.nft) — for the tests
+#                           only: the unit names the default path.
+#      HORIZON_SYSTEMD_DIR  where the unit goes (default /etc/systemd/system)
+#                           — for the tests only.
+#      HORIZON_NFTABLES_CONF  the stock nftables.service config (default
+#                           /etc/nftables.conf) — for the tests only.
+#      HORIZON_FIREWALL_VERIFY  the probe script (default
+#                           verify-tenant-firewall.sh beside this one) — for
+#                           the tests only.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,6 +63,11 @@ LIBEXEC="${HORIZON_LIBEXEC:-/usr/local/libexec/horizon}"
 TOKEN_DIR=/etc/horizon/tenant-tokens
 JOBS_ROOT="${HORIZON_TENANT_JOBS_ROOT:-/var/lib/horizon/tenant-jobs}"
 SUDOERS_DEST=/etc/sudoers.d/horizon-tenant
+NFT_DEST="${HORIZON_NFT_DEST:-/etc/horizon/tenant-firewall.nft}"
+SYSTEMD_DIR="${HORIZON_SYSTEMD_DIR:-/etc/systemd/system}"
+NFTABLES_CONF="${HORIZON_NFTABLES_CONF:-/etc/nftables.conf}"
+FIREWALL_UNIT=horizon-tenant-firewall.service
+FIREWALL_VERIFY="${HORIZON_FIREWALL_VERIFY:-$HERE/verify-tenant-firewall.sh}"
 
 fail() {
   echo "install-tenant-host: ERROR $1" >&2
@@ -54,6 +79,14 @@ visudo -cf "$HERE/horizon-tenant.sudoers" >/dev/null || fail "horizon-tenant.sud
 # Without httpx every tenant step dies on its first import (HZ-773).
 [ -x "$FARM_PY" ] && "$FARM_PY" -c 'import httpx' >/dev/null 2>&1 || fail "$FARM_PY cannot import httpx — is the farm venv installed?"
 groupadd -f hz-tenants
+getent group hz-tenants >/dev/null || fail "the hz-tenants group is missing — the firewall would match no one"
+# HZ-1125: the firewall file must load (nft resolves hz-tenants here) before
+# anything is installed. A stock nftables.service config starts with `flush
+# ruleset`: enabled, it would wipe horizon_tenants at its next start.
+nft -c -f "$HERE/tenant-firewall.nft" >/dev/null || fail "tenant-firewall.nft does not load"
+if systemctl is-enabled --quiet nftables.service 2>/dev/null && grep -qE '^[[:space:]]*flush[[:space:]]+ruleset' "$NFTABLES_CONF" 2>/dev/null; then
+  fail "nftables.service is enabled and $NFTABLES_CONF flushes the ruleset — it would wipe the tenant firewall; disable it or drop the flush first"
+fi
 install -d -o root -g root -m 0755 "$LIBEXEC"
 install -o root -g root -m 0755 "$HERE/horizon-provision-run-user" "$LIBEXEC/horizon-provision-run-user"
 
@@ -82,6 +115,24 @@ if [ -n "$tenants_gid" ]; then
     HORIZON_TENANT_JOBS_ROOT="$JOBS_ROOT" "$LIBEXEC/horizon-provision-run-user" "$id"
   done
 fi
+
+# HZ-1125: the tenant firewall — its own table and unit, nothing else.
+install -d -o root -g root -m 0755 "$(dirname "$NFT_DEST")"
+install -o root -g root -m 0644 "$HERE/tenant-firewall.nft" "$NFT_DEST"
+install -o root -g root -m 0644 "$HERE/$FIREWALL_UNIT" "$SYSTEMD_DIR/$FIREWALL_UNIT"
+systemctl daemon-reload
+systemctl enable "$FIREWALL_UNIT"
+# restart, not start: a oneshot that already ran would not reload a new file.
+systemctl restart "$FIREWALL_UNIT" || fail "$FIREWALL_UNIT did not start"
+nft list table inet horizon_tenants >/dev/null || fail "the inet horizon_tenants table is not loaded"
+probe_user="$(printf '%s\n' ${run_user_ids:-} | sort -n | head -1)"
+if [ -n "$probe_user" ]; then
+  HORIZON_PROBE_USER="hz-p$probe_user" HORIZON_FARM_USER="$FARM_USER" bash "$FIREWALL_VERIFY" \
+    || fail "the tenant firewall is installed but verify-tenant-firewall.sh failed (above)"
+else
+  echo "install-tenant-host: no run user yet — run verify-tenant-firewall.sh once one exists"
+fi
+
 install -o root -g root -m 0440 "$HERE/horizon-tenant.sudoers" "$SUDOERS_DEST"
 if ! visudo -c >/dev/null; then
   rm -f "$SUDOERS_DEST"

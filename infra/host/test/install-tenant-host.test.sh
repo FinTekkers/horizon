@@ -10,6 +10,11 @@
 # getent lists $STUB_PASSWD for `getent passwd`, and reports hz-tenants as gid
 # 997. install copies into $WORK and applies -m; its -o/-g are only checked
 # in the logged argv, since this runs without root.
+#
+# HZ-1125: nft and systemctl are logging stubs too (nft -c fails with
+# STUB_NFT_BAD=1; nftables.service reads as enabled with
+# STUB_NFTABLES_ENABLED=1), and verify-tenant-firewall.sh is replaced by a
+# stub that logs which user it would probe as.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +28,12 @@ LOG="$WORK/log"
 LIBEXEC="$WORK/libexec"
 HOME_ROOT="$WORK/home"
 JOBS_ROOT="$WORK/tenant-jobs"
-mkdir -p "$STUBS" "$HOME_ROOT/hz-p4" "$HOME_ROOT/hz-p12"
+NFT_DEST="$WORK/etc-horizon/tenant-firewall.nft"
+SYSTEMD_DIR="$WORK/systemd"
+NFTABLES_CONF="$WORK/nftables.conf"
+UNIT=horizon-tenant-firewall.service
+mkdir -p "$STUBS" "$HOME_ROOT/hz-p4" "$HOME_ROOT/hz-p12" "$SYSTEMD_DIR"
+printf '#!/usr/sbin/nft -f\nflush ruleset\n' >"$NFTABLES_CONF"
 
 pass=0
 fail=0
@@ -87,7 +97,23 @@ case "$1 ${2:-}" in
   *) exit 2 ;;
 esac
 STUB
-chmod +x "$STUBS"/*
+cat >"$STUBS/nft" <<'STUB'
+#!/usr/bin/env bash
+printf 'nft %s\n' "$*" >>"${LOG:?}"
+[ "$1" = -c ] && [ "${STUB_NFT_BAD:-0}" = 1 ] && exit 1
+exit 0
+STUB
+cat >"$STUBS/systemctl" <<'STUB'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >>"${LOG:?}"
+[ "$1" = is-enabled ] && { [ "${STUB_NFTABLES_ENABLED:-0}" = 1 ]; exit; }
+exit 0
+STUB
+cat >"$WORK/verify" <<'STUB'
+#!/usr/bin/env bash
+printf 'verify-tenant-firewall %s %s\n' "$HORIZON_PROBE_USER" "$HORIZON_FARM_USER" >>"${LOG:?}"
+STUB
+chmod +x "$STUBS"/* "$WORK/verify"
 printf '#!/bin/sh\nexit 0\n' >"$WORK/python-httpx"
 chmod +x "$WORK/python-httpx"
 
@@ -100,13 +126,19 @@ hz-p12:x:991:997::$HOME_ROOT/hz-p12:/usr/sbin/nologin
 hz-pX:x:992:997::$HOME_ROOT/hz-pX:/usr/sbin/nologin
 hz-p5:x:993:1000::$HOME_ROOT/hz-p5:/usr/sbin/nologin"
 
+FIREWALL_ENV=(HORIZON_NFT_DEST="$NFT_DEST" HORIZON_SYSTEMD_DIR="$SYSTEMD_DIR" HORIZON_NFTABLES_CONF="$NFTABLES_CONF"
+  HORIZON_FIREWALL_VERIFY="$WORK/verify")
+
 run_installer() {
   : >"$LOG"
   env PATH="$STUBS:$PATH" LOG="$LOG" HORIZON_LIBEXEC="$LIBEXEC" HORIZON_FARM_PYTHON="$WORK/python-httpx" \
     HORIZON_TENANT_JOBS_ROOT="$JOBS_ROOT" HORIZON_RUN_USER_HOME_ROOT="$HOME_ROOT" STUB_PASSWD="$PASSWD" \
-    bash "$INSTALLER" >"$WORK/out" 2>&1
+    "${FIREWALL_ENV[@]}" "$@" bash "$INSTALLER" >"$WORK/out" 2>&1
   STATUS=$?
 }
+# The firewall's nft and systemctl calls, in order.
+firewall_calls() { grep -E '^(nft|systemctl|verify-tenant-firewall) ' "$LOG"; }
+line_of() { grep -nE -- "$1" "$LOG" | head -1 | cut -d: -f1; }
 
 run_installer
 expect "exit 0" test "$STATUS" -eq 0
@@ -125,6 +157,23 @@ expect "leaves a non-numeric hz-p name and other users alone" not_logged "hz-pX|
 expect "only the two run users' dirs exist" test "$(ls "$JOBS_ROOT" | sort | tr '\n' ' ')" = "12 4 "
 expect "the sudoers rules are still installed last" test "$(tail -1 "$LOG")" = "visudo -c"
 
+# HZ-1125: the tenant firewall.
+expect "checks the firewall file with nft -c" logged "nft -c -f $HOST_DIR/tenant-firewall.nft"
+expect "checks it before anything is installed" test "$(line_of '^nft -c')" -lt "$(line_of '^install ')"
+expect "installs tenant-firewall.nft root-owned 0644" logged "install -o root -g root -m 0644 $HOST_DIR/tenant-firewall.nft $NFT_DEST"
+expect "the installed ruleset is the repo's" cmp -s "$NFT_DEST" "$HOST_DIR/tenant-firewall.nft"
+expect "installs the unit root-owned 0644" logged "install -o root -g root -m 0644 $HOST_DIR/$UNIT $SYSTEMD_DIR/$UNIT"
+expect "the installed unit is the repo's" cmp -s "$SYSTEMD_DIR/$UNIT" "$HOST_DIR/$UNIT"
+expect "enables the unit, so it loads at boot" logged "systemctl enable $UNIT"
+expect "restarts it, so a changed file is loaded now" logged "systemctl restart $UNIT"
+expect "checks the table is loaded" logged "nft list table inet horizon_tenants"
+expect "probes as the lowest-numbered run user" logged "verify-tenant-firewall hz-p4 ubuntu"
+expect "never flushes, deletes or adds other rules" not_logged "^nft (flush|delete|add|insert|replace|-f)|^(iptables|ip6tables|ufw) "
+expect "stops or disables no unit" not_logged "^systemctl (stop|disable|mask)"
+cp "$NFT_DEST" "$WORK/first.nft"
+cp "$SYSTEMD_DIR/$UNIT" "$WORK/first.service"
+firewall_calls >"$WORK/first.calls"
+
 # Idempotent: a second run reinstalls no tenant-entry and only re-applies modes.
 run_installer
 expect "a second run exits 0" test "$STATUS" -eq 0
@@ -133,14 +182,38 @@ expect "a second run does not reinstall tenant-entry" not_logged "^install .* $L
 expect "a second run re-applies hz-p4's 2750" logged "chmod 2750 $JOBS_ROOT/4"
 expect "a second run creates no user" not_logged "^useradd"
 expect "a second run leaves the same dirs" test "$(ls "$JOBS_ROOT" | sort | tr '\n' ' ')" = "12 4 "
+expect "a second run installs a byte-identical ruleset" cmp -s "$NFT_DEST" "$WORK/first.nft"
+expect "a second run installs a byte-identical unit" cmp -s "$SYSTEMD_DIR/$UNIT" "$WORK/first.service"
+expect "a second run makes the same nft and systemctl calls" cmp -s <(firewall_calls) "$WORK/first.calls"
+
+# A stock nftables.service would wipe the table: refused, nothing installed.
+rm -f "$NFT_DEST" "$SYSTEMD_DIR/$UNIT"
+run_installer STUB_NFTABLES_ENABLED=1
+expect "with nftables.service enabled and a flush: exit 1" test "$STATUS" -ne 0
+expect "with nftables.service enabled and a flush: says why" grep -q "flushes the ruleset" "$WORK/out"
+expect "with nftables.service enabled and a flush: nothing installed" not_logged "^install |^systemctl (enable|restart)"
+# Enabled, but its config does not flush: allowed.
+printf 'table inet filter {}\n' >"$NFTABLES_CONF"
+run_installer STUB_NFTABLES_ENABLED=1
+expect "with nftables.service enabled and no flush: exit 0" test "$STATUS" -eq 0
+
+# A ruleset that does not load is never installed.
+rm -f "$NFT_DEST" "$SYSTEMD_DIR/$UNIT"
+run_installer STUB_NFT_BAD=1
+expect "with a ruleset nft -c rejects: exit 1" test "$STATUS" -ne 0
+expect "with a ruleset nft -c rejects: nothing installed" not_logged "^install |^systemctl "
 
 # No hz-tenants group yet (a fresh host): nothing to backfill, still ok.
 : >"$LOG"
 rm -rf "$JOBS_ROOT"
 env PATH="$STUBS:$PATH" LOG="$LOG" HORIZON_LIBEXEC="$LIBEXEC" HORIZON_FARM_PYTHON="$WORK/python-httpx" \
-  HORIZON_TENANT_JOBS_ROOT="$JOBS_ROOT" HORIZON_RUN_USER_HOME_ROOT="$HOME_ROOT" bash "$INSTALLER" >/dev/null 2>&1
+  HORIZON_TENANT_JOBS_ROOT="$JOBS_ROOT" HORIZON_RUN_USER_HOME_ROOT="$HOME_ROOT" "${FIREWALL_ENV[@]}" \
+  bash "$INSTALLER" >"$WORK/out" 2>&1
 STATUS=$?
 expect "with no run users: exit 0" test "$STATUS" -eq 0
+expect "with no run users: the firewall is still installed" logged "systemctl restart $UNIT"
+expect "with no run users: no probe, and it says so" grep -q "no run user yet" "$WORK/out"
+expect "with no run users: verify is not run" not_logged "^verify-tenant-firewall"
 expect "with no run users: the root exists and is empty" test -d "$JOBS_ROOT" -a -z "$(ls "$JOBS_ROOT")"
 
 echo "# $pass passed, $fail failed"

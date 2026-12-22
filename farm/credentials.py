@@ -29,6 +29,8 @@ a tenant session's env — but only to farmd's 0600 spool, and never log one.
 import os
 import stat
 
+from . import config as farm_config
+
 GATE_APPROVING = frozenset({"FARM_SHARED_SECRET", "WA_APPROVAL_SECRET", "FARM_AGENT_SECRET"})
 
 
@@ -74,6 +76,7 @@ TENANT_FORWARD = frozenset(
         "LANG",
         "HORIZON_URL",
         # step_agent posts its result to farmd on 127.0.0.1:FARM_PORT.
+        # HZ-1125: tenant_session_env then points it at the tenant listener.
         "FARM_PORT",
         "FARM_PROVIDER",
         # HZ-1023: without it a tenant step would stay on claude.
@@ -177,10 +180,14 @@ def tenant_session_env(
 ) -> dict[str, str]:
     """The whole environment of a tenant session, built from empty: the
     TENANT_FORWARD names farmd holds, HOME and FARM_HOME under the run user's
-    home, and GITHUB_TOKEN / GH_TOKEN set to this project's own token."""
+    home, and GITHUB_TOKEN / GH_TOKEN set to this project's own token.
+
+    HZ-1125: FARM_PORT is always farmd's tenant listener, never its own port —
+    the host firewall refuses a tenant run user every other farmd port."""
     source = os.environ if environ is None else environ
     token = resolve_token_ref(project.get("githubTokenRef"), source, project_id=project.get("id"), token_root=token_root)
     env = {name: source[name] for name in sorted(TENANT_FORWARD) if name in source}
+    env["FARM_PORT"] = str(farm_config.FARM_TENANT_PORT)
     env["HOME"] = home
     env["FARM_HOME"] = f"{home}/.horizon-farm"
     env["GITHUB_TOKEN"] = token
