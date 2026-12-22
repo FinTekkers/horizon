@@ -20,9 +20,13 @@
 // The overlap check is run read-only (never applyOverlap). The only GitHub
 // call reachable from here is overlapService's PR file-list read.
 //
-// No fallback: one provider is chosen or nothing runs. When that provider is
-// usage-limited, not authenticated, or cannot be chosen at all, the review
-// stays 'awaiting' with a stated reason and a later sweep tries again.
+// HZ-1105: fallback to another non-author provider. The candidates are the
+// target, then every other declared provider in order, never the author's.
+// A candidate whose model is usage-limited is skipped without a call; one
+// that answers 503 is tried no more this sweep and the next one is. When none
+// can run, the review stays 'awaiting' with a stated reason (and, when a
+// usage limit held it, the earliest reset as wait_until) and a later sweep
+// tries again. Never a self-review.
 //
 // HZ-1025: "off", from either setting, turns ask review off. The review stays
 // 'awaiting' with a fixed message naming that setting; nothing is dispatched.
@@ -121,11 +125,11 @@ const selectSiblings = db.prepare(
     ORDER BY id LIMIT ${MAX_SIBLINGS}`,
 )
 const setWait = db.prepare(
-  "UPDATE ask_review SET author_provider = ?, wait_reason = ?, updated_at = datetime('now') WHERE ask_id = ? AND status = 'awaiting'",
+  "UPDATE ask_review SET author_provider = ?, wait_reason = ?, wait_until = ?, updated_at = datetime('now') WHERE ask_id = ? AND status = 'awaiting'",
 )
 const claim = db.prepare(
   `UPDATE ask_review SET status = 'running', author_provider = ?, provider = ?, model = ?, input_json = ?, wait_reason = NULL,
-          updated_at = datetime('now')
+          wait_until = NULL, updated_at = datetime('now')
     WHERE ask_id = ? AND status = 'awaiting'`,
 )
 const release = db.prepare(
@@ -142,7 +146,7 @@ const clip = (text, max = REASON_CHARS) => (text.length > max ? text.slice(0, ma
 // Text from other items and asks goes in redacted, not refused: one path in
 // a sibling's draft must not stall this review for good.
 const safe = (text, max = REASON_CHARS) => clip(stripHostPaths(oneLine(text ?? '')), max)
-const labelOf = (name) => PROVIDERS.find((p) => p.name === name)?.label ?? name
+const labelOf = (name, providers = PROVIDERS) => providers.find((p) => p.name === name)?.label ?? name
 
 function parseJson(text, fallback) {
   try {
@@ -152,15 +156,15 @@ function parseJson(text, fallback) {
   }
 }
 
-// { provider } or { wait } — never the author's provider. The target is the
+// { providers } or { wait } — never the author's provider. The target is the
 // project's setting, else the box default (HORIZON_REVIEW_DEFAULT_PROVIDER,
 // else Muse); both are trimmed and lower-cased. "off" waits with a fixed
-// message before anything else is checked. When the target is the author's,
-// the first other provider in domain/providers.json's declared order.
-// Anything unknown waits.
+// message before anything else is checked. The list is the target, then the
+// other providers in domain/providers.json's declared order, with the
+// author's removed (HZ-1105). Anything unknown waits.
 const settingOf = (value) => (typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : null)
 
-export function chooseReviewer({ authorProvider, projectSetting = null, defaultProvider = REVIEW_DEFAULT_PROVIDER, providers = PROVIDERS }) {
+export function reviewerCandidates({ authorProvider, projectSetting = null, defaultProvider = REVIEW_DEFAULT_PROVIDER, providers = PROVIDERS }) {
   const setting = settingOf(projectSetting)
   const target = setting ?? settingOf(defaultProvider) ?? 'muse'
   if (target === REVIEW_OFF) return { wait: setting ? REVIEW_OFF_PROJECT_MESSAGE : REVIEW_OFF_ENV_MESSAGE }
@@ -171,9 +175,14 @@ export function chooseReviewer({ authorProvider, projectSetting = null, defaultP
   if (!names.includes(target)) {
     return { wait: setting ? `the project's ask review provider “${target}” is not a declared provider` : 'HORIZON_REVIEW_DEFAULT_PROVIDER is not a declared provider' }
   }
-  if (target !== authorProvider) return { provider: target }
-  const other = names.find((name) => name !== authorProvider)
-  return other ? { provider: other } : { wait: `no provider other than ${labelOf(authorProvider)} is declared` }
+  const order = [target, ...names.filter((name) => name !== target)].filter((name) => name !== authorProvider)
+  return order.length > 0 ? { providers: order } : { wait: `no provider other than ${labelOf(authorProvider, providers)} is declared` }
+}
+
+// { provider } or { wait }: the first of reviewerCandidates.
+export function chooseReviewer(args) {
+  const chosen = reviewerCandidates(args)
+  return chosen.wait ? { wait: chosen.wait } : { provider: chosen.providers[0] }
 }
 
 // The provider that wrote the ask: what its step run recorded, else the
@@ -187,18 +196,21 @@ export function authorProviderOf(ask) {
 
 // The exact model the review runs on: the provider's pinned default, or the
 // PM's model on the default provider. The same id goes to farmd.
-export function reviewerModel(provider) {
-  const pinned = defaultModel(provider)
+export function reviewerModel(provider, providers = PROVIDERS) {
+  const pinned = defaultModel(provider, providers)
   if (pinned) return pinned
   return provider === DEFAULT_PROVIDER ? resolveModel(REVIEW_MODEL_AGENT) : null
 }
 
-// { ok: true } or { wait } when that exact model is usage-limited now. A
-// limit on another model of the same provider does not block the review.
-export function providerAvailable(provider, model, nowMs) {
+const limitedReason = (provider, model, untilMs, providers = PROVIDERS) =>
+  `${labelOf(provider, providers)} (${model}) is usage-limited until ${formatResetTime(new Date(untilMs).toISOString())}`
+
+// { ok: true } or { wait, untilMs } when that exact model is usage-limited
+// now. A limit on another model of the same provider does not block it.
+export function providerAvailable(provider, model, nowMs, providers = PROVIDERS) {
   const until = store.activeModelLimits(nowMs).get(model)
   if (until == null) return { ok: true }
-  return { wait: `${labelOf(provider)} (${model}) is usage-limited until ${formatResetTime(new Date(until).toISOString())}` }
+  return { wait: limitedReason(provider, model, until, providers), untilMs: until }
 }
 
 const matchOf = (row, kind, d) => ({
@@ -336,61 +348,89 @@ export async function requestReview(body) {
 
 // A farmd 503 means no run happened: the provider is not authenticated, or it
 // hit a usage limit. "usage limited until <iso>" is recorded on the ledger.
-function noteUnavailable(err, provider, model, nowMs) {
+// { wait, untilMs } — untilMs only for a usage limit.
+function noteUnavailable(err, provider, model, nowMs, providers = PROVIDERS) {
   const code = typeof err?.code === 'string' ? err.code : ''
   const limited = /^usage limited(?: until (\S+))?/.exec(code)
   if (limited) {
-    const until = new Date(resetMs(limited[1], nowMs)).toISOString()
-    store.markModelLimited(provider, model, until, 'ask review')
-    return `${labelOf(provider)} (${model}) is usage-limited until ${formatResetTime(until)}`
+    const untilMs = resetMs(limited[1], nowMs)
+    store.markModelLimited(provider, model, new Date(untilMs).toISOString(), 'ask review')
+    return { wait: limitedReason(provider, model, untilMs, providers), untilMs }
   }
-  return `${labelOf(provider)} is unavailable: ${clip(oneLine(err?.message || err))}`
+  return { wait: `${labelOf(provider, providers)} is unavailable: ${clip(oneLine(err?.message || err))}` }
 }
 
 // One ask. 'done' or 'failed' once a review ran, 'awaiting' when it must wait,
-// 'skipped' when another sweep has it.
-export async function reviewOne(ask, { now = Date.now, review = requestReview } = {}) {
+// 'waiting' when it waits exactly as it did before (nothing anyone sees
+// changed), 'skipped' when another sweep has it. Each candidate is tried at
+// most once per call; a usage-limited one is never called (HZ-1105).
+export async function reviewOne(ask, { now = Date.now, review = requestReview, providers = PROVIDERS } = {}) {
   const item = store.getItem(ask.item_id)
   const draft = parseJson(ask.draft_json, {})
   const authorProvider = authorProviderOf(ask)
-  const wait = (reason) => {
-    const before = selectReview.get(ask.id)
-    setWait.run(authorProvider, reason, ask.id)
-    return before?.wait_reason === reason ? 'waiting' : 'awaiting'
+  // Read once, before any claim clears it: the same wait as last time is
+  // 'waiting', so a 503 or a held limit does not re-trigger the sweep.
+  const before = selectReview.get(ask.id)
+  const wait = (reason, untilMs = null) => {
+    const until = untilMs == null ? null : new Date(untilMs).toISOString()
+    setWait.run(authorProvider, reason, until, ask.id)
+    return before?.wait_reason === reason && (before?.wait_until ?? null) === until ? 'waiting' : 'awaiting'
   }
   const project = item?.project_id != null ? selectProject.get(item.project_id) : null
-  const chosen = chooseReviewer({ authorProvider, projectSetting: project?.ask_review_provider ?? null })
+  const chosen = reviewerCandidates({ authorProvider, projectSetting: project?.ask_review_provider ?? null, providers })
   if (chosen.wait) return wait(chosen.wait)
-  const { provider } = chosen
-  const model = reviewerModel(provider)
-  if (!model) return wait(`${labelOf(provider)} has no model to review on`)
-  const available = providerAvailable(provider, model, now())
-  if (available.wait) return wait(available.wait)
 
-  const overlap = await askOverlap(ask, draft, item)
-  const rules = servedRulesFor(project?.name ?? '', draft.repo)
-  const input = buildReviewInput(ask, draft, { provider, model, project: project?.name, overlap, parent: parentOf(item), rules })
-  if (input.refused) return wait(input.refused)
-  // Read before the claim clears it: a 503 with the same reason is 'waiting'.
-  const previousReason = selectReview.get(ask.id)?.wait_reason ?? null
-  if (claim.run(authorProvider, provider, model, JSON.stringify(input.body), ask.id).changes !== 1) return 'skipped'
-
-  let reply
-  try {
-    reply = await review(input.body)
-  } catch (err) {
-    if (err?.status === 503) {
-      // The same reason as last time changes nothing anyone sees, so it does
-      // not notify — otherwise each 503 would re-trigger the sweep at once.
-      const reason = noteUnavailable(err, provider, model, now())
-      release.run(reason, ask.id)
-      return reason === previousReason ? 'waiting' : 'awaiting'
-    }
-    // A run may have started, so it is not retried: an ask gets one review.
-    const why = clip(`the review failed: ${oneLine(err?.message || err)}`)
-    finish.run('failed', 'escalate', JSON.stringify([why]), null, null, null, ask.id)
-    return 'failed'
+  // Why no candidate ran: the earliest usage-limit reset, else the first
+  // other reason in candidate order.
+  let limit = null
+  let other = null
+  const held = (result) => {
+    if (result.untilMs == null) other ??= result.wait
+    else if (!limit || result.untilMs < limit.untilMs) limit = result
   }
+  let overlap = null
+  let rules = null
+  for (const provider of chosen.providers) {
+    const model = reviewerModel(provider, providers)
+    if (!model) {
+      held({ wait: `${labelOf(provider, providers)} has no model to review on` })
+      continue
+    }
+    const available = providerAvailable(provider, model, now(), providers)
+    if (available.wait) {
+      held(available)
+      continue
+    }
+    if (!overlap) {
+      overlap = await askOverlap(ask, draft, item)
+      rules = servedRulesFor(project?.name ?? '', draft.repo)
+    }
+    const input = buildReviewInput(ask, draft, { provider, model, project: project?.name, overlap, parent: parentOf(item), rules })
+    if (input.refused) return wait(input.refused)
+    if (claim.run(authorProvider, provider, model, JSON.stringify(input.body), ask.id).changes !== 1) return 'skipped'
+
+    let reply
+    try {
+      reply = await review(input.body)
+    } catch (err) {
+      if (err?.status === 503) {
+        const unavailable = noteUnavailable(err, provider, model, now(), providers)
+        release.run(unavailable.wait, ask.id)
+        held(unavailable)
+        continue
+      }
+      // A run may have started, so it is not retried: an ask gets one review.
+      const why = clip(`the review failed: ${oneLine(err?.message || err)}`)
+      finish.run('failed', 'escalate', JSON.stringify([why]), null, null, null, ask.id)
+      return 'failed'
+    }
+    return finishReview(ask, item, { provider, overlap, reply })
+  }
+  return limit ? wait(limit.wait, limit.untilMs) : wait(other)
+}
+
+// Stores the checked verdict of the review that ran on `provider`.
+function finishReview(ask, item, { provider, overlap, reply }) {
   const repos = item?.project_id != null ? selectRepos.all(item.project_id).map((r) => r.repo) : []
   const knownIds = [...overlap.matches, ...overlap.candidates, ...overlap.abandoned].map((m) => m.id)
   const checked = checkVerdict(reply, { provider, repos, knownIds, ask })
@@ -414,7 +454,7 @@ let sweeping = false
 
 // Exported for the tests; init() below is the only production caller. Never
 // throws. `review` is injectable so a test can stand in for the farm.
-export async function reviewAsks({ log, now = Date.now, review = requestReview } = {}) {
+export async function reviewAsks({ log, now = Date.now, review = requestReview, providers = PROVIDERS } = {}) {
   const counts = { done: 0, failed: 0, awaiting: 0, waiting: 0, skipped: 0 }
   if (sweeping) return { ...counts, busy: true }
   sweeping = true
@@ -422,7 +462,7 @@ export async function reviewAsks({ log, now = Date.now, review = requestReview }
     insertMissing.run()
     for (const ask of selectAwaiting.all()) {
       try {
-        counts[await reviewOne(ask, { now, review })]++
+        counts[await reviewOne(ask, { now, review, providers })]++
       } catch (err) {
         log?.error?.(`ask review: ask ${ask.id} could not be reviewed: ${oneLine(err?.message)}`)
       }
