@@ -37,6 +37,8 @@ def _task(**substep) -> dict:
         "item": dict(ITEM),
         "step": dict(STEP),
         "substep": {"id": "design-screens", "label": "Design the screens", "output": "design", **substep},
+        # HZ-1119: a design round is internal only when the project says so.
+        "project": {"id": 1, "name": "Horizon", "isolation": "internal"},
     }
 
 
@@ -301,10 +303,13 @@ def test_with_an_api_key_set_the_design_run_is_refused_by_the_provider(monkeypat
 
 
 def test_a_tenant_project_never_reaches_studio(monkeypatch, agent):
+    # HZ-1119: the round draws a Horizon page instead (farm/tests/test_tenant_design.py).
     studio = _studio(monkeypatch)
-    with pytest.raises(AgentError, match="tenant project"):
-        step_agent._execute_design({**_task(), "project": {"id": 4, "name": "Acme", "isolation": "tenant"}})
-    assert studio.calls == [] and agent[1] == []
+    drawn = []
+    monkeypatch.setattr(step_agent, "_design_html", lambda task, resolved, **kw: drawn.append((resolved, kw)) or {"summary": "s"})
+    out = step_agent._execute_design({**_task(), "project": {"id": 4, "name": "Acme", "isolation": "tenant"}})
+    assert out == {"summary": "s"} and studio.calls == [] and agent[1] == []
+    assert drawn == [(step_agent.design_backend.tenant(), {"no_tools": True})]
 
 
 # ---- the HZ-943 no-tool line: no farm writes it now (HZ-938 draws a Horizon

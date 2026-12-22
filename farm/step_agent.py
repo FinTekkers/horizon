@@ -87,7 +87,7 @@ from . import (
 )
 from .checks import HEADLINE_PREFIX, CheckFailure, redact, run_checks, scrub, secret_values
 from .config import FARM_PORT, ITEM_LOCK_WAIT_S, MAX_TURNS, STEP_TIMEOUT_S, WEB_GUIDANCE_DIR
-from .credentials import is_tenant_project
+from .credentials import is_internal_project, is_tenant_project
 from .handoff import HandoffContext, HandoffGuard
 from .persona_tools import apply as apply_persona_tools
 from .personas import compose_role, persona_agent, project_overlay, provider_for, resolve
@@ -2601,6 +2601,7 @@ def _run_and_parse(
     recheck=None,
     overlay: dict | None = None,
     add_dirs: list[str] | None = None,
+    no_tools: bool = False,
 ) -> tuple[dict, dict, list[str]]:
     """run_agent + the shared reply parser, with one retry-with-feedback on a
     parse failure (HZ-44) — the PM steps' recovery (_execute_pm) too. Asking the
@@ -2639,6 +2640,10 @@ def _run_and_parse(
     back to the same session, up to REQUIRES_REPROMPTS times, and the new
     reply is parsed and validated again; gaps that remain fail the step,
     naming every one. Every re-prompt shares the first call's deadline.
+
+    HZ-1119: no_tools runs every call — the first, each re-prompt and the
+    handoff — with no tools at all (a tenant's design round): run_agent gets
+    it on each call, and the handoff writes a note with no resumed call.
     """
     ctx = HandoffContext(
         item_id=item_id,
@@ -2649,6 +2654,7 @@ def _run_and_parse(
         cwd=cwd,
         deadline=time.monotonic() + timeout_s,
         provider_locked=provider_locked,
+        no_tools=no_tools,
     )
     try:
         reply = run_agent(
@@ -2667,6 +2673,7 @@ def _run_and_parse(
             disallowed_tools=disallowed_tools,
             overlay=overlay,
             add_dirs=add_dirs,
+            no_tools=no_tools,
         )
     except AgentExhaustedError as exc:
         parsed, notes = _on_exhaustion(exc, required_keys=required_keys, ctx=ctx, guard=guard, salvage=True)
@@ -2693,6 +2700,7 @@ def _run_and_parse(
             disallowed_tools=disallowed_tools,
             overlay=overlay,
             add_dirs=add_dirs,
+            no_tools=no_tools,
         )
         return produced["result"]
 
@@ -3610,11 +3618,14 @@ def _execute_design(task: dict) -> dict:
     of its waterfall that can run on this box; a pinned tool that cannot run
     draws a Horizon page instead. The result's `artifacts.design` says which
     tool drew the round and which were skipped or fallen back from. Any other
-    tool error fails the run, as it always has."""
-    # A design tool runs as the box's owner, so a tenant's item never reaches
-    # one (the same line web-page visuals keep, visual_page_section).
-    if is_tenant_project(task.get("project")):
-        raise AgentError(f"{design_canvas.DESIGN_FAILED}: a design sub-step does not run for a tenant project")
+    tool error fails the run, as it always has.
+
+    HZ-1119: Studio and Claude Design run as the box's owner with tools, so
+    a tenant's item never reaches them, resolve() or FARM_DESIGN_BACKEND: it
+    always draws a Horizon page with an agent given no tools. Fail closed: a
+    project not plainly internal is a tenant's."""
+    if not is_internal_project(task.get("project")):
+        return _design_html(task, design_backend.tenant(), no_tools=True)
     try:
         resolved = design_backend.resolve()
     except design_backend.ConfigError as exc:
@@ -3790,12 +3801,18 @@ def design_page_prompt(task: dict, material: str | None) -> str:
     return "\n".join(lines)
 
 
-def _design_html(task: dict, resolved) -> dict:
+# HZ-1119: the artifact line a tenant's round carries.
+DESIGN_TENANT_NOTE = "Tenant project: drawn as a Horizon page by an agent with no tools."
+
+
+def _design_html(task: dict, resolved, *, no_tools: bool = False) -> dict:
     """HZ-938: one round of the item's Horizon design page. The agent replies
     with one self-contained HTML document; visual_page checks it (inside the
     reply's retry), captures it and stores it as the next round of the item's
     design slot, which the server serves sandboxed at one stable link. A
-    failed capture fails the run: it is never hidden."""
+    failed capture fails the run: it is never hidden. HZ-1119: no_tools (a
+    tenant's round) runs the agent with no tools at all, never DESIGN_TOOLS'
+    default tool set; a provider that cannot enforce that fails the round."""
     item = task["item"]
     item_id = str(item["id"])
     ok, why = design_backend.html_availability()
@@ -3820,13 +3837,14 @@ def _design_html(task: dict, resolved) -> dict:
         cwd=None,
         max_turns=MAX_TURNS,
         timeout_s=STEP_TIMEOUT_S,
-        allowed_tools=DESIGN_TOOLS,
+        allowed_tools=None if no_tools else DESIGN_TOOLS,
         required_keys=DESIGN_PAGE_REQUIRED_KEYS,
         item_id=item_id,
         guard=HandoffGuard(),
         provider=provider,
         model_choice=model_choice,
         validate=_design_page_reply_validator,
+        no_tools=no_tools,
     )
     html = parsed.get(visual_page.OUTPUT_KEY)
     # Again here: a reply salvaged from an exhausted run never passed the validator.
@@ -3841,7 +3859,8 @@ def _design_html(task: dict, resolved) -> dict:
     round_no = page["round"]
     action = f"Updated the design page (round {round_no})." if current else "New design page."
     body = str(parsed.get("artifact_md") or "").strip()
-    parts = (design_backend.format_page_line(item_id, round_no), action, _fallback_note(resolved), body)
+    note = DESIGN_TENANT_NOTE if no_tools else _fallback_note(resolved)
+    parts = (design_backend.format_page_line(item_id, round_no), action, note, body)
     artifact = stamp_notes_artifact("\n\n".join(p for p in parts if p), notes, WRITE_ARTIFACT_SANITY_CEILING_CHARS)
     summary_text = str(parsed.get("summary") or "").strip() or "Drew the design page"
     summary = stamp_notes(f"{summary_text} ({'updated' if current else 'new'} design page, round {round_no})", notes, SUMMARY_MAX_CHARS)
