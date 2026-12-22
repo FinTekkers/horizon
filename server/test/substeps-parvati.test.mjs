@@ -1,11 +1,8 @@
 // Owner, 9 Dec: the Parvati Real Estate project's own sub-step file,
-// farm/projects/parvati-real-estate/steps.json, gave new
-// ParvatiRealEstate/parvati-site items the "Design the screens" sub-step.
-// 22 Dec (owner's delegate): Parvati is a tenant project, and a design tool
-// runs as the box's owner, so farm/step_agent.py refuses every tenant design
-// round (PS-10 stalled on it twice). The file is removed (a project with no
-// file has no sub-steps): new parvati-site items take no design sub-step.
-// An item made before keeps its snapshot.
+// farm/projects/parvati-real-estate/steps.json, gives new
+// ParvatiRealEstate/parvati-site items the "Design the screens" sub-step at
+// anchor 1, as Horizon and FinTekkers ui-service items have it. An item made
+// before the file keeps its snapshot.
 //
 // Runs against the REAL farm tree (no HORIZON_FARM_DIR override), like
 // substeps-fintekkers.test.mjs, so the committed file is what is loaded. The
@@ -50,14 +47,23 @@ const snapshotIds = (id) => {
 }
 const sync = (number, title, body) => store.upsertFromGithub({ state: 'open', number, title, body, labels: [] }, REPO)
 
-test('the project has no sub-step file, so it loads no sub-steps', () => {
+test('the committed file loads one opening "Design the screens" sub-step at anchor 1 for parvati-site', () => {
   const { substeps: loaded, errors } = substeps.loadSubsteps('Parvati Real Estate')
   assert.deepEqual(errors, [])
-  assert.deepEqual(loaded, [])
+  assert.deepEqual(loaded, [
+    {
+      id: 'design-screens',
+      label: 'Design the screens',
+      kind: 'opening',
+      anchor: 1,
+      persona: null,
+      output: 'design',
+      applies: { labels: [], repos: [REPO], paths: [] },
+    },
+  ])
 })
 
-test('a new parvati-site item takes no design sub-step in its snapshot', () => {
+test('a new parvati-site item takes the design sub-step in its snapshot', () => {
   sync(101, 'Add a News page', 'A News link next to Neighbourhoods and four articles.')
-  assert.equal(snapshotIds('PS-101'), null)
+  assert.deepEqual(snapshotIds('PS-101'), ['design-screens'])
 })
-
