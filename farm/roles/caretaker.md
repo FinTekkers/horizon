@@ -50,6 +50,7 @@ matches, the decision is **ping the human**.
      Anything else: **ping the human**.
 4. **Accept the code.**
    - A pre-merge or conflict-resolution run in progress: **wait**.
+   - A reviewer requested changes on GitHub: **wait**.
    - The PR does not merge cleanly: **resolve conflicts**.
    - The automated review passed and the PR merges cleanly: **approve**.
    - With Autopilot `on`, the server acts here too (HZ-272): it presses
@@ -122,6 +123,7 @@ copy. `gate` is a step label, or `any`.
     { "id": "g10.approve", "gate": "Review before execution", "decision": "approve", "section": "## Recommendation",
       "markers": ["**PROCEED WITH CONDITIONS**", "**PROCEED**"] },
     { "id": "g13.wait", "gate": "Accept the code", "decision": "wait", "kinds": ["premerge", "resolve"] },
+    { "id": "g13.pr_changes_requested", "gate": "Accept the code", "decision": "wait", "prReview": "changes_requested" },
     { "id": "g13.conflicts", "gate": "Accept the code", "decision": "resolve_conflicts", "mergeable": 0 },
     { "id": "g13.approve", "gate": "Accept the code", "decision": "approve", "review": "pass", "mergeable": 1 },
     { "id": "g15.approve", "gate": "Review the work & close", "decision": "approve" },

@@ -635,6 +635,19 @@ db.exec(`
     if (!columns.has(column.split(' ')[0])) db.exec(`ALTER TABLE work_item ADD COLUMN ${column}`)
   }
 }
+// HZ-1048: the GitHub review decision on the item's PR (store.recordPrReview,
+// from github.prReviewDecision): pr_review_state is 'approved',
+// 'changes_requested' or NULL (none, or all dismissed); by/id/at name the
+// review that set it. pr_conflict_noted_at is set when the PR is first seen
+// not merging and cleared when it merges again, so a 1 → 0 change writes one
+// event (github.recordPrMergeable). All cleared when implement opens a new PR.
+// Nullable, no index (read and written by primary key), no backfill.
+{
+  const columns = new Set(db.prepare('PRAGMA table_info(work_item)').all().map((column) => column.name))
+  for (const column of ['pr_review_state TEXT', 'pr_review_by TEXT', 'pr_review_id INTEGER', 'pr_review_at TEXT', 'pr_conflict_noted_at TEXT']) {
+    if (!columns.has(column.split(' ')[0])) db.exec(`ALTER TABLE work_item ADD COLUMN ${column}`)
+  }
+}
 // HO-880: an owner's import of a project's items into a new project on another
 // backend (server/src/importProject.js). Each copy records the item it was
 // copied from in work_item.source_item_id, and a project holds at most one

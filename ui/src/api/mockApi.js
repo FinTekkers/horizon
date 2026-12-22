@@ -143,6 +143,8 @@ let items = SEED_ITEMS.map((it) => ({
   blockedByAbandoned: false,
   blockedBy: [],
   dependents: [],
+  // HZ-1048: mock mode has no GitHub PR, so no GitHub review.
+  pr_review: null,
   ...it,
   currentStepKey: STEPS[it.cursor].key,
   moves: SEED_MOVES[it.id] ?? null,
@@ -423,6 +425,7 @@ export async function createItem({ title, outcome, metric, guardrails, priority 
       blockedByAbandoned: false,
       blockedBy: [],
       dependents: [],
+      pr_review: null,
       paused: false,
       events: [{ who: 'You', text: 'created this work item', color: '#5E4380', initials: 'YOU' }],
       last_activity_at: new Date().toISOString(),

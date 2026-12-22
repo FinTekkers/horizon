@@ -92,7 +92,7 @@ export const ACCEPT_STOP_TEXT = {
 // the same key caretaker.js judges an arrival by. Oldest arrival first, so
 // items are accepted in the order they reached the gate.
 const selectCandidates = db.prepare(`
-  SELECT w.id AS item_id, w.project_id, w.repo, w.pr, w.pr_mergeable, w.diff_id, w.diff_status, w.forwarded_review_run_id, p.name AS project_name,
+  SELECT w.id AS item_id, w.project_id, w.repo, w.pr, w.pr_mergeable, w.pr_review_state, w.diff_id, w.diff_status, w.forwarded_review_run_id, p.name AS project_name,
          COALESCE((SELECT MAX(s.id) FROM step_run s WHERE s.item_id = w.id
                AND s.step_index = w.cursor - 1 AND s.substep_id IS NULL AND s.status = 'done'), 0) AS arrival_run_id
     FROM work_item w JOIN project p ON p.id = w.project_id
@@ -200,15 +200,20 @@ export function gatherAcceptFacts(row) {
     acceptClaim: claim('accept'),
     resolveClaim: claim('resolve'),
     blockingAsks: openBlockingAsks(row.item_id).length,
+    // HZ-1048: the GitHub review decision on the PR, or null.
+    prReview: row.pr_review_state ?? null,
   }
 }
 
 export const BLOCKING_ASK_WAIT = 'an open blocking ask needs the owner'
+// HZ-1048: a person asked for changes on GitHub. A human can still Accept.
+export const PR_CHANGES_REQUESTED_WAIT = 'a reviewer requested changes on GitHub'
 
 // Pure. First match wins. { kind: 'accept' | 'resolve' | 'wait' | 'stop', reason }
 export function decideAcceptGate(f) {
   if (f.blockingAsks > 0) return { kind: 'wait', reason: BLOCKING_ASK_WAIT }
   if (f.running) return { kind: 'wait', reason: 'a pre-merge or Resolve-conflicts run is in progress' }
+  if (f.prReview === 'changes_requested') return { kind: 'wait', reason: PR_CHANGES_REQUESTED_WAIT }
   // A forwarded failing review (or none on record) is a human's call.
   if (!f.reviewPassed) return { kind: 'wait', reason: 'the automated review did not pass' }
   // HO-877: an sl Accept refused because the diff (or gate) was not Accepted

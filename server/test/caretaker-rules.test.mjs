@@ -28,6 +28,7 @@ const facts = (over = {}) => ({
   runningKinds: [],
   mergeable: null,
   review: null,
+  prReview: null,
   releaseTag: null,
   lastGoodTag: null,
   ...over,
@@ -124,6 +125,12 @@ const G13_MATRIX = [
   ['a premerge run in progress', { review: 'pass', mergeable: 1, runningKinds: ['premerge'] }, 'wait', 'g13.wait'],
   ['review failed (forwarded)', { review: 'fail', mergeable: 1 }, 'ping_human', null],
   ['mergeability unknown', { review: 'pass', mergeable: null }, 'ping_human', null],
+  // HZ-1048: a GitHub request for changes waits, conflicts or not; an approval
+  // or no review decides as before.
+  ['changes requested on GitHub, merges cleanly', { review: 'pass', mergeable: 1, prReview: 'changes_requested' }, 'wait', 'g13.pr_changes_requested'],
+  ['changes requested on GitHub, with conflicts', { review: 'pass', mergeable: 0, prReview: 'changes_requested' }, 'wait', 'g13.pr_changes_requested'],
+  ['approved on GitHub, merges cleanly', { review: 'pass', mergeable: 1, prReview: 'approved' }, 'approve', 'g13.approve'],
+  ['approved on GitHub, with conflicts', { review: 'pass', mergeable: 0, prReview: 'approved' }, 'resolve_conflicts', 'g13.conflicts'],
 ]
 for (const [name, over, decision, ruleId] of G13_MATRIX) {
   test(`gate 13: ${name} -> ${decision}`, () => {
@@ -132,6 +139,11 @@ for (const [name, over, decision, ruleId] of G13_MATRIX) {
     assert.equal(result.ruleId, ruleId)
   })
 }
+
+test('g13.pr_changes_requested: its reason matches decideAcceptGate’s wait', () => {
+  const result = decide(G13, facts({ review: 'pass', mergeable: 1, prReview: 'changes_requested' }), policy)
+  assert.equal(result.reason, 'a reviewer requested changes on GitHub')
+})
 
 // ---- gate 15 ----
 
@@ -348,6 +360,8 @@ test('HZ-299 changed only g5.approve: every other rule parses as before', () => 
       { id: 'g10.approve', gate: 'Review before execution', decision: 'approve', section: '## Recommendation',
         markers: ['**PROCEED WITH CONDITIONS**', '**PROCEED**'] },
       { id: 'g13.wait', gate: 'Accept the code', decision: 'wait', kinds: ['premerge', 'resolve'] },
+      // HZ-1048 added this rule; it reads the GitHub review fact.
+      { id: 'g13.pr_changes_requested', gate: 'Accept the code', decision: 'wait', prReview: 'changes_requested' },
       { id: 'g13.conflicts', gate: 'Accept the code', decision: 'resolve_conflicts', mergeable: 0 },
       { id: 'g13.approve', gate: 'Accept the code', decision: 'approve', review: 'pass', mergeable: 1 },
       { id: 'g15.approve', gate: 'Review the work & close', decision: 'approve' },

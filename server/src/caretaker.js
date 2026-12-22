@@ -153,6 +153,8 @@ export function gatherFacts(item, gateIndex, sourceRun) {
     artifact: sourceRun ? sourceRun.artifact || sourceRun.output || '' : '',
     runningKinds: store.listRunningGateActions().filter((r) => r.itemId === item.id).map((r) => r.kind),
     mergeable: item.pr_mergeable ?? null,
+    // HZ-1048: the GitHub review decision on the PR, or null.
+    prReview: item.pr_review_state ?? null,
     // A failing review reaches Accept the code only by being forwarded
     // (HZ-185), which records that review's run id; any other arrival passed.
     review: gateIndex === ACCEPT_GATE_INDEX && sourceRun ? (sourceRun.id === item.forwarded_review_run_id ? 'fail' : 'pass') : null,
