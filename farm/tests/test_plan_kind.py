@@ -267,6 +267,99 @@ def test_seeded_mutation_fails_step(hubs, monkeypatch, mutation):
     assert expected[mutation] in str(raised.value)
 
 
+def _seed(hubs, repo):
+    return hubs / "seed" / repo.split("/")[1]
+
+
+def _origin(hubs, repo):
+    return hubs / "origins" / f"{repo.split('/')[1]}.git"
+
+
+def _push_release_tags(hubs, repo):
+    """What a concurrent deploy does: a lightweight deploy tag and an
+    annotated version tag (ls-remote also prints its peeled `^{}` line)."""
+    seed = _seed(hubs, repo)
+    _git(seed, "tag", "deploy-x")
+    _git(seed, "tag", "-a", "v9.9.9", "-m", "release")
+    _git(seed, "push", "-q", str(_origin(hubs, repo)), "refs/tags/deploy-x", "refs/tags/v9.9.9")
+
+
+def test_new_release_tags_on_origin_during_a_plan_step_pass(hubs, monkeypatch):
+    before = {repo: hub_fingerprint(repo) for repo in IN_SCOPE}
+    stub(monkeypatch, inventory_body, action=lambda kwargs: _push_release_tags(hubs, "acme/api"))
+    result = step_agent.execute(plan_task(INVENTORY))
+    assert "changed (a push)" not in json.dumps(result)
+    remote = _git(workspaces.hub_path("acme/api"), "ls-remote", "origin")
+    assert "refs/tags/deploy-x" in remote and "refs/tags/v9.9.9^{}" in remote, "the tags really landed on origin"
+    after = {repo: hub_fingerprint(repo) for repo in IN_SCOPE}
+    assert after["acme/api"][:3] == before["acme/api"][:3]
+    assert {repo: after[repo] for repo in IN_SCOPE[1:]} == {repo: before[repo] for repo in IN_SCOPE[1:]}
+
+
+def test_a_moved_release_tag_fails_even_with_a_new_release_tag(hubs, monkeypatch):
+    seed, origin = _seed(hubs, "acme/api"), _origin(hubs, "acme/api")
+    _git(seed, "tag", "-a", "v1.0.0", "-m", "first")
+    _git(seed, "push", "-q", str(origin), "refs/tags/v1.0.0")
+
+    def move(kwargs):
+        _git(seed, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+        _git(seed, "tag", "-f", "-a", "v1.0.0", "-m", "moved")
+        _git(seed, "tag", "deploy-x")
+        _git(seed, "push", "-q", "-f", str(origin), "refs/tags/v1.0.0", "refs/tags/deploy-x")
+
+    stub(monkeypatch, inventory_body, action=move)
+    with pytest.raises(ReadOnlyViolation) as raised:
+        step_agent.execute(plan_task(INVENTORY))
+    message = str(raised.value)
+    assert "acme/api: origin refs/tags/v1.0.0 changed (a push)" in message
+    assert "acme/api: origin refs/tags/v1.0.0^{} changed (a push)" in message
+    assert "deploy-x" not in message
+
+
+def test_a_working_tree_change_fails_even_with_new_release_tags(hubs, monkeypatch):
+    def act(kwargs):
+        (workspaces.hub_path("acme/web") / "stray.txt").write_text("written by the agent")
+        _push_release_tags(hubs, "acme/web")
+
+    stub(monkeypatch, inventory_body, action=act)
+    with pytest.raises(ReadOnlyViolation) as raised:
+        step_agent.execute(plan_task(INVENTORY))
+    message = str(raised.value)
+    assert "acme/web: the working tree changed" in message
+    assert "refs/tags" not in message
+
+
+SHA_A, SHA_B, SHA_C = "a" * 40, "b" * 40, "c" * 40
+BASE_REMOTE = {"HEAD": SHA_A, "refs/heads/main": SHA_A, "refs/heads/e2e-baseline": SHA_A}
+
+
+def _state(remote, refs=None):
+    refs = {"refs/heads/main": SHA_A} if refs is None else refs
+    return plan_bundle._HubState(head=SHA_A, refs=refs, status="", remote=remote, other_worktrees=frozenset())
+
+
+@pytest.mark.parametrize("case", ["moved", "deleted"])
+def test_a_moved_or_deleted_release_tag_is_reported(case):
+    tagged = {**BASE_REMOTE, "refs/tags/v1.0.0": SHA_B, "refs/tags/v1.0.0^{}": SHA_A}
+    after = {**BASE_REMOTE, "refs/tags/v1.0.0": SHA_C, "refs/tags/v1.0.0^{}": SHA_B} if case == "moved" else dict(BASE_REMOTE)
+    lines = plan_bundle._hub_changes("acme/api", "main", _state(tagged), _state(after))
+    assert lines == ["origin refs/tags/v1.0.0 changed (a push)", "origin refs/tags/v1.0.0^{} changed (a push)"]
+
+
+@pytest.mark.parametrize(
+    "case, remote, refs, expected",
+    [
+        ("new-branch", {"refs/heads/sneaky": SHA_A}, None, "origin refs/heads/sneaky changed (a push)"),
+        ("branch-push", {"refs/heads/e2e-baseline": SHA_B}, None, "origin refs/heads/e2e-baseline changed (a push)"),
+        ("other-tag", {"refs/tags/foo": SHA_A}, None, "origin refs/tags/foo changed (a push)"),
+        ("local-release-tag", {}, {"refs/heads/main": SHA_A, "refs/tags/v9.9.9": SHA_A}, "refs/tags/v9.9.9 changed"),
+    ],
+)
+def test_new_branches_branch_pushes_other_tags_and_local_tags_are_reported(case, remote, refs, expected):
+    after = _state({**BASE_REMOTE, **remote}, refs)
+    assert plan_bundle._hub_changes("acme/api", "main", _state(dict(BASE_REMOTE)), after) == [expected]
+
+
 def test_a_reply_with_rows_for_two_of_three_repos_fails_after_one_retry(hubs, monkeypatch):
     def two_rows(cwd):
         return {"summary": "s", "artifact_md": "a", "inventory": inventory_from(cwd, IN_SCOPE[:2])}
