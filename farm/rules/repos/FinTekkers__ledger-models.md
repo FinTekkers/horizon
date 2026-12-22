@@ -19,6 +19,9 @@ The shared protobuf model library every FinTekkers service depends on.
 - **Java:** `cd ledger-models-java && ./gradlew test` (Gradle needs JDK 17;
   on a Mac prefix `JAVA_HOME="/opt/homebrew/opt/openjdk@17"`).
 - **Python:** `cd ledger-models-python && python -m pytest` (use a venv).
+  Service integration tests are skipped unless
+  `FINTEKKERS_INTEGRATION_TESTS=1`; never set it against the live ledger
+  (127.0.0.1:8082). `./compile.sh` runs them only with `--integration`.
 - **Rust:** `cd ledger-models-rust && cargo test`
 - **JavaScript:** `cd ledger-models-javascript && npm test`
 
