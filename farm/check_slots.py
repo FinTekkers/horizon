@@ -205,6 +205,7 @@ WAIT_PURPOSES = {
     "screenshots": "capture screenshots",
     "validate": "run checks on main",
     "base_check": "re-run the failing tests, or the failing slot command, on main",
+    "main_check": "check a new main commit",
 }
 
 

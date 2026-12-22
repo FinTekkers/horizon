@@ -204,6 +204,24 @@ const deps = {
       ['claude:claude-sonnet-5-5', '2026-10-23T09:10:00.000Z'],
       ['muse:muse-spark-1.3', SECRET],
     ]),
+  // HZ-1074: a main check that could not run (so the state is unchanged);
+  // an extra key stays out.
+  mainBranches: () => [
+    {
+      repo: 'FinTekkers/horizon',
+      state: 'error',
+      sha: '1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec',
+      reason: 'timed_out',
+      detail: 'no result within the checks budget',
+      failingTests: [],
+      failingCheck: null,
+      checkedAt: '2026-10-23T09:40:00Z',
+      checking: { sha: '2bb9f9ec1aa9f9ec1aa9f9ec1aa9f9ec1aa9f9ec', startedAt: '2026-10-23T09:50:00Z', token: SECRET },
+      held: 0,
+      released: false,
+      token: SECRET,
+    },
+  ],
   // HZ-1084: a red daily full run; its detail and any extra key stay out.
   fullSuiteRuns: () => [
     {
@@ -340,6 +358,22 @@ const SHAPE = {
     state: null,
     whatsapp: ['commit', 'deployedCommit', 'match', 'startedCommit', 'state'],
   },
+  // HZ-1074
+  mainBranches: [
+    {
+      repo: null,
+      state: null,
+      sha: null,
+      reason: null,
+      detail: null,
+      failingTests: null,
+      failingCheck: null,
+      checkedAt: null,
+      checking: ['sha', 'startedAt'],
+      held: null,
+      released: null,
+    },
+  ],
   // HZ-1084
   fullSuiteRuns: [
     {

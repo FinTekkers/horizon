@@ -102,6 +102,9 @@ import {
 // review and vcs ports below but left spawn.js and webhooks.js (outside its
 // scope) on this line; the item that moves them removes it.
 export { defaultBranchOf, getBranchSha, getPrMergeSha, ghHeaders, isAncestor } from '../github.js'
+// HZ-1074: the poll's main-head hook for mainHealth.js, beside autoResolve's
+// setMainHeadListener; not a port method — it serves GitHub's poll as a whole.
+export { addMainHeadListener } from '../github.js'
 
 export const githubAdapters = Object.freeze({
   // Issues: the work items' source of truth on GitHub.

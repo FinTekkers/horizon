@@ -17,6 +17,8 @@ import { ROUTE_MOVE_ACTIONS, moveKeyOf, planMove } from './moveItem.js'
 import { registerRetiredMoveRoutes, sendRetired } from './retiredRoutes.js'
 import * as premerge from './premerge.js'
 import * as autoResolve from './autoResolve.js'
+import * as mainHealth from './mainHealth.js'
+import { mainRedOf } from './mainChecks.js'
 import * as webhooks from './webhooks.js'
 import * as deployDrain from './deployDrain.js'
 import * as heldAccept from './heldAccept.js'
@@ -5215,6 +5217,45 @@ export function buildApp({
     },
   )
 
+  // ---- Main branch health (HZ-1074) ----
+  // Each connected repo whose main is red (mainChecks.js): the breaking
+  // commit, its failing tests or command, and whether the owner released the
+  // whole repo. A green repo is absent. Filtered: a member sees only the repos
+  // of projects they belong to.
+  fastify.get('/api/main-health', { config: { scope: 'filtered' }, schema: { response: { 200: OK_OBJECT } } }, (request) => {
+    const viewer = request.viewer ?? null
+    const repos = []
+    for (const { repo, project_id: projectId } of store.listRepos({ backend: 'github' })) {
+      if (viewer && !viewer.projectIds.has(projectId)) continue
+      const red = mainRedOf(repo)
+      if (red) repos.push({ repo, state: 'red', ...red })
+    }
+    return { repos }
+  })
+
+  // The owner releases a red commit's hold, for one item or the whole repo,
+  // until the next red commit. Logged (main_hold_release and an item event);
+  // the released items are kicked at once.
+  const MAIN_HOLD_RELEASE_SCHEMA = {
+    security: HUMAN_GATE_SECURITY,
+    response: { 200: OK_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT },
+  }
+  fastify.post('/api/items/:id/main-hold/release', { config: { scope: 'owner:strict' }, schema: MAIN_HOLD_RELEASE_SCHEMA }, (request, reply) => {
+    if (!humanAuthorized(request, reply)) return
+    const result = store.releaseMainHoldForItem(request.params.id, actorOf(request))
+    if (result.error === 'not_found') return reply.code(404).send({ error: 'not_found' })
+    if (result.error) return reply.code(409).send({ error: result.error })
+    return { ok: true, release: result.release }
+  })
+  fastify.post('/api/repos/:owner/:name/main-hold/release', { config: { scope: 'owner:strict' }, schema: MAIN_HOLD_RELEASE_SCHEMA }, (request, reply) => {
+    if (!humanAuthorized(request, reply)) return
+    const repo = `${request.params.owner}/${request.params.name}`
+    if (!store.listRepos({ backend: 'github' }).some((r) => r.repo === repo)) return reply.code(404).send({ error: 'not_found' })
+    const result = store.releaseMainHoldForRepo(repo, actorOf(request))
+    if (result.error) return reply.code(409).send({ error: result.error })
+    return { ok: true, release: result.release }
+  })
+
   // ---- Flaky tests and test history (HZ-327) ----
   // Read-only. Flakes per repo, newest first: { repos: [{ repo, tests: [...] }] }.
   fastify.get('/api/admin/check-flakes', { config: { scope: 'owner' }, schema: { response: { 200: OK_OBJECT } } }, () => checkFlakes.listFlakes())
@@ -7561,6 +7602,9 @@ export function buildApp({
       const intoDefault = pr.base?.ref === forRepo(repoFullName).vcs.defaultBranchOf(repoFullName)
       if (pr.merged && intoDefault && store.listRepos().some((r) => r.repo === repoFullName)) {
         autoResolve.noteMainMoved(repoFullName, { prs: [pr.number], sha: pr.merge_commit_sha ?? null })
+        // HZ-1074: the merge commit is main's new head — check it now, not
+        // on the next poll tick. A no-op once checked or queued.
+        mainHealth.noteMainHead(repoFullName, pr.merge_commit_sha ?? null)
       }
     }
     // HZ-1048: a review submitted or dismissed on GitHub. The delivery only

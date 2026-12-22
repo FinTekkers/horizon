@@ -38,6 +38,7 @@ import { PROJECTS_DIR, slugify } from './definitions.js'
 import { DESIGN_OUTPUT, ROUND_KINDS, recentDesignRounds } from './designRounds.js'
 import { loadSubsteps } from './substeps.js'
 import * as store from './store.js'
+import { mainStates } from './mainHealth.js'
 import { msOf, sqlTime } from './sqlTime.js'
 import { STEPS } from '../../domain/js/lifecycle.js'
 import { DESIGN_WATERFALL, SKIP_TEXT, STUDIO_LIVENESS_TEXT, skipsOf } from '../../domain/js/designCanvas.js'
@@ -144,7 +145,7 @@ const round1 = (n) => (n == null ? null : Math.round(n * 10) / 10)
 
 // inputs: { farm: {status}, services: [{name, up}], capacity: {agents: {busy, limit}},
 //           waitingCount, box: {load1, vcpus, memAvailablePct, diskUsedPct},
-//           provider: {notes: [string]} }
+//           provider: {notes: [string]}, mainBranches: [{repo, state, held, released}] }
 // Red rules run first, so red wins; the reason is the first rule that matched.
 export function deriveHealth(inputs) {
   const farmStatus = inputs?.farm?.status
@@ -167,6 +168,13 @@ export function deriveHealth(inputs) {
   if (down.length > 1) return { state: 'red', reason: `${down.length} services are down: ${down.map((s) => s.name).join(', ')}` }
   if (disk != null && disk > THRESHOLDS.diskRedPct) {
     return { state: 'red', reason: `Disk is ${Math.round(disk)}% used, above ${THRESHOLDS.diskRedPct}%` }
+  }
+  // HZ-1074: a red main holds work — unless the owner released the repo.
+  const redMains = (Array.isArray(inputs?.mainBranches) ? inputs.mainBranches : []).filter((m) => m?.state === 'red' && !m.released)
+  if (redMains.length > 0) {
+    const held = redMains.reduce((sum, m) => sum + (finite(m.held) || 0), 0)
+    const repos = redMains.map((m) => m.repo).join(', ')
+    return { state: 'red', reason: `main is red on ${repos}. ${held} implement ${held === 1 ? 'step is' : 'steps are'} held until it passes.` }
   }
 
   if (finite(agents.limit) > 0 && finite(agents.busy) >= agents.limit) {
@@ -371,6 +379,8 @@ export const defaultDeps = {
   lastRunByModel: () => store.lastRunByModel(),
   // HZ-1084: each repo's latest daily full run.
   fullSuiteRuns: () => store.latestFullSuiteRuns(),
+  // HZ-1074: each connected repo's main check (mainHealth.js).
+  mainBranches: () => mainStates(),
 }
 
 // ---- HZ-969: design steps ----
@@ -795,6 +805,7 @@ export async function collectOnce(deps = defaultDeps) {
   const farmDefault = defaultProviderOf(farmRaw?.default_provider)
   const provider = { notes: providerNotesOf(farmDefault, serverDefaultProviderOf(readDep(deps.serverDefaultProvider), farmDefault, featuresRaw)) }
 
+  const mainBranches = readDep(deps.mainBranches) || []
   const health = deriveHealth({
     farm,
     services,
@@ -802,6 +813,7 @@ export async function collectOnce(deps = defaultDeps) {
     waitingCount,
     box: { load1: load?.[0], vcpus: box.vcpus, memAvailablePct: box.memAvailablePct, diskUsedPct: box.diskUsedPct },
     provider,
+    mainBranches,
   })
 
   return {
@@ -829,6 +841,7 @@ export async function collectOnce(deps = defaultDeps) {
     agent: agentOf(farmRaw?.agent),
     // HZ-1084: advisory too; a red full run never turns the farm red.
     fullSuiteRuns: readDep(deps.fullSuiteRuns) || [],
+    mainBranches,
   }
 }
 
@@ -923,6 +936,21 @@ const pubFullSuiteRun = (r) => ({
     .map((m) => ({ sha: str(m?.sha, 40), subject: str(m?.subject, 200) })),
 })
 
+const MAIN_BRANCH_STATES = new Set(['green', 'red', 'error', 'unchecked'])
+const pubMainBranch = (m) => ({
+  repo: str(m?.repo, 120),
+  state: MAIN_BRANCH_STATES.has(m?.state) ? m.state : 'unchecked',
+  sha: str(m?.sha, 40),
+  reason: str(m?.reason, 40),
+  detail: str(m?.detail, 300),
+  failingTests: (Array.isArray(m?.failingTests) ? m.failingTests : []).slice(0, 20).map((t) => str(t, 300)).filter(Boolean),
+  failingCheck: str(m?.failingCheck, 300),
+  checkedAt: str(m?.checkedAt, 40),
+  checking: m?.checking ? { sha: str(m.checking.sha, 40), startedAt: str(m.checking.startedAt, 40) } : null,
+  held: num(m?.held) ?? 0,
+  released: m?.released === true,
+})
+
 export function toPublic(snapshot) {
   const s = snapshot || {}
   const box = s.box || {}
@@ -993,6 +1021,8 @@ export function toPublic(snapshot) {
     models: pubModels(s.models),
     agent: pubAgent(s.agent),
     fullSuiteRuns: (Array.isArray(s.fullSuiteRuns) ? s.fullSuiteRuns : []).map(pubFullSuiteRun),
+    // HZ-1074: one row per connected GitHub repo.
+    mainBranches: (Array.isArray(s.mainBranches) ? s.mainBranches : []).map(pubMainBranch),
   }
 }
 

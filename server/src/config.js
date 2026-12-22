@@ -41,6 +41,9 @@
 //   AUTO_RESOLVE_DEBOUNCE_MS       how long merges into main coalesce into one scan (default 30s)
 //   AUTO_RESOLVE_MERGEABLE_WAIT_MS how long a scan waits for GitHub to compute a PR's
 //                                  mergeability before re-checking it next poll (default 60s)
+//   MAIN_CHECK_ENABLED     "0" stops HZ-1074's check of each new main commit, and lifts every
+//                          "main is red" hold at once (mainChecks.js)
+//   MAIN_CHECK_TIMEOUT_MS  the main check's budget from its slot grant (default: PREMERGE_CHECK_TIMEOUT_MS)
 //   DEPLOY_BLOCK_MAX_TTL_S  cap on a self-deploy's block on new pre-merge/resolve runs (default 2h)
 //   CARETAKER_HOURLY_LIMIT  most automatic gate actions per project per rolling hour (HZ-271;
 //                           default 10, whole numbers >= 1 only)
@@ -298,6 +301,10 @@ export const AUTO_RESOLVE_DEBOUNCE_MS = Number(process.env.AUTO_RESOLVE_DEBOUNCE
 // scan retries with backoff up to this long, then leaves the item to be
 // re-checked on the next poll tick.
 export const AUTO_RESOLVE_MERGEABLE_WAIT_MS = Number(process.env.AUTO_RESOLVE_MERGEABLE_WAIT_MS || 60_000)
+// HZ-1074 (mainHealth.js): each new main commit's checks run once, and a red
+// result holds new implement dispatches on that repo. "0" is the rollback.
+export const MAIN_CHECK_ENABLED = process.env.MAIN_CHECK_ENABLED !== '0'
+export const MAIN_CHECK_TIMEOUT_MS = Number(process.env.MAIN_CHECK_TIMEOUT_MS || PREMERGE_CHECK_TIMEOUT_MS)
 export const PORT = Number(process.env.PORT || 3001)
 
 // ---- auth (HZ-21) ----

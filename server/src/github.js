@@ -1771,6 +1771,15 @@ export function setMainHeadListener(fn) {
   mainHeadListener = fn
 }
 
+// HZ-1074: more hooks on the same per-repo head, beside autoResolve's —
+// mainHealth.js checks each new main commit. Returns the unsubscribe.
+const mainHeadListeners = new Set()
+
+export function addMainHeadListener(fn) {
+  mainHeadListeners.add(fn)
+  return () => mainHeadListeners.delete(fn)
+}
+
 // HO-875: GitHub items only — an sl item's review never lives on GitHub.
 async function pollPrStates(log) {
   let changed = 0
@@ -1868,10 +1877,18 @@ export async function pollOnce(log) {
     }
   }
   changed += await pollPrStates(log) // PRs merged/closed directly on GitHub
-  if (mainHeadListener) {
+  const listeners = [mainHeadListener, ...mainHeadListeners].filter(Boolean)
+  if (listeners.length > 0) {
     for (const { repo } of githubRepos()) {
       const sha = await getBranchSha(repo, defaultBranchOf(repo)).catch(() => null)
-      if (sha) mainHeadListener(repo, sha)
+      if (!sha) continue
+      for (const listener of listeners) {
+        try {
+          listener(repo, sha)
+        } catch (err) {
+          log?.warn(`main head listener failed for ${repo}: ${err.message}`)
+        }
+      }
     }
   }
   return { changed }

@@ -430,6 +430,63 @@ export async function runPreMergeChecks(
   return { ...shas, ...parsed, ok: false, reason: parsed.reason || 'crash' }
 }
 
+// HZ-1074: the repo's checks on one main commit (python -m farm.main_check),
+// for mainHealth.js. Same runner, environment, run reaping and two clocks as
+// runPreMergeChecks; no merge and no item. Resolves { ok, reason, sha,
+// failingCheck?, failedTests?, detail? } — reason 'checks_failed' is the one
+// result that means main is red. Never throws.
+export async function runMainCheck(repo, { sha, timeoutMs, queueTimeoutMs = timeoutMs, checkCommands = null, testEnvFile = null }) {
+  if (!SHA_RE.test(sha || '')) return { ok: false, reason: 'bad_input', detail: 'not a full commit sha', sha }
+  const args = [
+    '-m', 'farm.main_check', repo, sha,
+    '--timeout-s', String(Math.floor(timeoutMs / 1000)),
+    '--queue-timeout-s', String(Math.floor(queueTimeoutMs / 1000)),
+    '--json',
+  ]
+  if (checkCommands) args.push('--check-commands', JSON.stringify(checkCommands))
+  if (testEnvFile) args.push('--test-env-file', testEnvFile)
+  const runId = newRunId(`main-${sha.slice(0, 12)}`)
+  let timer = null
+  let held = false
+  const out = await runner.spawn(args, {
+    cwd: path.dirname(FARM_DIR),
+    timeoutMs: queueTimeoutMs,
+    env: childEnv(timeoutMs, runId),
+    runId,
+    onTimer: (handle) => (timer = handle),
+    onStderrLine: (line) => {
+      const slot = slotEventOf(line)
+      if (slot && (slot.name === 'held' || slot.name === 'granted') && !held) {
+        held = true
+        timer?.restart(timeoutMs)
+      }
+    },
+  })
+  if (out.timedOut) return { ok: false, reason: 'timed_out', detail: held ? 'no result within the checks budget' : 'no capacity slot in time', sha }
+  if (out.error) return { ok: false, reason: 'crash', detail: `could not start the check run: ${out.error.message}`, sha }
+  let parsed = null
+  try {
+    parsed = JSON.parse(String(out.stdout || '').trim())
+  } catch {
+    parsed = null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'crash', detail: `the check run exited ${out.code} without a result`, sha }
+  }
+  // A result for some other commit proves nothing about this one.
+  if (parsed.sha !== sha) return { ok: false, reason: 'crash', detail: 'the check run reported a different commit than it was given', sha }
+  if (parsed.ok === true && out.code === 0) return { ok: true, sha }
+  const failedTests = Array.isArray(parsed.failed_tests) ? parsed.failed_tests.filter((t) => typeof t === 'string') : []
+  return {
+    ok: false,
+    reason: typeof parsed.reason === 'string' && parsed.reason ? parsed.reason : 'crash',
+    sha,
+    failingCheck: typeof parsed.failing_check === 'string' ? parsed.failing_check : null,
+    failedTests,
+    detail: typeof parsed.detail === 'string' ? parsed.detail : null,
+  }
+}
+
 const DEPLOY_INTERRUPTED_DETAIL = 'server restarted for deploy'
 const PR_MERGED_DETAIL = 'PR merged on GitHub'
 

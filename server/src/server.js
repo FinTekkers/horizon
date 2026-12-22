@@ -5,6 +5,7 @@ import { buildApp } from './app.js'
 import { forKind } from './backends/index.js'
 // A second line on purpose: tests pin the line above exactly.
 import { refreshReviewStatus } from './backends/index.js'
+import { addMainHeadListener } from './backends/index.js'
 import { startArtifactPrune } from './backends/artifactPrune.js'
 import * as orchestrator from './orchestrator.js'
 import * as gateNotifier from './gateNotifier.js'
@@ -14,6 +15,7 @@ import * as caretakerRuling from './caretakerRuling.js'
 import * as caretakerAsks from './caretakerAsks.js'
 import * as askReview from './askReview.js'
 import * as autoResolve from './autoResolve.js'
+import * as mainHealth from './mainHealth.js'
 import * as heldAccept from './heldAccept.js'
 import * as farmHealth from './farmHealth.js'
 import * as features from './features.js'
@@ -74,6 +76,9 @@ accountPurge.init(fastify.log)
 fullSuiteRun.init(fastify.log)
 // Before polling starts, so the first tick already seeds main's head (HZ-235).
 autoResolve.startAutoResolve(fastify.log)
+// HZ-1074: also before polling, so the first tick queues each repo's main
+// check; a run a restart cut short is checked again from that tick.
+mainHealth.startMainHealth(fastify.log, { subscribe: addMainHeadListener })
 forKind('github').tracker.startPolling(fastify.log)
 // HO-890: the daily artifact sweep for every backend (GitHub and sl), each
 // through its Artifact port. Each adapter's own cursor holds it to once per
