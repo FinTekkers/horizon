@@ -12,6 +12,14 @@
 // horizon.agent.* key older builds wrote is removed and none is ever written;
 // a thread still loading for project A never renders once the screen shows
 // project B.
+//
+// HZ-1057: a failed turn names its stored cause, and a No reply turn offers
+// Retry once.
+//   metric 1  each cause code shows its own message and code;
+//   metric 2  no failed turn shows the generic "the agent hit an error";
+//   metric 4  one Retry click sends the same text as a new turn and calls no
+//             action route; a second click sends nothing;
+//   guardrail 3  a turn stored before HZ-1057 (no code) shows its own text.
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { render, cleanup, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
@@ -27,6 +35,7 @@ vi.mock('../api', () => api)
 vi.mock('./ChangeSetDialog', () => ({ ChangeSetDialog: () => null }))
 
 import AgentConversation from './AgentConversation'
+import { CAUSE_MESSAGES } from '../domain/agentTurnCauses'
 
 beforeEach(() => {
   api.getAgentHistory.mockResolvedValue({ turns: [] })
@@ -347,4 +356,128 @@ test('a failed history read shows an error, not an empty thread that looks real'
   api.getAgentHistory.mockRejectedValue(Object.assign(new Error('HTTP 500'), { status: 500 }))
   render(view(A))
   expect((await screen.findByRole('alert')).textContent).toMatch(/could not be loaded/)
+})
+
+// ---- HZ-1057: named turn errors and Retry ----
+
+const CODES = ['agent_not_running', 'snapshot_timeout', 'model_error', 'invalid_reply', 'no_reply']
+const GENERIC = /the agent hit an error/i
+const STORED_TEXT = {
+  agent_not_running: 'the project agent is not running; nothing was changed',
+  snapshot_timeout: 'the project snapshot timed out; nothing was changed',
+  model_error: 'the model returned an error; nothing was changed',
+  invalid_reply: "the agent's answer could not be read; nothing was changed",
+  no_reply: 'no reply within 600 s; nothing was changed',
+}
+
+const failedTurn = (turnId, text, errorCode, error = STORED_TEXT[errorCode]) => ({ turnId, text, status: 'failed', reply: null, notes: [], changeSetId: null, error, errorCode })
+const pendingTurn = (turnId) => ({ turnId, projectId: 7, status: 'pending', reply: null, notes: [], changeSetId: null, error: null, errorCode: null })
+
+// The stored thread holds `turns`; every turn read after it is still pending.
+function storedThread(turns, { isOwner = true } = {}) {
+  api.getAgentHistory.mockResolvedValue({ turns, resets: [] })
+  api.getAgentTurn.mockImplementation((projectId, turnId) => Promise.resolve(pendingTurn(turnId)))
+  return render(
+    <AgentConversation
+      project={{ id: 7, name: 'Sample Shop', repos: [] }}
+      plan={null}
+      pendingSet={null}
+      drafting={false}
+      fields={FIELDS}
+      onFieldsChange={() => {}}
+      onStartDraft={() => {}}
+      onCreated={() => {}}
+      onPlanChanged={() => {}}
+      isOwner={isOwner}
+    />,
+  )
+}
+
+test.each(CODES)('HZ-1057 metric 1: a turn failed with %s shows its own message, its code and Nothing was changed', async (code) => {
+  storedThread([failedTurn('t_aaaaaa1', 'Why did the check fail on LL-214?', code)])
+
+  const alert = await screen.findByRole('alert')
+  expect(within(alert).getByText(CAUSE_MESSAGES[code].title)).toBeTruthy()
+  expect(within(alert).getByText(CAUSE_MESSAGES[code].text)).toBeTruthy()
+  expect(within(alert).getByText(code)).toBeTruthy()
+  expect(within(alert).getByText('Nothing was changed.')).toBeTruthy()
+  expect(alert.textContent).not.toMatch(GENERIC)
+  // Only no_reply reads as No reply and offers Retry.
+  if (code === 'no_reply') {
+    expect(within(alert).getByText(/^No reply/)).toBeTruthy()
+    expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy()
+  } else {
+    expect(within(alert).queryByText(/^No reply/)).toBeNull()
+    expect(within(alert).queryByRole('button', { name: 'Retry' })).toBeNull()
+  }
+})
+
+test('HZ-1057 metric 1: the five codes have five different messages', () => {
+  expect(Object.keys(CAUSE_MESSAGES).sort()).toEqual([...CODES].sort())
+  expect(new Set(CODES.map((c) => CAUSE_MESSAGES[c].title)).size).toBe(5)
+})
+
+test('HZ-1057 metric 2: fifty failed turns, ten per cause, show no generic error text', async () => {
+  const turns = []
+  for (let i = 0; i < 50; i++) turns.push(failedTurn(`t_fifty${String(i).padStart(3, '0')}`, `message ${i}`, CODES[i % 5]))
+  const { container } = storedThread(turns)
+
+  await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(50))
+  expect(container.textContent).not.toMatch(GENERIC)
+  for (const code of CODES) expect(screen.getAllByText(CAUSE_MESSAGES[code].title)).toHaveLength(10)
+})
+
+test('HZ-1057 guardrail 3: a failed turn stored before HZ-1057, with no code, still shows its own text', async () => {
+  storedThread([{ ...failedTurn('t_legacy1', 'From before', undefined, 'no reply within 600s — the project agent is not running'), errorCode: null }])
+
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toBe('No reply: no reply within 600s — the project agent is not running.')
+  expect(within(alert).queryByRole('button', { name: 'Retry' })).toBeNull()
+})
+
+test('HZ-1057 metric 4: one Retry click sends the same text as a new turn and calls no action route', async () => {
+  storedThread([failedTurn('t_failed01', 'Why did the check fail on LL-214?', 'no_reply')])
+  api.sendAgentMessage.mockResolvedValue({ turnId: 't_retry001', projectId: 7, status: 'pending' })
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+
+  await waitFor(() => expect(api.getAgentTurn).toHaveBeenCalledWith(7, 't_retry001'))
+  expect(api.sendAgentMessage).toHaveBeenCalledTimes(1)
+  expect(api.sendAgentMessage).toHaveBeenCalledWith(7, 'Why did the check fail on LL-214?')
+  expect(api.createAgentPlan).not.toHaveBeenCalled()
+  expect(api.startNewAgentConversation).not.toHaveBeenCalled()
+  // The failed turn stays, marked Retried below; the new bubble is labelled Retry.
+  expect(screen.getByRole('alert').textContent).toMatch(/Retried below/)
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(screen.getAllByText('Why did the check fail on LL-214?')).toHaveLength(2)
+  expect(document.querySelectorAll('.msg__retry-of')).toHaveLength(1)
+})
+
+test('HZ-1057 metric 4: a double-click on Retry sends once', async () => {
+  storedThread([failedTurn('t_failed02', 'What is blocked right now?', 'no_reply')])
+  let answer
+  api.sendAgentMessage.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+
+  const button = await screen.findByRole('button', { name: 'Retry' })
+  fireEvent.click(button)
+  fireEvent.click(button)
+  await act(async () => answer({ turnId: 't_retry002', projectId: 7, status: 'pending' }))
+
+  await waitFor(() => expect(api.getAgentTurn).toHaveBeenCalledWith(7, 't_retry002'))
+  expect(api.sendAgentMessage).toHaveBeenCalledTimes(1)
+})
+
+test('HZ-1057 metric 4: a reloaded thread that already holds the Retry shows Retried below, not a second Retry', async () => {
+  storedThread([failedTurn('t_failed04', 'Ship it?', 'no_reply'), { ...pendingTurn('t_retry004'), text: 'Ship it?' }])
+
+  const alert = await screen.findByRole('alert')
+  expect(within(alert).getByText('Retried below')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+})
+
+test('HZ-1057: a non-owner sees no Retry', async () => {
+  storedThread([failedTurn('t_failed03', 'Anything?', 'no_reply')], { isOwner: false })
+
+  const alert = await screen.findByRole('alert')
+  expect(within(alert).queryByRole('button', { name: 'Retry' })).toBeNull()
 })

@@ -20,6 +20,11 @@ workers racing for one turn, exactly one wins. A turn with no reply
 PENDING_LIMIT_S after it was queued — the agent is not running, or died
 mid-turn — reads as failed, never pending forever.
 
+HZ-1057: a failed turn stores a stable cause code in `errorCode`, one of
+CAUSES, and the fixed sentence CAUSE_TEXT gives that code in `error`. fail()
+takes only a code, so no exception text, token or stack trace is ever
+stored. Turns written before HZ-1057 have no `errorCode`; they read as None.
+
 HZ-1059: a web turn holds at most TEXT_MAX characters, the same limit the
 server's route states (server/src/projectAgent.js MESSAGE_TEXT_MAX). Longer
 web text is refused, never cut; a handoff turn is not checked.
@@ -48,7 +53,24 @@ PENDING_LIMIT_S = 600
 KEEP_PER_PROJECT = 200
 TEXT_MAX = 20000
 TURN_ID_SHAPE = re.compile(r"^t_[a-z0-9]{6,32}$")
-NO_REPLY_ERROR = f"no reply within {PENDING_LIMIT_S}s — the project agent is not running"
+
+# HZ-1057: why a turn failed. The server's Farm health allowlist
+# (server/src/farmHealth.js AGENT_TURN_CAUSES) and the Agent screen's messages
+# (ui/src/domain/agentTurnCauses.js) hold the same codes;
+# server/test/agent-turn-causes-parity.test.mjs keeps the three in step.
+AGENT_NOT_RUNNING = "agent_not_running"
+SNAPSHOT_TIMEOUT = "snapshot_timeout"
+MODEL_ERROR = "model_error"
+INVALID_REPLY = "invalid_reply"
+NO_REPLY = "no_reply"
+CAUSES = (AGENT_NOT_RUNNING, SNAPSHOT_TIMEOUT, MODEL_ERROR, INVALID_REPLY, NO_REPLY)
+CAUSE_TEXT: dict[str, str] = {
+    AGENT_NOT_RUNNING: "the project agent is not running; nothing was changed",
+    SNAPSHOT_TIMEOUT: "the project snapshot timed out; nothing was changed",
+    MODEL_ERROR: "the model returned an error; nothing was changed",
+    INVALID_REPLY: "the agent's answer could not be read; nothing was changed",
+    NO_REPLY: f"no reply within {PENDING_LIMIT_S} s; nothing was changed",
+}
 HISTORY_MAX = 200
 # Each history entry's reply or error is cut to this, so one body cannot
 # carry an unbounded prompt; the owner's text is cut to TEXT_MAX.
@@ -148,6 +170,7 @@ def enqueue(project_id: int, text: str, source: str, history: list[dict] | None 
         "changeSetId": None,
         "proposals": [],
         "error": None,
+        "errorCode": None,
     }
     if history is not None:
         turn["history"] = history
@@ -213,7 +236,8 @@ def finish(
 ) -> None:
     """rolled_over_at (HZ-1060): when the turn's session was rolled over to a
     fresh one before it ran, else None. proposals (HZ-1055): the actions the
-    agent offers the owner."""
+    agent offers the owner. A late answer to a turn expire_stale already
+    failed wins (HZ-1057): done, no cause."""
     _update(
         project_id,
         turn_id,
@@ -223,11 +247,44 @@ def finish(
         changeSetId=change_set_id,
         rolledOverAt=rolled_over_at,
         proposals=list(proposals or []),
+        error=None,
+        errorCode=None,
     )
 
 
-def fail(project_id: int, turn_id: str, error: str) -> None:
-    _update(project_id, turn_id, status="failed", error=error)
+def fail(project_id: int, turn_id: str, code: str, text: str | None = None) -> None:
+    """Stores the turn as failed with one of CAUSES and its fixed text. A
+    caller may pass its own fixed sentence as `text` (farmd's deploy drain),
+    never exception text."""
+    if code not in CAUSE_TEXT:
+        raise ValueError(f"unknown turn cause {code!r}")
+    _update(project_id, turn_id, status="failed", errorCode=code, error=CAUSE_TEXT[code] if text is None else text)
+
+
+def expire_stale() -> int:
+    """Stores every pending or claimed turn past its limit as failed /
+    no_reply, so the cause is on file and not only derived on read. Returns
+    how many. finish() still overwrites one that answers late: done wins."""
+    expired = 0
+    for path in INBOX_DIR.glob("*/t_*.json"):
+        turn = _read(path)
+        if turn and turn.get("status") in ("pending", "claimed") and _expired(turn):
+            turn.update(status="failed", errorCode=NO_REPLY, error=CAUSE_TEXT[NO_REPLY])
+            _write(path, turn)
+            expired += 1
+    return expired
+
+
+def cause_counts() -> dict[str, int]:
+    """Stored failed turns by cause code, across every project. Every code
+    is present; a file that will not parse, or has no or an unknown code,
+    is skipped."""
+    counts = dict.fromkeys(CAUSES, 0)
+    for path in INBOX_DIR.glob("*/t_*.json"):
+        turn = _read(path)
+        if turn and turn.get("status") == "failed" and turn.get("errorCode") in counts:
+            counts[turn["errorCode"]] += 1
+    return counts
 
 
 def status(project_id: int, turn_id: str) -> dict | None:
@@ -238,9 +295,10 @@ def status(project_id: int, turn_id: str) -> dict | None:
     if turn is None or turn.get("projectId") != int(project_id):
         return None
     state = turn.get("status")
-    error = turn.get("error")
+    error, code = turn.get("error"), turn.get("errorCode")
     if state in ("pending", "claimed"):
-        state, error = ("failed", NO_REPLY_ERROR) if _expired(turn) else ("pending", None)
+        # Not yet swept (the concierge may be down): derived the same way.
+        state, error, code = ("failed", CAUSE_TEXT[NO_REPLY], NO_REPLY) if _expired(turn) else ("pending", None, None)
     return {
         "turnId": turn["turnId"],
         "projectId": turn["projectId"],
@@ -250,6 +308,7 @@ def status(project_id: int, turn_id: str) -> dict | None:
         "changeSetId": turn.get("changeSetId"),
         "proposals": turn.get("proposals") or [],
         "error": error,
+        "errorCode": code,
         "rolledOverAt": turn.get("rolledOverAt"),
     }
 

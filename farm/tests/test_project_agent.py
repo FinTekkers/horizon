@@ -718,7 +718,8 @@ def test_metric_5_an_unclaimed_turn_past_its_limit_reads_failed(monkeypatch, far
     res = farmd_client.get(f"/agent/projects/{HZ}/messages/{turn_id}", headers=SECRET)
 
     assert res.json()["status"] == "failed"
-    assert res.json()["error"] == inbox.NO_REPLY_ERROR
+    assert res.json()["error"] == inbox.CAUSE_TEXT[inbox.NO_REPLY]
+    assert res.json()["errorCode"] == "no_reply"
     assert inbox.pending() == []
 
 
@@ -907,7 +908,7 @@ def test_hz1060_metric_1_new_conversation_in_a_starts_a_fresh_session_while_b_re
     assert all_turn_files() == before_turns
     assert inbox.last_reset_at(US) == 0.0
 
-    inbox.fail(HZ, json.loads(next(iter(before_turns.values())))["turnId"], "cleared for this test")
+    inbox.fail(HZ, json.loads(next(iter(before_turns.values())))["turnId"], inbox.MODEL_ERROR)
     web_turn(HZ, "What is left on Horizon?")
     web_turn(US, "What is left on FinTekkers?")
     poll_web(stub, state)

@@ -1117,6 +1117,11 @@ def _fail(msg: Inbound, transport: Transport, state: ConciergeState, exc: Except
     _send_safely(transport, msg.chat_jid, "Sorry — I hit an error handling that message. Nothing was changed; please try again.")
 
 
+class InvalidReplyError(AgentError):
+    """HZ-1057: the model answered, but neither its reply nor the one
+    lossless retry could be read."""
+
+
 def _why_invalid(text: str, rejected: list) -> str:
     """HZ-1058: the agent_reply_stats code for a reply the parser could not
     use: empty (no structured output came back), reply_missing (it parsed but
@@ -1252,6 +1257,9 @@ def _ask_model(
     whys: list[str] = []
     tries: dict = {"why": None, "retried": None}
     rejected: list[bool] = []
+    # HZ-1057: what run_agent raised inside a retry, so it is not read as an
+    # invalid reply.
+    model_failures: list[Exception] = []
 
     def validate(parsed):
         try:
@@ -1282,25 +1290,38 @@ def _ask_model(
                 tries["why"] = _why_invalid(first, rejected)
                 whys.append(tries["why"])
                 rejected.clear()
-                with model_slot():
-                    retry = run_agent(
-                        retry_prompt,
-                        agent=CONCIERGE_MODEL_AGENT,
-                        session_id=turn_session if in_turn else session_id(),
-                        append_system=ROLE_PROMPT,
-                        cwd=fence.get("cwd"),
-                        add_dirs=fence.get("add_dirs"),
-                        allowed_tools=fence.get("allowed_tools"),
-                        disallowed_tools=fence.get("disallowed_tools"),
-                        json_schema=REPLY_SCHEMA,
-                    )
+                try:
+                    with model_slot():
+                        retry = run_agent(
+                            retry_prompt,
+                            agent=CONCIERGE_MODEL_AGENT,
+                            session_id=turn_session if in_turn else session_id(),
+                            append_system=ROLE_PROMPT,
+                            cwd=fence.get("cwd"),
+                            add_dirs=fence.get("add_dirs"),
+                            allowed_tools=fence.get("allowed_tools"),
+                            disallowed_tools=fence.get("disallowed_tools"),
+                            json_schema=REPLY_SCHEMA,
+                        )
+                except Exception as exc:
+                    model_failures.append(exc)
+                    raise
                 save(retry, sent)
                 tries["retried"] = retry["result"]
                 return retry["result"]
 
-            ((reply, actions, notes, gate_options), owner_actions), more = parse_agent_reply(
-                reply_raw["result"], retry_once, validate=validate
-            )
+            # HZ-1057: only a reply that will not parse is an InvalidReplyError.
+            # A model failure inside the retry propagates unchanged
+            # (parse_agent_reply never catches what retry() raises), so it
+            # stays a model error.
+            try:
+                ((reply, actions, notes, gate_options), owner_actions), more = parse_agent_reply(
+                    reply_raw["result"], retry_once, validate=validate
+                )
+            except (AgentError, json.JSONDecodeError) as exc:
+                if any(exc is failed for failed in model_failures):
+                    raise
+                raise InvalidReplyError(str(exc)) from exc
             parse_notes = parse_notes + more
             asked = [a for a in actions if a["type"] in READ_ACTIONS]
             if not asked:
@@ -1406,6 +1427,25 @@ def process_message(
     _send_safely(transport, msg.chat_jid, text)
 
 
+def classify_failure(exc: BaseException) -> str:
+    """HZ-1057: the stable cause code (project_agent_inbox.CAUSES) of a
+    failed web or hand-off turn. Order matters: a connection that is refused
+    or times out while connecting is a down farmd, not a slow snapshot, so it
+    is checked before the general timeout; and only fetch_snapshot lets an
+    httpx error out of process_turn's try — the other reads swallow theirs."""
+    if isinstance(exc, InvalidReplyError):
+        return project_agent_inbox.INVALID_REPLY
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return project_agent_inbox.AGENT_NOT_RUNNING
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (502, 503):
+        # farmd answers 502 when the server is down or deploying; farmd itself
+        # restarting answers 502/503 through the proxy.
+        return project_agent_inbox.AGENT_NOT_RUNNING
+    if isinstance(exc, httpx.TimeoutException):
+        return project_agent_inbox.SNAPSHOT_TIMEOUT
+    return project_agent_inbox.MODEL_ERROR
+
+
 def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL, farmd_url: str = FARMD) -> None:
     """HZ-992: one inbox turn in its project's session. HZ-1055: a web turn
     proposes; only the owner's click acts. Its set_priority, feedback and
@@ -1430,7 +1470,9 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
         snapshot = fetch_snapshot(farmd_url)
         project = next((p for p in concierge_routing.enabled_projects(snapshot) if p.get("id") == project_id), None)
         if project is None:
-            project_agent_inbox.fail(project_id, turn_id, "the project is not enabled, so its agent does not run")
+            # A disabled project's agent does not run, so it is stored as
+            # agent_not_running; Farm health counts it with deploy outages.
+            project_agent_inbox.fail(project_id, turn_id, project_agent_inbox.AGENT_NOT_RUNNING)
             return
         scoped = concierge_routing.scope_snapshot(snapshot, {project_id})
         # A hand-off's text is the script's own, naming the sending Plan; only
@@ -1473,8 +1515,11 @@ def process_turn(turn: dict, state: ConciergeState, base_url: str = HORIZON_URL,
             project=project.get("name"),
         )
     except Exception as exc:
-        log(f"turn {turn_id} for project {project_id}: agent failed — {exc}")
-        project_agent_inbox.fail(project_id, turn_id, "the agent hit an error; nothing was changed")
+        # The exception is logged for operators only; the turn stores a code
+        # and its fixed text, never exception text.
+        code = classify_failure(exc)
+        log(f"turn {turn_id} for project {project_id}: agent failed — {exc} [{code}]")
+        project_agent_inbox.fail(project_id, turn_id, code)
         return
     dropped: list[str] = []
     if turn["source"] == "handoff":
@@ -1584,6 +1629,8 @@ class ProjectLanes:
         queued."""
         if draining():
             return 0  # HZ-1056: left pending for the relaunched agent
+        # HZ-1057: a turn past its limit is stored as no_reply before the drain.
+        project_agent_inbox.expire_stale()
         turns = project_agent_inbox.pending()
         queued = 0
         with self._guard:

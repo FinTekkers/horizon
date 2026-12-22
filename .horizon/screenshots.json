@@ -65,6 +65,7 @@
     {"name": "agent-drafting", "path": "/projects/993/agent?plan=new", "waitFor": "[aria-label=\"Proposed Plan\"] .propose__title"},
     {"name": "agent-plan-created", "path": "/projects/993/agent?plan=AW-40&tab=plan", "waitFor": ".pitem:has-text(\"Address picker in checkout\")"},
     {"name": "agent-file-subset", "path": "/projects/993/agent?plan=AW-50&sheet=file", "waitFor": ".file-sheet__check:has-text(\"Address picker in checkout\")"},
-    {"name": "agent-change-set", "path": "/projects/993/agent?plan=AW-60", "waitFor": "[aria-label=\"Change set\"] .propose__list li"}
+    {"name": "agent-change-set", "path": "/projects/993/agent?plan=AW-60", "waitFor": "[aria-label=\"Change set\"] .propose__list li"},
+    {"name": "agent-turn-failed", "path": "/projects/994/agent", "waitFor": ".turn-error:has-text(\"No reply after 10 minutes\") .btn-outline"}
   ]
 }

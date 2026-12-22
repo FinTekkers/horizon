@@ -2341,7 +2341,8 @@ def _force_stop_agent(session: str, pid: int | None) -> None:
             continue
         if not isinstance(by, dict) and session != AGENT_SESSION:
             continue  # an unattributed turn is the web agent's to fail
-        project_agent_inbox.fail(turn["projectId"], turn["turnId"], DRAIN_KILLED_ERROR)
+        # HZ-1057: an agent stopped for a deploy is an agent that is not running.
+        project_agent_inbox.fail(turn["projectId"], turn["turnId"], project_agent_inbox.AGENT_NOT_RUNNING, DRAIN_KILLED_ERROR)
         print(f"farmd: turn {turn['turnId']} failed — the agent was stopped mid-turn for a deploy", flush=True)
 
 
@@ -2522,6 +2523,8 @@ def farm_status():
         "zombies": _zombies,
         # HZ-1023: the default provider a new step starts on here, and why.
         "default_provider": _default_provider_status(),
+        # HZ-1057: stored failed Agent-screen turns by cause code.
+        "agent_turn_causes": project_agent_inbox.cause_counts(),
         # HZ-1058: the project agent's reply counts; None until a turn ran.
         "agent_replies": agent_reply_stats.read(),
         # HZ-1056: the agent's effective commit and whether it is the deployed one.

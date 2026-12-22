@@ -290,6 +290,22 @@ function zombiesOf(raw) {
   return { count, parents, at: raw.at }
 }
 
+// HZ-1057: farmd's count of stored failed Agent-screen turns by cause code
+// (farm/project_agent_inbox.py CAUSES). An allowlist: only these codes, each
+// a non-negative integer, are copied; null when farmd sent nothing usable.
+// agent-turn-causes-parity.test.mjs keeps this list in step with the farm's.
+export const AGENT_TURN_CAUSES = Object.freeze(['agent_not_running', 'snapshot_timeout', 'model_error', 'invalid_reply', 'no_reply'])
+export function agentTurnCausesOf(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const out = {}
+  for (const code of AGENT_TURN_CAUSES) {
+    const n = Object.hasOwn(raw, code) ? raw[code] : undefined
+    if (!Number.isInteger(n) || n < 0) return null
+    out[code] = n
+  }
+  return out
+}
+
 // HZ-1058: the project agent's reply counts, from farmd's `agent_replies`
 // (farm/agent_reply_stats.py). Counts and fixed codes only, never reply text.
 // Null when farmd sent none (no turn yet, farmd down) or a count is malformed;
@@ -754,6 +770,7 @@ export async function collectOnce(deps = defaultDeps) {
   capacity.checks.unthrottled24h = finite(checksRaw.unthrottled_24h)
   const checkHolders = checkHoldersOf(checksRaw.holders)
   const zombies = zombiesOf(farmRaw?.zombies)
+  const agentTurnCauses = agentTurnCausesOf(farmRaw?.agent_turn_causes)
   // HZ-1058: advisory only, so it never reaches deriveHealth below.
   const agentReplies = agentRepliesOf(farmRaw?.agent_replies)
 
@@ -797,6 +814,7 @@ export async function collectOnce(deps = defaultDeps) {
     waiting,
     checkHolders,
     zombies,
+    agentTurnCauses,
     agentReplies,
     box,
     services,
@@ -931,6 +949,7 @@ export function toPublic(snapshot) {
           at: str(s.zombies.at, 40),
         }
       : null,
+    agentTurnCauses: agentTurnCausesOf(s.agentTurnCauses),
     // HZ-1058: named keys only, through agentRepliesOf's checks again.
     agentReplies: s.agentReplies ? pubAgentReplies(s.agentReplies) : null,
     box: {

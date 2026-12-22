@@ -136,7 +136,9 @@ export function forwardTurn(projectId, text, history) {
 }
 
 // One turn's state as farmd keeps it: 200 { turnId, projectId, status,
-// reply, notes, changeSetId }, or 404 for a turn of another project.
+// reply, notes, changeSetId, error, errorCode }, or 404 for a turn of another
+// project. HZ-1057: errorCode is a failed turn's stable cause code (null
+// otherwise, and absent on a turn stored before it); relayed as-is.
 export function fetchTurn(projectId, turnId, timeoutMs) {
   return farmd(`/agent/projects/${projectId}/messages/${encodeURIComponent(turnId)}`, {}, timeoutMs)
 }
@@ -152,6 +154,9 @@ const TURN_ID_SHAPE = /^t_[a-z0-9]{6,32}$/
 const BACKFILL_MAX = 10
 const BACKFILL_MS = 3_000
 const GONE_ERROR = 'the farm no longer has this reply'
+// HZ-1057: the shape of a failed turn's cause code (farm/project_agent_inbox.py
+// CAUSES); anything else is stored as no code.
+const CAUSE_CODE_SHAPE = /^[a-z_]{1,40}$/
 
 const insertOwnerTurn = db.prepare(
   "INSERT OR IGNORE INTO project_agent_turn (project_id, channel, turn_id, kind, text) VALUES (?, ?, ?, 'owner', ?)",
@@ -159,13 +164,14 @@ const insertOwnerTurn = db.prepare(
 // An outcome only for a turn this project and channel already hold, so a
 // turn id of another project records nothing.
 const insertOutcome = db.prepare(
-  `INSERT OR IGNORE INTO project_agent_turn (project_id, channel, turn_id, kind, text, notes_json, change_set_id)
-   SELECT @projectId, @channel, @turnId, @kind, @text, @notes, @changeSetId
+  `INSERT OR IGNORE INTO project_agent_turn (project_id, channel, turn_id, kind, text, notes_json, change_set_id, error_code)
+   SELECT @projectId, @channel, @turnId, @kind, @text, @notes, @changeSetId, @errorCode
     WHERE EXISTS (SELECT 1 FROM project_agent_turn
                    WHERE project_id = @projectId AND channel = @channel AND turn_id = @turnId AND kind = 'owner')`,
 )
 const selectThread = db.prepare(
-  `SELECT o.turn_id, o.text, o.created_at, r.kind AS outcome, r.text AS outcome_text, r.notes_json, r.change_set_id
+  `SELECT o.turn_id, o.text, o.created_at, r.kind AS outcome, r.text AS outcome_text, r.notes_json, r.change_set_id,
+          r.error_code
      FROM (SELECT id, project_id, channel, turn_id, text, created_at FROM project_agent_turn
             WHERE project_id = ? AND channel = ? AND kind = 'owner' AND id > ? ORDER BY id DESC LIMIT ?) o
      LEFT JOIN project_agent_turn r
@@ -190,6 +196,7 @@ function toTurn(row) {
     notes: row.outcome === 'reply' ? notes : [],
     changeSetId: row.outcome === 'reply' ? row.change_set_id : null,
     error: row.outcome === 'failed' ? row.outcome_text : null,
+    errorCode: row.outcome === 'failed' ? row.error_code : null,
     at: row.created_at,
   }
 }
@@ -202,7 +209,8 @@ export function readHistory(projectId, channel = 'web', sinceRow = 0) {
 }
 
 // Records a settled turn's outcome once; a pending turn records nothing.
-// `turn` is farmd's turn state ({ status, reply, notes, changeSetId, error }).
+// `turn` is farmd's turn state ({ status, reply, notes, changeSetId, error,
+// errorCode }); a failed turn keeps its cause code (HZ-1057).
 export function recordOutcome(projectId, channel, turnId, turn) {
   if (turn?.status !== 'done' && turn?.status !== 'failed') return
   const done = turn.status === 'done'
@@ -214,6 +222,7 @@ export function recordOutcome(projectId, channel, turnId, turn) {
     text: String((done ? turn.reply : turn.error) ?? (done ? '' : 'the agent did not answer')),
     notes: JSON.stringify(done && Array.isArray(turn.notes) ? turn.notes.map(String) : []),
     changeSetId: done && Number.isInteger(turn.changeSetId) ? turn.changeSetId : null,
+    errorCode: !done && typeof turn.errorCode === 'string' && CAUSE_CODE_SHAPE.test(turn.errorCode) ? turn.errorCode : null,
   })
 }
 

@@ -142,6 +142,8 @@ const deps = {
         ],
         at: '2026-10-23T09:00:00+00:00',
       },
+      // HZ-1057: only the five known cause codes reach the body.
+      agent_turn_causes: { agent_not_running: 3, snapshot_timeout: 4, model_error: 2, invalid_reply: 1, no_reply: 1, [SECRET]: 9 },
       // HZ-1058: counts and fixed codes reach the body, never a reply's text.
       agent_replies: {
         count: 3,
@@ -261,6 +263,7 @@ const SHAPE = {
   waiting: [ROW],
   checkHolders: [HOLDER],
   zombies: { count: null, parents: [['count', 'ppid']], at: null },
+  agentTurnCauses: ['agent_not_running', 'invalid_reply', 'model_error', 'no_reply', 'snapshot_timeout'],
   agentReplies: {
     count: null,
     lastAt: null,
@@ -428,6 +431,7 @@ test("an admin's response holds only allowlisted keys, at every depth, and no pl
     ],
     at: '2026-10-23T09:00:00+00:00',
   })
+  assert.deepEqual(body.agentTurnCauses, { agent_not_running: 3, snapshot_timeout: 4, model_error: 2, invalid_reply: 1, no_reply: 1 })
   // HZ-1058: the agent's reply counts; a row with an unknown channel is dropped.
   assert.deepEqual(body.agentReplies, {
     count: 3,
@@ -844,6 +848,17 @@ test('HZ-1046: parseLoadState reads real systemctl show output, blank lines and 
   assert.deepEqual([...farmHealth.parseLoadState('loaded\n\nnot-found\n', rows)], [])
   assert.deepEqual([...farmHealth.parseLoadState('not-found\n\nnot-found\n\nnot-found\n\nnot-found\n', rows)], [])
   assert.deepEqual([...farmHealth.parseLoadState(undefined, rows)], [])
+})
+
+test('HZ-1057: agentTurnCausesOf keeps the five cause codes and drops any other key; a malformed body reads null', () => {
+  const counts = { agent_not_running: 10, snapshot_timeout: 10, model_error: 10, invalid_reply: 10, no_reply: 10 }
+  assert.deepEqual(farmHealth.agentTurnCausesOf({ ...counts, made_up: 4, token: SECRET }), counts)
+  for (const bad of [null, undefined, 'x', [], {}, { ...counts, no_reply: -1 }, { ...counts, model_error: 1.5 }, { ...counts, invalid_reply: '3' }]) {
+    assert.equal(farmHealth.agentTurnCausesOf(bad), null, JSON.stringify(bad))
+  }
+  // An inherited key is not farmd's count.
+  assert.equal(farmHealth.agentTurnCausesOf(Object.create(counts)), null)
+  assert.equal(farmHealth.toPublic({}).agentTurnCauses, null, 'no farmd, no counts')
 })
 
 // ---- HZ-1078: check rounds that ran unthrottled ----

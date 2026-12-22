@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { approveGate, createAgentPlan, getAgentHistory, getAgentTurn, sendAgentMessage, sendItemFeedback, setItemPriority, startNewAgentConversation } from '../api'
 import { STEPS, gateStepIndexes } from '../../../domain/js/lifecycle.js'
+import { NO_REPLY, causeMessage } from '../domain/agentTurnCauses'
 import { ChangeSetDialog } from './ChangeSetDialog'
 import ConfirmGateDialog from './ConfirmGateDialog'
 import { ChatIcon } from './icons'
@@ -37,6 +38,12 @@ import { ChatIcon } from './icons'
 // over it names the limit and keeps Send off. A refusal the page knows gets
 // its own sentence; any other 4xx reason is shown in the server's words, and
 // never a 5xx body, a stack trace or a multi-line string.
+//
+// HZ-1057: a failed turn names its stored cause (turn.errorCode, kept in the
+// stored thread too). A No reply turn offers Retry once: it sends the same
+// text again as a new turn through the same send path, so it never calls an
+// action route. A later turn with the same text marks it retried, so a
+// reload shows the same.
 //
 // HZ-1055: a reply's proposed actions — set a priority, send feedback, open
 // a gate's approval — show on the reply as one row and button each. The agent
@@ -431,7 +438,55 @@ function AgentWho() {
   )
 }
 
-function Reply({ turn, acted, onActed }) {
+function RetryIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M13 8a5 5 0 1 1-1.6-3.7M11.6 1.8v2.8H8.8" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function TurnError({ code, cause, retried, onRetry }) {
+  return (
+    <div className="banner banner--error turn-error" role="alert">
+      <div className="turn-error__head">
+        <svg className="turn-error__icon" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M8 4.6v4.2" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+          <circle cx="8" cy="11.2" r="0.95" fill="currentColor" />
+        </svg>
+        <div>
+          <div className="turn-error__title">{cause.title}</div>
+          <div className="turn-error__text">{cause.text}</div>
+        </div>
+      </div>
+      <div className="turn-error__foot">
+        <span className="turn-error__code" title="Stored cause code">
+          {code}
+        </span>
+        <span className="turn-error__safe">Nothing was changed.</span>
+        {code === NO_REPLY &&
+          (retried ? (
+            <span className="turn-error__retried">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 3v10M4 9l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Retried below
+            </span>
+          ) : (
+            onRetry && (
+              <button type="button" className="btn-outline" onClick={onRetry}>
+                <RetryIcon />
+                Retry
+              </button>
+            )
+          ))}
+      </div>
+    </div>
+  )
+}
+
+function Reply({ turn, acted, onActed, retried, onRetry }) {
   if (!turn || turn.status === 'pending') {
     return (
       <div className="msg__body" aria-label="The agent is replying">
@@ -443,6 +498,15 @@ function Reply({ turn, acted, onActed }) {
       </div>
     )
   }
+  const cause = turn.status === 'failed' ? causeMessage(turn.errorCode) : null
+  if (cause) {
+    return (
+      <div className="msg__body">
+        <TurnError code={turn.errorCode} cause={cause} retried={retried} onRetry={onRetry} />
+      </div>
+    )
+  }
+  // A turn stored before HZ-1057 has no cause code: its own text, as before.
   if (turn.status === 'failed') {
     return (
       <div className="msg__body">
@@ -575,6 +639,8 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
   const [resetting, setResetting] = useState(false)
   const [resetError, setResetError] = useState(null)
   const threadRef = useRef(null)
+  // Turn ids already retried: a second click before the re-render sends nothing.
+  const retriedRef = useRef(new Set())
 
   // Another project: its thread replaces this one before anything renders.
   if (threadProject !== project.id) {
@@ -596,7 +662,10 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
         const ids = new Set(stored.map((t) => t.turnId))
         setEntries((cur) => [...storedEntries(stored, resets), ...cur.filter((e) => !ids.has(e.turnId))])
         setTurns((cur) => ({
-          ...Object.fromEntries(stored.map(({ turnId, status, reply, notes, changeSetId, error }) => [turnId, { status, reply, notes, changeSetId, error }])),
+          ...Object.fromEntries(stored.map(({ turnId, status, reply, notes, changeSetId, error, errorCode }) => [
+            turnId,
+            { status, reply, notes, changeSetId, error, errorCode },
+          ])),
           ...cur,
         }))
       },
@@ -641,19 +710,35 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
   const over = count > MESSAGE_LIMIT
   const near = !over && count >= MESSAGE_LIMIT * NEAR
 
-  async function send() {
-    const message = text.trim()
-    if (!message || !isOwner || over) return
+  // One owner message as a new turn; true once queued. A refused composer
+  // send puts its text back in the box; a refused Retry leaves the box as it is.
+  async function sendText(message, { fromComposer = false } = {}) {
     const local = `local-${Date.now()}`
-    setText('')
     setEntries((cur) => [...cur, { kind: 'turn', local, turnId: null, text: message }])
     try {
       const { turnId } = await sendAgentMessage(project.id, message)
       setEntries((cur) => cur.map((e) => (e.local === local ? { kind: 'turn', local, turnId, text: message } : e)))
+      return true
     } catch (err) {
       setEntries((cur) => cur.map((e) => (e.local === local ? { ...e, error: sendError(err) } : e)))
-      setText((cur) => cur || message)
+      if (fromComposer) setText((cur) => cur || message)
+      return false
     }
+  }
+
+  function send() {
+    const message = text.trim()
+    if (!message || !isOwner || over) return
+    setText('')
+    sendText(message, { fromComposer: true })
+  }
+
+  // Retry sends the failed turn's own text as a new turn, once. A Retry the
+  // server refused can be clicked again.
+  async function retry(entry) {
+    if (!isOwner || retriedRef.current.has(entry.turnId)) return
+    retriedRef.current.add(entry.turnId)
+    if (!(await sendText(entry.text))) retriedRef.current.delete(entry.turnId)
   }
 
   async function create() {
@@ -719,6 +804,22 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
           : `Conversation since ${when(resetAt)}`
         : 'Conversation'
 
+  // A No reply turn followed by a turn with the same text was retried; that
+  // later turn is its Retry.
+  const retriedIds = new Set()
+  const retries = new Set()
+  const noReplyByText = new Map()
+  for (const e of entries) {
+    if (e.kind !== 'turn' || e.error) continue
+    const key = e.turnId ?? e.local
+    if (noReplyByText.has(e.text)) {
+      retriedIds.add(noReplyByText.get(e.text))
+      retries.add(key)
+      noReplyByText.delete(e.text)
+    }
+    if (e.turnId && turns[e.turnId]?.status === 'failed' && turns[e.turnId]?.errorCode === NO_REPLY) noReplyByText.set(e.text, e.turnId)
+  }
+
   const renderEntry = (e, i) => {
     if (e.kind === 'reset') return <ConversationMark key={`reset-${e.at ?? i}`} at={e.at} />
     if (e.kind === 'created') {
@@ -742,6 +843,12 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
       <div key={e.local ?? e.turnId ?? i} className="msg-pair">
         {typeof rolledOverAt === 'number' && <RolloverMark at={rolledOverAt * 1000} />}
         <div className="msg msg--owner">
+          {retries.has(e.turnId ?? e.local) && (
+            <span className="msg__retry-of">
+              <RetryIcon />
+              Retry
+            </span>
+          )}
           <OwnerText text={e.text} />
           {e.error && (
             <div className="banner banner--error" role="alert">
@@ -759,6 +866,8 @@ export default function AgentConversation({ project, plan, pendingSet, drafting,
               onActed={(proposalId) =>
                 setEntries((cur) => cur.map((x) => (x.kind === 'turn' && x.turnId === e.turnId ? { ...x, acted: { ...x.acted, [proposalId]: { at: Date.now() } } } : x)))
               }
+              retried={retriedIds.has(e.turnId) || retriedRef.current.has(e.turnId)}
+              onRetry={isOwner ? () => retry(e) : null}
             />
           </div>
         )}

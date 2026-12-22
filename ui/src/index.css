@@ -2835,6 +2835,25 @@ button.phase__head:focus-visible { outline: 2px solid var(--primary); outline-of
 .msg__notes { margin: 8px 0 0; padding-left: 18px; font: 500 12px var(--font-sans); color: var(--text-secondary); white-space: normal; }
 .msg__thinking { display: inline-flex; gap: 4px; align-items: center; }
 .msg__thinking span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: 0.6; animation: auraPulse 1.5s infinite; }
+/* HZ-1057: a failed turn's named cause, a modifier block on .banner--error */
+.turn-error { display: flex; flex-direction: column; gap: 8px; }
+.turn-error__head { display: flex; align-items: flex-start; gap: 8px; }
+.turn-error__icon { width: 16px; height: 16px; flex: none; margin-top: 1px; }
+.turn-error__title { font: 700 13px var(--font-sans); color: var(--danger-ink); }
+.turn-error__text { font: 500 12px/1.5 var(--font-sans); color: var(--text-secondary); margin-top: 2px; }
+.turn-error__foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.turn-error__code { font: 500 11px var(--font-mono); color: var(--muted-strong); background: var(--chip); border-radius: 6px; padding: 2px 7px; }
+.turn-error__safe { font: 600 11px var(--font-sans); color: var(--muted-strong); }
+.turn-error .btn-outline { padding: 6px 12px; min-height: 32px; font-size: 12px; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.turn-error__retried { font: 600 11px var(--font-sans); color: var(--muted-strong); margin-left: auto; display: inline-flex; align-items: center; gap: 5px; }
+.turn-error .btn-outline svg { width: 14px; height: 14px; }
+.turn-error__retried svg, .msg__retry-of svg { width: 12px; height: 12px; }
+.msg__retry-of { font: 600 11px var(--font-sans); color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+@media (max-width: 760px) {
+  .turn-error__foot { flex-direction: column; align-items: stretch; }
+  .turn-error .btn-outline { min-height: 44px; margin-left: 0; justify-content: center; font-size: 13px; }
+  .turn-error__retried { margin-left: 0; }
+}
 
 .propose { margin-top: 8px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-alt); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; white-space: normal; }
 .propose--done { margin-top: 0; }

@@ -2288,6 +2288,13 @@ db.exec(`
     BEGIN SELECT RAISE(ABORT, 'project_agent_turn is append-only'); END;
 `)
 
+// HZ-1057: a 'failed' outcome's stable cause code (farm/project_agent_inbox.py
+// CAUSES), so a reload still names the cause. Additive: rows stored before it
+// have none and show their text.
+if (!db.prepare('PRAGMA table_info(project_agent_turn)').all().some((column) => column.name === 'error_code')) {
+  db.exec('ALTER TABLE project_agent_turn ADD COLUMN error_code TEXT')
+}
+
 // HZ-1060: each "New conversation" the owner started in a project's thread
 // (server/src/projectAgent.js resetConversation). after_turn_row is the
 // newest project_agent_turn id when it was started: the project's turns with
