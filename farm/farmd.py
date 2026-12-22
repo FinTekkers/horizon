@@ -33,6 +33,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
 from . import agent_reply_stats, agent_version, check_metrics, design_backend, project_agent_inbox, project_agent_session, task_driver
+from . import design_canvas, screenshot_runner
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -3706,6 +3707,60 @@ def design_page_file(item_id: str, name: str, request: Request):
     Horizon page a design sub-step drew — for the server's member-only GET
     /api/items/:id/design-page routes."""
     return _page_slot_file(item_id, name, request, visual_page.DESIGN_SLOT)
+
+
+# HZ-1119: a capture's whole budget — the worker's launch plus each viewport.
+TENANT_DESIGN_CAPTURE_S = screenshot_runner.WORKER_LAUNCH_S + visual_page.SHOT_TIMEOUT_S * len(visual_page.VIEWPORTS)
+
+
+def _active_tenant_design_task(run_id: int) -> dict | None:
+    """The claimed task of an active design sub-step run of a project that is
+    not plainly internal, as the server sent it; None for any other run."""
+    try:
+        task = json.loads((QUEUE_DIR / "runs" / "active" / f"{run_id}.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(task, dict) or task.get("run_id") != run_id or credentials.is_internal_project(task.get("project")):
+        return None
+    if (task.get("substep") or {}).get("output") != design_canvas.DESIGN_OUTPUT:
+        return None
+    return task
+
+
+@app.post("/internal/design-pages/{run_id}")
+async def tenant_design_page(run_id: int, request: Request):
+    """HZ-1119, loopback only: a tenant design round's page. The round runs
+    as its run user, who has no capture browser and whose files farmd cannot
+    read, so it posts its checked HTML here and farmd — the farm user —
+    checks it again, captures it and stores it as the item's next design
+    round, where /design-pages serves it. Only for an active tenant design
+    run, and only into that run's own item. Answers `artifacts.design_page`,
+    or 422 naming why nothing was stored."""
+    host = request.client.host if request.client else None
+    if host not in LOOPBACK_HOSTS:
+        return JSONResponse({"error": "loopback only"}, status_code=403)
+    task = _active_tenant_design_task(run_id)
+    if task is None:
+        return JSONResponse({"error": "no active tenant design run"}, status_code=404)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    html = body.get("html") if isinstance(body, dict) else None
+    if problems := visual_page.static_problems(html):
+        return JSONResponse({"error": "; ".join(problems)}, status_code=422)
+    try:
+        page = await asyncio.to_thread(
+            visual_page.publish,
+            str(task["item"]["id"]),
+            html,
+            deadline=time.monotonic() + TENANT_DESIGN_CAPTURE_S,
+            log=lambda msg: print(f"farmd: run {run_id}: {msg}", flush=True),
+            slot=visual_page.DESIGN_SLOT,
+        )
+    except (visual_page.VisualPageError, ValueError, KeyError, TypeError) as exc:
+        return JSONResponse({"error": str(exc) or type(exc).__name__}, status_code=422)
+    return {"design_page": page}
 
 
 def _page_slot_file(item_id: str, name: str, request: Request, slot: str):

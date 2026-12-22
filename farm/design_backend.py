@@ -248,6 +248,17 @@ def _waterfall_skip(tool: str, now: datetime | None) -> tuple[str, str] | None:
     return None
 
 
+# HZ-1119: a tenant's round always draws a Horizon page with an agent given no
+# tools: Studio and Claude Design run as the box's owner with tools.
+TENANT_REASON = "tenant projects draw a Horizon page with no tools"
+
+
+def tenant() -> Resolved:
+    """A tenant round's tool: always `html`. Never reads FARM_DESIGN_BACKEND,
+    the probe or the waterfall."""
+    return Resolved(HTML, SYSTEMS[HTML], None, TENANT_REASON)
+
+
 def resolve(now: datetime | None = None) -> Resolved:
     """The tool this round draws with. Raises ConfigError for a bad
     FARM_DESIGN_BACKEND. `html` that cannot run is returned as is: the round

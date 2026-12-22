@@ -73,6 +73,9 @@ class HandoffContext:
     cwd: str | None
     deadline: float
     provider_locked: bool = False
+    # HZ-1119: the exhausted run had no tools (a tenant's design round), so
+    # the handoff never resumes it: that call would grant HANDOFF_TOOLS.
+    no_tools: bool = False
 
 
 class HandoffGuard:
@@ -117,6 +120,9 @@ def request_note(exc: AgentExhaustedError, ctx: HandoffContext, ws: Path | None 
     """The handoff note: ONE resumed call on the exhausted session, or a
     mechanical note when that session cannot be resumed or the call fails.
     Never raises for a model failure, and never retries."""
+    if ctx.no_tools:
+        _log("the run had no tools — writing a mechanical note")
+        return mechanical_note(exc.partial_text, ws)
     if not exc.session_id:
         _log("no session id to resume — writing a mechanical note")
         return mechanical_note(exc.partial_text, ws)

@@ -19,6 +19,7 @@ logged-in `claude` subscription, never API billing.
 """
 
 import asyncio
+import dataclasses
 import json
 import os
 import re
@@ -57,6 +58,14 @@ READS_PLUGIN_DIRS = True
 # HZ-1058: --json-schema / output_format hold the final reply to a JSON schema
 # on both paths (the CLI's structured output).
 ACCEPTS_JSON_SCHEMA = True
+# HZ-1119: no_tools runs with no tools at all — `--tools ""` on the CLI,
+# tools=[] on the SDK — or refuses. A tenant's design round needs it.
+ENFORCES_NO_TOOLS = True
+# How `claude --help` names the flag that sets the available tool list, and
+# how long that read may take.
+NO_TOOLS_FLAG = "--tools"
+CLI_HELP_TIMEOUT_S = 30
+_cli_tools_support: dict[str, bool] = {}
 # The result subtype when the model's structured output never matched the
 # schema. It is an invalid reply, not a failed run: the caller's one retry
 # handles it, like a reply that does not parse.
@@ -200,6 +209,30 @@ def assert_subscription_auth() -> None:
     assert_metered_billing_authorized("claude")
 
 
+def cli_supports_no_tools() -> bool:
+    """HZ-1119: whether the installed `claude` CLI lists NO_TOOLS_FLAG in its
+    --help, read once per binary and cached. A CLI that does not would ignore
+    `--tools ""` and run with its default tools, so a no-tool run is refused.
+    A help that cannot be read counts as no support, and is not cached."""
+    if CLAUDE_BIN in _cli_tools_support:
+        return _cli_tools_support[CLAUDE_BIN]
+    try:
+        proc = subprocess.run(
+            [CLAUDE_BIN, "--help"], capture_output=True, text=True, timeout=CLI_HELP_TIMEOUT_S, env=without_gate_credentials()
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    supported = re.search(rf"(?m)^\s*{re.escape(NO_TOOLS_FLAG)}(?=\s|$)", proc.stdout or "") is not None
+    _cli_tools_support[CLAUDE_BIN] = supported
+    return supported
+
+
+def _no_tools_conflict(allowed_tools, disallowed_tools, add_dirs, plugin_dirs) -> None:
+    """A no-tool run takes no tool, deny rule, folder or plugin."""
+    if allowed_tools or disallowed_tools or add_dirs or plugin_dirs:
+        raise AgentError("a no-tool run takes no allowed_tools, disallowed_tools, add_dirs or plugin_dirs")
+
+
 def _selected_runner() -> str:
     # Read at call time so a restarted agent (or a test) can flip runners
     # without re-importing config.
@@ -221,8 +254,13 @@ def run(
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
     json_schema: dict | None = None,
+    no_tools: bool = False,
 ) -> dict:
     """Returns {"result": <final text>, "session_id": <id>}.
+
+    no_tools (HZ-1119) runs with no tools at all: `--tools ""` on the CLI,
+    tools=[] on the SDK, and no MCP server either way (strict MCP config). A
+    runner that cannot enforce it raises AgentError before any model call.
 
     json_schema (HZ-1058) holds the final reply to that schema. The result is
     then the structured output as JSON text, or "" when no attempt matched.
@@ -246,6 +284,7 @@ def run(
             add_dirs=add_dirs,
             plugin_dirs=plugin_dirs,
             json_schema=json_schema,
+            no_tools=no_tools,
         )
 
     # This runs inside the agent process (tmux pane), whose environment is
@@ -279,6 +318,7 @@ def run(
                     add_dirs=add_dirs,
                     plugin_dirs=plugin_dirs,
                     json_schema=json_schema,
+                    no_tools=no_tools,
                     seen=seen,
                     max_buffer_size=buffer_limit,
                 ),
@@ -316,6 +356,7 @@ def run(
                 add_dirs=add_dirs,
                 plugin_dirs=plugin_dirs,
                 json_schema=json_schema,
+                no_tools=no_tools,
             )
         raise AgentError(f"claude (sdk) failed: {str(exc)[:300]}") from exc
     except Exception as exc:
@@ -339,12 +380,19 @@ async def _stream_query(
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
     json_schema: dict | None = None,
+    no_tools: bool = False,
     seen: dict | None = None,
     max_buffer_size: int | None = None,
 ) -> dict:
     import claude_agent_sdk as sdk
 
     seen = seen if seen is not None else {}
+    if no_tools:
+        _no_tools_conflict(allowed_tools, disallowed_tools, add_dirs, plugin_dirs)
+        # An SDK without the field would build options with the default
+        # tool set: refuse instead (HZ-1119).
+        if "tools" not in {f.name for f in dataclasses.fields(sdk.ClaudeAgentOptions)}:
+            raise AgentError("claude-agent-sdk has no `tools` option, so it cannot run with no tools — refusing this call")
 
     options = sdk.ClaudeAgentOptions(
         # The preset+append form mirrors the CLI's --append-system-prompt.
@@ -369,6 +417,8 @@ async def _stream_query(
         max_buffer_size=max_buffer_size if max_buffer_size is not None else sdk_max_buffer_bytes(),
         # HZ-930: only when set, so every other run builds today's options.
         **({"plugins": [{"type": "local", "path": d} for d in plugin_dirs]} if plugin_dirs else {}),
+        # HZ-1119: an empty list is the SDK's `--tools ""`; None keeps the defaults.
+        **({"tools": []} if no_tools else {}),
         # HZ-1058: only when set, like plugins. env is merged over os.environ.
         **(
             {"output_format": {"type": "json_schema", "schema": wire_schema(json_schema)}, "env": dict(STRUCTURED_OUTPUT_ENV)}
@@ -465,8 +515,13 @@ def _run_subprocess(
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
     json_schema: dict | None = None,
+    no_tools: bool = False,
 ) -> dict:
     """The pre-HZ-5 path: silent `claude -p --output-format json` subprocess."""
+    if no_tools:
+        _no_tools_conflict(allowed_tools, disallowed_tools, add_dirs, plugin_dirs)
+        if not cli_supports_no_tools():
+            raise AgentError(f"{CLAUDE_BIN} --help lists no {NO_TOOLS_FLAG} flag, so it cannot run with no tools — refusing this call")
     # --strict-mcp-config: farm agents must NOT inherit the human's personal
     # MCP servers (WhatsApp etc.) from the global Claude config — least
     # privilege, faster startup, no personal tools in agent context.
@@ -492,6 +547,9 @@ def _run_subprocess(
     # HZ-1058: the reply's schema, next to --output-format json.
     if json_schema:
         cmd += ["--json-schema", json.dumps(wire_schema(json_schema))]
+    # HZ-1119: "" is the CLI's "no tools at all".
+    if no_tools:
+        cmd += [NO_TOOLS_FLAG, ""]
 
     try:
         # HZ-140: the model never gets a gate-approving credential, whichever
@@ -551,6 +609,7 @@ def _run_subprocess(
                 add_dirs=add_dirs,
                 plugin_dirs=plugin_dirs,
                 json_schema=json_schema,
+                no_tools=no_tools,
             )
         raise AgentError(f"claude exited {proc.returncode}: {proc.stderr.strip()[:300]}")
 

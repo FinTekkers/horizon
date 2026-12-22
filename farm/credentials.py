@@ -100,6 +100,14 @@ def is_tenant_project(project) -> bool:
     return isinstance(project, dict) and project.get("isolation") == "tenant"
 
 
+def is_internal_project(project) -> bool:
+    """HZ-1119: the fail-closed test the design path uses. True only for a
+    `project` dict whose `isolation` is exactly "internal"; a missing,
+    malformed or unknown value is not internal. is_tenant_project is
+    unchanged: it answers False for those."""
+    return isinstance(project, dict) and project.get("isolation") == "internal"
+
+
 class TenantEnvError(Exception):
     """str() names a field only — never a value."""
 

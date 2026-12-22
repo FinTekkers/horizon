@@ -2278,7 +2278,7 @@ export function buildApp({
   // with no cookies, session or API. It deliberately ignores the project's
   // visual_pages_enabled switch (visualPages.designPagesAllowed): a box with
   // no design tool must never pause an item over an unrelated switch. A
-  // tenant project has none: 404.
+  // tenant project's page is served the same way (HZ-1119).
   const designPageItem = (id) => {
     const item = store.getItem(id)
     return item && visualPages.designPagesAllowed(item) ? item : null

@@ -62,6 +62,8 @@ _PROVIDERS = {"claude": claude, "muse": muse}
 # bare-env path completely unguarded). HZ-398: the name is declared in
 # domain/providers.json, not here.
 DEFAULT_PROVIDER = domain_providers.DEFAULT_PROVIDER
+# HZ-1119: the named reason a no-tool run gives on a provider that cannot enforce it.
+NO_TOOLS_REFUSAL = "cannot run with no tools"
 
 
 def _selected_provider_name() -> str:
@@ -266,6 +268,7 @@ def _next_unavailable_candidate(
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
     skipped: set | None = None,
+    no_tools: bool = False,
 ) -> tuple[str, str] | None:
     """The next (provider, model) to try after a model-unavailable refusal,
     or None when every candidate is tried. Same-provider selectable models
@@ -290,6 +293,8 @@ def _next_unavailable_candidate(
         if add_dirs and not getattr(module, "READS_ADD_DIRS", False):
             continue
         if plugin_dirs and not getattr(module, "READS_PLUGIN_DIRS", False):
+            continue
+        if no_tools and not getattr(module, "ENFORCES_NO_TOOLS", False):
             continue
         entry = catalogue[provider_name]
         for model_entry in entry.get("models", ()):  # type: ignore[attr-defined]
@@ -500,6 +505,7 @@ def run_agent(
     add_dirs: list[str] | None = None,
     plugin_dirs: list[str] | None = None,
     json_schema: dict | None = None,
+    no_tools: bool = False,
     _tried_unavailable: frozenset | None = None,
 ) -> dict:
     """Returns {"result": <final text>, "session_id": <id>, "provider": <name>,
@@ -563,8 +569,22 @@ def run_agent(
     reaches a provider declaring ACCEPTS_JSON_SCHEMA (Claude) only, and only
     when set. Any other provider runs without it, never refused: the schema
     helps the reply's shape, the caller's parser still checks it.
+
+    no_tools (HZ-1119) runs the agent with no tools and no MCP servers at
+    all (a tenant's design round). Only a provider declaring
+    ENFORCES_NO_TOOLS (Claude) can be handed it, so any other provider is
+    refused before it is called, never run with its default tools. It takes
+    no allowed_tools, disallowed_tools, add_dirs, plugin_dirs or overlay, and
+    reaches the provider only when set.
     """
     name, provider_module = _selected_provider(provider, provider_locked=provider_locked)
+    if no_tools:
+        if allowed_tools or disallowed_tools or add_dirs or plugin_dirs or overlay:
+            raise AgentError(
+                "a no-tool run takes no allowed_tools, disallowed_tools, add_dirs, plugin_dirs or overlay — refusing this call"
+            )
+        if not getattr(provider_module, "ENFORCES_NO_TOOLS", False):
+            raise AgentError(f"provider '{name}' {NO_TOOLS_REFUSAL} (tenant design) — refusing this call")
     _refuse_unavailable(provider_module)
     if disallowed_tools and not getattr(provider_module, "ENFORCES_DENY_RULES", False):
         raise AgentError(f"provider '{name}' cannot enforce deny rules (disallowed_tools) — refusing this call")
@@ -598,6 +618,7 @@ def run_agent(
             **({"add_dirs": add_dirs} if add_dirs else {}),
             **({"plugin_dirs": plugin_dirs} if plugin_dirs else {}),
             **({"json_schema": json_schema} if json_schema and getattr(provider_module, "ACCEPTS_JSON_SCHEMA", False) else {}),
+            **({"no_tools": True} if no_tools else {}),
         )
     except AgentModelUnavailableError as exc:
         # The model, not the step, differs between boxes: retry the same
@@ -611,7 +632,9 @@ def run_agent(
         _meter_call(name, model, None)
         tried = frozenset({(name, model)}) | (_tried_unavailable or frozenset())
         skipped: set = set()
-        nxt = _next_unavailable_candidate(name, model, provider_locked, tried, disallowed_tools, add_dirs, plugin_dirs, skipped)
+        nxt = _next_unavailable_candidate(
+            name, model, provider_locked, tried, disallowed_tools, add_dirs, plugin_dirs, skipped, no_tools
+        )
         if nxt is None:
             raise
         tried |= skipped
@@ -637,6 +660,7 @@ def run_agent(
             add_dirs=add_dirs,
             plugin_dirs=plugin_dirs,
             json_schema=json_schema,
+            no_tools=no_tools,
             _tried_unavailable=tried,
         )
     except AgentExhaustedError as exc:
