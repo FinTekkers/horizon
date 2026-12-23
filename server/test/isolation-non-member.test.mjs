@@ -95,6 +95,10 @@ assert.equal(store.addRepoToProject(A, REPO_A).ok, true)
 assert.equal(store.addRepoToProject(B, REPO_B).ok, true)
 assert.equal(store.setRepoTestEnvFile(A, REPO_A, '/tmp/iso-alpha-test.env').ok, true)
 const SLUG_A = definitions.rulesKey('project', 'ISO Alpha')
+// HZ-1074: alpha's main is red, so the owner's /api/main-health lists it.
+db.prepare(
+  "INSERT INTO main_check (repo, sha, state, reason, failing_check, failing_tests_json, finished_at) VALUES (?, ?, 'red', 'checks_failed', 'npm test', '[\"iso › test\"]', '2026-10-01T12:00:00.000Z')",
+).run(REPO_A, 'a'.repeat(40))
 
 function seedItem(id, projectId, repo, cursor) {
   db.prepare(
@@ -262,6 +266,8 @@ const READ_CASES = {
   'GET /api/items': { expect: 'empty', url: '/api/items?v=2', emptyAt: ['items', 'projects'], owner: 200 },
   'GET /api/projects': { expect: 'empty', url: '/api/projects', emptyAt: ['projects'], owner: 200 },
   'GET /api/rules/targets': { expect: 'empty', url: '/api/rules/targets', emptyAt: ['projects', 'repos'], owner: 200 },
+  // HZ-1074: only the red repos of the viewer's projects.
+  'GET /api/main-health': { expect: 'empty', url: '/api/main-health', emptyAt: ['repos'], owner: 200 },
   'GET /api/stream': { expect: 'empty', url: '/api/stream?v=2', emptyAt: ['items', 'projects'], owner: 200 },
   // self
   // 404 no_subscription, for the owner too: nobody here has a Stripe subscription.
@@ -355,6 +361,10 @@ const WRITE_CASES = {
   'POST /api/items/:id/pause': { expect: '404', url: `${ITEM}/pause`, body: { paused: false }, owner: 200 },
   // HZ-713: 409 not_waiting — the seeded item has no usage wait to release.
   'POST /api/items/:id/usage-wait/release': { expect: '404', url: `${ITEM}/usage-wait/release`, body: {}, owner: 409 },
+  // HZ-1074: ISOA-1 waits at a gate, not Implement: 409 not_held_by_main.
+  'POST /api/items/:id/main-hold/release': { expect: '404', url: `${ITEM}/main-hold/release`, body: {}, owner: 409 },
+  // HZ-1074: owner:strict; bravo's main is not red, so the owner gets 409 main_not_red.
+  'POST /api/repos/:owner/:name/main-hold/release': { expect: 'self', url: `/api/repos/${REPO_B}/main-hold/release`, body: {}, self: { session: 403, token: 403 }, owner: 409 },
   'POST /api/items/:id/persona': { expect: '404', url: `${ITEM}/persona`, body: { agent: PERSONA_AGENT, persona: PERSONA_ID }, owner: 200 },
   'POST /api/items/:id/priority': { expect: '404', url: `${ITEM}/priority`, body: { priority: 'High' }, owner: 200 },
   'PUT /api/items/:id/steps/:stepIndex/provider': { expect: '404', url: `${ITEM}/steps/0/provider`, body: { provider: 'default' }, owner: 200 },

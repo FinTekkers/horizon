@@ -165,6 +165,8 @@ const MEMBER_ITEM_ROUTES = {
   'POST /api/items/:id/feedback': { payload: { message: 'hello' } },
   'POST /api/items/:id/pause': { payload: { paused: true } },
   'POST /api/items/:id/usage-wait/release': { payload: {} },
+  // HZ-1074: the owner's release of a red main's hold.
+  'POST /api/items/:id/main-hold/release': { payload: {} },
   'POST /api/items/:id/persona': { payload: { agent: Object.keys(PERSONAS)[0], persona: 'generalist' } },
   'PUT /api/items/:id/steps/:stepIndex/provider': { payload: { provider: 'default' } },
   'POST /api/items/:id/priority': { payload: { priority: 'High' } },
@@ -221,7 +223,7 @@ test('metric 1: a non-member gets exactly 404 on every member:item route; nothin
     .filter((r) => r.scope === 'member:item' && r.method !== 'GET' && r.method !== 'HEAD')
     .map((r) => `${r.method} ${r.url}`)
   assert.deepEqual(routes.sort(), Object.keys(MEMBER_ITEM_ROUTES).sort())
-  assert.equal(routes.length, 33) // HZ-1045: + POST /api/items/:id/ui; HZ-991: + POST /api/items/:id/held/file and /held/:seq/hand-off; HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members; HZ-988: + POST /api/items/:id/plan-revisions; HZ-990: + POST /api/items/:id/plan-change-sets/:hash/approve and /apply
+  assert.equal(routes.length, 34) // HZ-1074: + POST /api/items/:id/main-hold/release; HZ-1045: + POST /api/items/:id/ui; HZ-991: + POST /api/items/:id/held/file and /held/:seq/hand-off; HO-842: + POST /api/items/:id/job/recheck-run; HO-851: + POST /api/items/:id/substeps/:substepId/force; HZ-987: + POST and DELETE /api/items/:id/members; HZ-988: + POST /api/items/:id/plan-revisions; HZ-990: + POST /api/items/:id/plan-change-sets/:hash/approve and /apply
 
   const overlapBefore = overlapCalls
   const before = snapshot()
