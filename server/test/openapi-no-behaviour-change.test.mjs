@@ -370,7 +370,10 @@ test('the document is small enough that no internal surface slipped in', () => {
   // HZ-1126 (23 Dec 2026): 177.5 KB on main; its three tenant secrets routes,
   // documenting only the statuses a caller acts on, add 2.1 KB (179.7 KB),
   // under the 180 KB line.
+  // HZ-1074 (23 Dec 2026): 179.7 KB on main; its three approved main-health
+  // routes (GET /api/main-health and the item and repo hold releases) add
+  // 2.4 KB (182.2 KB), so the line moves to 185 KB.
   const bytes = Buffer.byteLength(JSON.stringify(spec))
   assert.ok(bytes > 5_000, `the document is only ${bytes} bytes — it is probably empty`)
-  assert.ok(bytes < 180_000, `the document is ${bytes} bytes; check what was added`)
+  assert.ok(bytes < 185_000, `the document is ${bytes} bytes; check what was added`)
 })

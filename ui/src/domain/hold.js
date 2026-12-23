@@ -10,6 +10,8 @@
 //   isolation    its project refuses dispatch → Open project settings
 //   usageLimit   every model is usage-limited → Release now
 //   dependency   an open item blocks it       → Open <blocker>
+//   mainRed      its repo's main is red       → Release this item (HZ-1074;
+//                it lifts by itself once a later main commit passes)
 //
 // A rule block ranks above a pause: Resume on a blocked item needs the gate
 // PIN (the /pause route), so a paused, blocked item must offer the release.
@@ -21,7 +23,23 @@ import { REASON } from '../../../domain/js/reasons.js'
 import { pauseReason } from './pauseReason'
 import { isDependencyBlocked } from './status'
 
-export const HOLD_REASONS = Object.freeze(['ruleBlocked', 'runFailed', 'paused', 'isolation', 'usageLimit', 'dependency'])
+export const HOLD_REASONS = Object.freeze(['ruleBlocked', 'runFailed', 'paused', 'isolation', 'usageLimit', 'dependency', 'mainRed'])
+
+// HZ-1074: the server's hold on a new implement dispatch while the item's
+// repo's main is red (server/src/store.js mainRedHold), or null.
+export function mainRedHoldOf(item) {
+  return item?.notDispatched?.kind === 'main_red' ? item.notDispatched : null
+}
+
+// "Commit 4c1e9a7 fails <first test> and 1 more test." — or the failing
+// command, when the failure named no test.
+function mainRedDetail(hold) {
+  const sha = String(hold.sha || '').slice(0, 7)
+  const tests = Array.isArray(hold.failingTests) ? hold.failingTests : []
+  const what = tests.length > 0 ? tests[0] : (hold.failingCheck ?? 'its checks')
+  const more = tests.length > 1 ? ` and ${tests.length - 1} more ${tests.length === 2 ? 'test' : 'tests'}` : ''
+  return `Commit ${sha} fails ${what}${more}. This step starts on its own once a later main commit passes.`
+}
 
 // The blocker the dependency hold opens: the first one still holding, else
 // the first listed.
@@ -73,6 +91,15 @@ export function holdFor(item) {
         detail: blocker.title,
         action: { key: 'openBlocker', label: `Open ${blocker.id}`, target: blocker.id },
       }
+    }
+  }
+  const mainRed = mainRedHoldOf(item)
+  if (mainRed) {
+    return {
+      reason: 'mainRed',
+      title: `Implement is held: main is red on ${mainRed.repo}.`,
+      detail: mainRedDetail(mainRed),
+      action: { key: 'releaseMainHold', label: 'Release this item' },
     }
   }
   return null

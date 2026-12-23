@@ -44,6 +44,14 @@ const base = {
 const RULE_BLOCK = { rule: 'guardrail 6: models first', needs: 'A ledger-models release.', runId: 9, blockedAt: '2026-10-08 14:02:11' }
 const ISOLATION = 'Held: this project has no credential reference — set one in its settings'
 const WAIT = 'Waiting for usage limits to reset, earliest 2026-10-12 14:00 UTC'
+const MAIN_RED = {
+  kind: 'main_red',
+  message: 'main is red at 4c1e9a7: board.stale.test.js › hides items older than 30 days fails and 1 more',
+  repo: 'FinTekkers/horizon',
+  sha: '4c1e9a7d0c4f3b2a1e9a7d0c4f3b2a1e9a7d0c4f',
+  failingTests: ['board.stale.test.js › hides items older than 30 days', 'farm/test_steps.py::test_steps_json_matches_schema'],
+  failingCheck: 'npm test',
+}
 
 // reason → [item, banner title, continue label, the prop the action calls, its argument(s)]
 const CASES = {
@@ -75,15 +83,24 @@ const CASES = {
     ['HD-9'],
   ],
   isolation: [{ ...base, isolationRefusal: ISOLATION }, ISOLATION, 'Open project settings', 'onOpenProjectSettings', [7]],
+  // HZ-1074: the server's main_red dispatch hold.
+  mainRed: [
+    { ...base, repo: 'FinTekkers/horizon', notDispatched: MAIN_RED },
+    'Implement is held: main is red on FinTekkers/horizon.',
+    'Release this item',
+    'onReleaseMainHold',
+    ['HD-1'],
+  ],
 }
 
-const CONTINUE_LABELS = ['Resume', 'Retry', 'Re-check and run', 'Release with PIN', 'Release now', 'Open HD-9', 'Open project settings']
+const CONTINUE_LABELS = ['Resume', 'Retry', 'Re-check and run', 'Release with PIN', 'Release now', 'Open HD-9', 'Open project settings', 'Release this item']
 
 function renderTracker(item) {
   const handlers = {
     onTogglePause: vi.fn(() => Promise.resolve({ ok: true })),
     onReleaseRuleBlock: vi.fn(() => Promise.resolve({ ok: true })),
     onReleaseUsageWait: vi.fn(() => Promise.resolve({ ok: true })),
+    onReleaseMainHold: vi.fn(() => Promise.resolve({ ok: true })),
     onOpenProjectSettings: vi.fn(),
     onOpenItem: vi.fn(),
   }
@@ -109,7 +126,7 @@ function renderTracker(item) {
 // Every banner a hold could show, old selectors included, counted once each.
 const BANNERS = '[data-hold-banner], .pause-banner, #rule-block, [data-testid="isolation-hold"]'
 
-test('the six reasons are the ones the order names', () => {
+test('the seven reasons are the ones the order names', () => {
   expect([...HOLD_REASONS].sort()).toEqual(Object.keys(CASES).sort())
 })
 

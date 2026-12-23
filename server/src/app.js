@@ -5240,13 +5240,19 @@ export function buildApp({
     security: HUMAN_GATE_SECURITY,
     response: { 200: OK_OBJECT, 403: ERROR_OBJECT, 404: ERROR_OBJECT, 409: ERROR_OBJECT },
   }
-  fastify.post('/api/items/:id/main-hold/release', { config: { scope: 'owner:strict' }, schema: MAIN_HOLD_RELEASE_SCHEMA }, (request, reply) => {
-    if (!humanAuthorized(request, reply)) return
-    const result = store.releaseMainHoldForItem(request.params.id, actorOf(request))
-    if (result.error === 'not_found') return reply.code(404).send({ error: 'not_found' })
-    if (result.error) return reply.code(409).send({ error: result.error })
-    return { ok: true, release: result.release }
-  })
+  fastify.post(
+    '/api/items/:id/main-hold/release',
+    // member:item, as every item write (HZ-658); only the owner may release.
+    { config: { scope: 'member:item' }, schema: { params: idParam, ...MAIN_HOLD_RELEASE_SCHEMA } },
+    (request, reply) => {
+      if (!access.isOwner(request.user?.id)) return reply.code(403).send({ error: 'owner_required' })
+      if (!humanAuthorized(request, reply)) return
+      const result = store.releaseMainHoldForItem(request.params.id, actorOf(request))
+      if (result.error === 'not_found') return reply.code(404).send({ error: 'not_found' })
+      if (result.error) return reply.code(409).send({ error: result.error })
+      return { ok: true, release: result.release, ...actionState(request.params.id) }
+    },
+  )
   fastify.post('/api/repos/:owner/:name/main-hold/release', { config: { scope: 'owner:strict' }, schema: MAIN_HOLD_RELEASE_SCHEMA }, (request, reply) => {
     if (!humanAuthorized(request, reply)) return
     const repo = `${request.params.owner}/${request.params.name}`

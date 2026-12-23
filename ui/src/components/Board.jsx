@@ -34,6 +34,8 @@ import GateActionStatus from './GateActionStatus'
 import ProjectBadge from './ProjectBadge'
 import TaskBadge from './TaskBadge'
 import StepActionMenu from './StepActionMenu'
+import MainRedBanner from './MainRedBanner'
+import { mainRedHoldOf } from '../domain/hold'
 import { LinkIcon, LockIcon, PrIcon } from './icons'
 
 function progressSegs(item) {
@@ -194,6 +196,12 @@ function BoardCard({ item, projects, durationEstimates, deployBlock, viewerName,
       )}
       {/* HZ-1078: why farmd has not started the run, readable without hover. */}
       {checkCapacityHold(item) && <div className="card__hold">{checkCapacityHold(item)}</div>}
+      {/* HZ-1074: a new implement step held while its repo's main is red. */}
+      {mainRedHoldOf(item) && (
+        <div className="card__hold card__hold--main-red" data-testid="card-main-red">
+          Held · main is red <code>{String(mainRedHoldOf(item).sha || '').slice(0, 7)}</code>
+        </div>
+      )}
       {deployQueueLabel(item) && <div className="card__deploy-queue">{deployQueueLabel(item)}</div>}
       {/* HZ-365: the first line of what's needed, as plain text; the link
           lands on the item page's banner, which holds the rest. */}
@@ -338,6 +346,9 @@ export default function Board({
   // (the reason, as the button's title) disables + New work item.
   emptyState = null,
   newItemBlocked = null,
+  // HZ-1074: GET /api/main-health's red repos, one banner line each.
+  mainRed = [],
+  onOpenFarmHealth = null,
 }) {
   const activeFilterKeys = useSyncExternalStore(boardFilters.subscribe, boardFilters.getActiveFilters)
   const view = useSyncExternalStore(boardNarrowing.subscribe, boardNarrowing.getBoardView)
@@ -414,6 +425,7 @@ export default function Board({
 
   return (
     <div className="board">
+      <MainRedBanner repos={mainRed} items={items} onOpenFarmHealth={onOpenFarmHealth} />
       <div className="board__head">
         <div className="board__title">Work in flight</div>
         {activeProjectName && <div className="board__project">{activeProjectName}</div>}

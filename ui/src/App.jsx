@@ -95,6 +95,8 @@ function useProjects() {
 }
 
 const FARM_HEALTH_POLL_MS = 10_000
+// HZ-1074: how often the Board re-reads which repos' main is red.
+const MAIN_HEALTH_POLL_MS = 15_000
 
 const CLOSED_COMPOSER = { open: false, mode: null, itemId: null, target: '' }
 // HO-853: MoveDialog's wording for the design panel's "Request changes".
@@ -387,6 +389,30 @@ function AuthenticatedApp({ user, onLogout }) {
   const pendingCount =
     items.filter(isPendingApproval).length + items.filter(hasBlockingAsks).reduce((n, item) => n + blockingAsks(item).length, 0)
   const followUpCount = visibleItems.reduce((n, item) => n + softAsks(item).length, 0)
+  // HZ-1074: the repos whose main is red, for the Board's banner. Polled, and
+  // read again at once when the set of items a red main holds changes. The
+  // banner is advisory: a failed read keeps the last answer.
+  const [mainRed, setMainRed] = useState([])
+  const mainHeldKey = items
+    .filter((it) => it.notDispatched?.kind === 'main_red')
+    .map((it) => `${it.id}@${it.notDispatched.sha}`)
+    .join(',')
+  useEffect(() => {
+    let live = true
+    const load = () =>
+      Promise.resolve()
+        .then(() => api.getMainHealth())
+        .then(
+          (data) => live && setMainRed(Array.isArray(data?.repos) ? data.repos : []),
+          () => {},
+        )
+    load()
+    const timer = setInterval(load, MAIN_HEALTH_POLL_MS)
+    return () => {
+      live = false
+      clearInterval(timer)
+    }
+  }, [mainHeldKey])
 
   const openResolveDialog = (itemId, pr) => {
     const item = items.find((it) => it.id === itemId)
@@ -725,6 +751,8 @@ function AuthenticatedApp({ user, onLogout }) {
           onOpenPlan={openPlanOnBoard}
           activeProjectName={isAdmin ? null : (activeProject?.name ?? null)}
           newItemBlocked={repoMissing ? 'Connect a repository first' : null}
+          mainRed={mainRed}
+          onOpenFarmHealth={isAdmin ? openFarmHealth : null}
           emptyState={
             showConnectCard ? (
               <ConnectRepoCard
@@ -759,7 +787,12 @@ function AuthenticatedApp({ user, onLogout }) {
 
       {view === 'farm-health' &&
         (isAdmin ? (
-          <FarmHealthPage health={farmHealth} onRefresh={loadFarmHealth} onOpenItem={openItem} />
+          <FarmHealthPage
+            health={farmHealth}
+            onRefresh={loadFarmHealth}
+            onOpenItem={openItem}
+            onReleaseMainRepo={(repo) => api.releaseMainHoldRepo(repo).then(loadFarmHealth)}
+          />
         ) : (
           <div className="admin">Farm health is open to admins only.</div>
         ))}
@@ -818,6 +851,7 @@ function AuthenticatedApp({ user, onLogout }) {
           onAmendRule={(id) => openComposer('amend', id)}
           onReleaseRuleBlock={api.releaseRuleBlock}
           onReleaseUsageWait={api.releaseUsageWait}
+          onReleaseMainHold={(id) => api.releaseMainHoldItem(id)}
           onOpenProjectSettings={(projectId) => openAdmin(`/admin/projects/${projectId}`)}
           onOpenItem={openItem}
         />

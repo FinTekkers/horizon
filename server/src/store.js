@@ -2737,7 +2737,15 @@ function mainRedHold(row) {
   if (row.cursor !== IMPLEMENT_STEP_INDEX || !row.repo) return null
   const red = mainRedOf(row.repo)
   if (!red || mainHoldReleased(row.id, row.repo, red.sha)) return null
-  return { kind: 'main_red', message: `main is red at ${red.sha.slice(0, 7)}: ${mainRedText(red)}`, repo: row.repo, sha: red.sha }
+  return {
+    kind: 'main_red',
+    message: `main is red at ${red.sha.slice(0, 7)}: ${mainRedText(red)}`,
+    repo: row.repo,
+    sha: red.sha,
+    failingTests: red.failingTests,
+    failingCheck: red.failingCheck,
+    since: red.since,
+  }
 }
 
 // The failing tests, or the failing command when the failure named none.
