@@ -49,6 +49,7 @@
         "farm/db_changes.py",
         "farm/design_backend.py",
         "farm/farmd.py",
+        "farm/main_check.py",
         "farm/persona_tools.py",
         "farm/personas.py",
         "farm/pm_steps.py",
