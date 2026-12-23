@@ -92,16 +92,17 @@ def test_the_tenant_app_serves_exactly_the_step_routes_through_farmds_own_handle
 
 
 def test_each_step_route_reaches_its_handler(auth):
+    # HZ-1126: each call names the token's own run, as a step's does.
     client = TestClient(farmd.tenant_app, headers=auth)
-    res = client.post("/internal/steps/checks", json={})
+    res = client.post("/internal/steps/checks", json={"run_id": LIVE_RUN})
     assert res.status_code == 200 and res.json() == {"ok": True}
     # Not a claimed run: farmd forwards it once, to the suite's dead server.
-    res = client.post("/internal/steps/result", json={"run_id": "x"})
+    res = client.post("/internal/steps/result", json={"run_id": LIVE_RUN})
     assert res.status_code == 502 and res.json() != CATCH_ALL
-    res = client.post("/internal/rehearsal", json={"run_id": 987654})
+    res = client.post("/internal/rehearsal", json={"run_id": LIVE_RUN})
     assert res.status_code == 404 and res.json() != CATCH_ALL
     # The handler's own loopback check: TestClient is not a loopback caller.
-    res = client.post("/jobs/1/progress")
+    res = client.post(f"/jobs/{LIVE_RUN}/progress")
     assert res.status_code == 403 and res.json() != CATCH_ALL
     res = client.post("/internal/design-pages/1", json={"html": "<p>x</p>"})
     assert res.status_code == 403 and res.json() != CATCH_ALL
@@ -163,6 +164,70 @@ def test_every_tenant_path_without_a_live_runs_token_is_401(method, path, sent, 
     if token:
         out = capsys.readouterr()
         assert token not in res.text + str(res.headers) + out.out + out.err
+
+
+# ---- HZ-1126: a run's token works only for that run's own run_id ----
+
+OTHER_RUN = 11242
+MISMATCH = {"error": farmd.RUN_TOKEN_MISMATCH}
+
+
+@pytest.fixture
+def forwards(monkeypatch):
+    """Every way the four routes hand a call on, recorded instead of run."""
+    calls = []
+    monkeypatch.setattr(farmd, "_forward_result", lambda body: calls.append(("result", body)) or 200)
+    monkeypatch.setattr(farmd, "_spool_result", lambda body: calls.append(("spool", body)))
+    monkeypatch.setattr(farmd, "_notify_checks", lambda run_id, phase: calls.append(("checks", run_id)))
+    monkeypatch.setattr(farmd, "_active_preflight_task", lambda run_id: calls.append(("rehearsal", run_id)))
+    monkeypatch.setattr(farmd, "_job_task_for_run", lambda run_id: calls.append(("job", run_id)) or (None, None))
+    monkeypatch.setattr(farmd, "_forward_progress", lambda *a: calls.append(("progress", a)))
+    return calls
+
+
+def _bound_call(client, route: str, run_id):
+    """`route`'s call naming `run_id` (None: no run_id at all)."""
+    if route == "progress":
+        return client.post(f"/jobs/{run_id}/progress")
+    body = {} if run_id is None else {"run_id": run_id}
+    if route == "checks":
+        body["phase"] = "start"
+    return client.post({"result": "/internal/steps/result", "checks": "/internal/steps/checks", "rehearsal": "/internal/rehearsal"}[route], json=body)
+
+
+BOUND_ROUTES = ["result", "checks", "rehearsal", "progress"]
+
+
+# A progress path always names a run, so it has no "missing" case.
+@pytest.mark.parametrize(
+    "route,sent", [(r, "other") for r in BOUND_ROUTES] + [(r, "missing") for r in BOUND_ROUTES if r != "progress"]
+)
+def test_a_runs_token_for_another_or_no_run_id_is_401_and_nothing_is_forwarded(route, sent, auth, forwards):
+    loopback = TestClient(farmd.tenant_app, client=("127.0.0.1", 50000), headers=auth)
+    res = _bound_call(loopback, route, OTHER_RUN if sent == "other" else None)
+    assert (res.status_code, res.json()) == (401, MISMATCH)
+    assert forwards == []
+
+
+@pytest.mark.parametrize("route", BOUND_ROUTES)
+def test_a_runs_token_for_its_own_run_id_still_reaches_the_handler(route, auth, forwards):
+    loopback = TestClient(farmd.tenant_app, client=("127.0.0.1", 50000), headers=auth)
+    res = _bound_call(loopback, route, LIVE_RUN)
+    assert res.status_code != 401, res.text
+    assert forwards, "the handler ran"
+
+
+@pytest.mark.parametrize("route", BOUND_ROUTES)
+def test_the_main_listener_has_no_run_binding(route, forwards):
+    res = _bound_call(TestClient(farmd.app, client=("127.0.0.1", 50000)), route, OTHER_RUN)
+    assert res.status_code != 401, res.text
+    assert forwards
+
+
+def test_the_design_page_route_refuses_another_run_with_the_same_reason(auth):
+    loopback = TestClient(farmd.tenant_app, client=("127.0.0.1", 50000), headers=auth)
+    res = loopback.post(f"/internal/design-pages/{OTHER_RUN}", json={"html": "<p>x</p>"})
+    assert (res.status_code, res.json()) == (401, MISMATCH)
 
 
 def _called_farmd_paths() -> set[str]:

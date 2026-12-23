@@ -12,8 +12,10 @@ test("the owner's sections lead with Needs attention and leave out the member's 
   expect(isMemberOnlySection('toString')).toBe(false)
 })
 
-test('a member gets their check commands and Account, and no owner-only section', () => {
-  expect(visibleSections(false).map((s) => s.key)).toEqual(['checks', 'account'])
+test('a member gets their check commands, their secrets (HZ-1126) and Account, and no owner-only section', () => {
+  expect(visibleSections(false).map((s) => s.key)).toEqual(['checks', 'secrets', 'account'])
+  expect(isMemberOnlySection('secrets')).toBe(true)
+  expect(adminPath({ section: 'secrets' })).toBe('/admin/secrets')
   expect(isOwnerOnlySection('checks')).toBe(false)
   expect(isOwnerOnlySection('deploys')).toBe(true)
   expect(parseAdminPath('checks')).toMatchObject({ section: 'checks', unknown: false })

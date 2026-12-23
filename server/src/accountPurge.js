@@ -21,7 +21,9 @@
 // Never deleted: the owner, an allowlisted user (ALLOWED_LOGIN_EMAILS), anyone
 // not 'cancelled' with access_ended_at at least PURGE_AFTER_DAYS ago, a
 // project with another member, and the `Unlinked items` project. All of it is
-// re-checked inside each user's transaction. The server deletes no files:
+// re-checked inside each user's transaction. The server deletes one kind of
+// file only — HZ-1126: a purged project's tenant secrets, once the
+// transaction has committed (tenantSecrets.removeProjectSecrets) — otherwise
 // purged item ids go to purged_item, store.finishedItems reports them as
 // abandoned, and farmd's reaper removes their worktrees. Nothing here calls
 // GitHub or Stripe.
@@ -36,6 +38,7 @@ import { isAllowedEmail } from './loginAllowlist.js'
 import { unlinkedProjectId } from './membership.js'
 import { gmailMailer, sendPurgeEmail } from './ownerMail.js'
 import { msOf, sqlTime } from './sqlTime.js'
+import { removeProjectSecrets } from './tenantSecrets.js'
 
 export const PURGE_AFTER_DAYS = 30
 // user_event.who and .kind of the audit row.
@@ -278,12 +281,16 @@ export function planPurge(userId, { now = Date.now() } = {}) {
 
 // Purges one user in one immediate transaction, re-checking eligibility
 // inside it. Returns { ok: true, userId, date, counts } or { skipped: reason }.
-// A throw rolls the whole user back.
+// A throw rolls the whole user back. HZ-1126: the sole projects' tenant
+// secrets go only after the commit, so a rolled-back purge leaves a live
+// project its secrets; a file that will not go is left, inert.
 export function purgeUser(userId, { now = Date.now() } = {}) {
-  return db
+  let purgedProjects = []
+  const outcome = db
     .transaction(() => {
       const plan = buildPlan(userId, now)
       if (!plan.eligible) return { skipped: plan.reason }
+      purgedProjects = plan.soleProjects
       applyDeletes(plan)
       const recordItem = db.prepare('INSERT OR IGNORE INTO purged_item (id) VALUES (?)')
       for (const itemId of plan.rows.work_item ?? []) recordItem.run(itemId)
@@ -297,6 +304,16 @@ export function purgeUser(userId, { now = Date.now() } = {}) {
       return { ok: true, userId, date, counts: plan.counts }
     })
     .immediate()
+  if (outcome.ok) {
+    for (const projectId of purgedProjects) {
+      try {
+        removeProjectSecrets(projectId)
+      } catch {
+        // Nothing reads a purged project's secrets.
+      }
+    }
+  }
+  return outcome
 }
 
 const errorCodeOf = (err) => (typeof err?.code === 'string' ? err.code : 'error')

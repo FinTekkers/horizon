@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url'
 import { FAKE_STRIPE_ENV, setFakeStripeEnv } from './helpers/fakeStripe.mjs'
 
 process.env.HORIZON_DB = join(mkdtempSync(join(tmpdir(), 'horizon-account-purge-')), 'test.db')
+// HZ-1126: a purge removes each purged project's tenant secrets folder — never /etc/horizon's.
+process.env.HORIZON_TENANT_SECRETS_ROOT = mkdtempSync(join(tmpdir(), 'horizon-account-purge-secrets-'))
 process.env.ADMIN_EMAIL = 'admin@example.com'
 process.env.ADMIN_PASSWORD = 'super-secret'
 process.env.ALLOWED_LOGIN_EMAILS = 'invited@example.com'

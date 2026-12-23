@@ -86,7 +86,7 @@ from . import (
     visual_page,
     workspaces,
 )
-from .checks import HEADLINE_PREFIX, CheckFailure, redact, run_checks, scrub, secret_values
+from .checks import HEADLINE_PREFIX, CheckFailure, redact, run_checks, scrub, secret_values, tenant_secret_values
 from .config import FARM_PORT, ITEM_LOCK_WAIT_S, MAX_TURNS, STEP_TIMEOUT_S, WEB_GUIDANCE_DIR
 from .credentials import is_internal_project, is_tenant_project
 from .handoff import HandoffContext, HandoffGuard
@@ -488,8 +488,29 @@ ERROR_MAX_CHARS = 4000
 REVIEW_COMMITS_MAX = 100
 
 
+def _without_tenant_secrets(value):
+    """HZ-1126: `value` (a str, or a result's dicts and lists of them) with
+    every tenant secret value in this session's env (and, as redact does,
+    every known token shape) replaced by [redacted]. Unchanged outside a
+    tenant session, or one with no secrets."""
+    secrets = tenant_secret_values(os.environ)
+    if not secrets:
+        return value
+
+    def walk(v):
+        if isinstance(v, str):
+            return redact(v, secrets)
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        return v
+
+    return walk(value)
+
+
 def log(msg: str) -> None:
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {_without_tenant_secrets(msg)}", flush=True)
 
 
 def pushed_head(ws: Path, repo: str) -> dict[str, str]:
@@ -2765,7 +2786,8 @@ def run_smoke_check(
             values = login_env.load_login_env(test_env_file)
         except login_env.LoginEnvError as exc:
             return "fail", f"SMOKE_RESULT=fail: {exc}"
-    secrets = {f"login_env:{k}": v for k, v in values.items()}
+    # HZ-1126: and a tenant session's own secrets (none outside one).
+    secrets = {**tenant_secret_values(os.environ), **{f"login_env:{k}": v for k, v in values.items()}}
     try:
         result = subprocess.run(
             ["node", str(SMOKE_CHECK_SCRIPT), url, expected_text, *([f"--live={live}"] if live else [])],
@@ -5259,7 +5281,7 @@ def _recording() -> dict:
 def post_result(result: dict) -> None:
     for attempt in range(1, RESULT_POST_ATTEMPTS + 1):
         try:
-            httpx.post(f"{FARMD}/internal/steps/result", json=result, timeout=30, **_farmd_auth())
+            httpx.post(f"{FARMD}/internal/steps/result", json=_without_tenant_secrets(result), timeout=30, **_farmd_auth())
             return
         except httpx.TransportError as exc:
             if attempt == RESULT_POST_ATTEMPTS:

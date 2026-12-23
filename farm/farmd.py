@@ -3115,6 +3115,22 @@ async def ask_review_route(request: Request):
 # 127.0.0.1 anyway; this route can stop a run, so it does not rely on that.
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 RUN_TOKEN_REQUIRED = "run token required"
+# HZ-1126: a live run's token sent for another run's run_id (one reason, used
+# by tenant_design_page and _run_token_refusal alike).
+RUN_TOKEN_MISMATCH = "run token does not match this run"
+
+
+def _run_token_refusal(request: Request, run_id) -> JSONResponse | None:
+    """HZ-1126: on the tenant listener, require_run_token has set the token's
+    own run (request.state.run_id); a call naming any other run_id, or none,
+    is 401 before anything is forwarded. The main listener never sets it, so
+    there this is always None."""
+    owner = getattr(request.state, "run_id", None)
+    if owner is None or (run_id is not None and not isinstance(run_id, bool) and str(run_id) == owner):
+        return None
+    return JSONResponse({"error": RUN_TOKEN_MISMATCH}, status_code=401)
+
+
 CONFLICT_CANCEL_POLL_S = 0.2
 
 
@@ -3463,6 +3479,9 @@ def _forward_progress(run_id, view: dict) -> None:
 def jobs_progress(run_id: str, request: Request):
     """Loopback only: the runner's nudge that its state or log moved. The
     runner sends no body and holds no farm secret; the view is built here."""
+    refusal = _run_token_refusal(request, run_id)
+    if refusal is not None:
+        return refusal
     host = request.client.host if request.client else None
     if host not in LOOPBACK_HOSTS:
         return JSONResponse({"error": "loopback only"}, status_code=403)
@@ -3776,7 +3795,7 @@ async def tenant_design_page(run_id: int, request: Request):
     token = request.headers.get(run_token.HEADER)
     if not run_token.verify(run_id, token, _run_token_dir()):
         mismatch = run_token.owner(token, _run_token_dir()) is not None
-        return JSONResponse({"error": "run token does not match this run" if mismatch else RUN_TOKEN_REQUIRED}, status_code=401)
+        return JSONResponse({"error": RUN_TOKEN_MISMATCH if mismatch else RUN_TOKEN_REQUIRED}, status_code=401)
     task = _active_tenant_design_task(run_id)
     if task is None:
         return JSONResponse({"error": "no active tenant design run"}, status_code=404)
@@ -4370,6 +4389,9 @@ async def internal_rehearsal(request: Request):
     except ValueError:
         body = {}
     run_id = body.get("run_id") if isinstance(body, dict) else None
+    refusal = _run_token_refusal(request, run_id)
+    if refusal is not None:
+        return refusal
     task = _active_preflight_task(run_id)
     if task is None:
         return JSONResponse({"error": "unknown_run"}, status_code=404)
@@ -4642,6 +4664,9 @@ async def steps_checks(request: Request):
     forward to the Node server with the secret. Always ok: see _notify_checks."""
     body = await request.json()
     run_id, phase = body.get("run_id"), body.get("phase")
+    refusal = _run_token_refusal(request, run_id)
+    if refusal is not None:
+        return refusal
     if isinstance(run_id, int) and phase in ("start", "end"):
         await asyncio.to_thread(_notify_checks, run_id, phase)
     return {"ok": True}
@@ -4657,6 +4682,9 @@ async def steps_result(request: Request):
     the event loop, so a down server stalls no other route."""
     body = await request.json()
     run_id = body.get("run_id") if isinstance(body, dict) else None
+    refusal = _run_token_refusal(request, run_id)
+    if refusal is not None:
+        return refusal
     if _result_spools(run_id):
         name = _result_outbox_path(run_id).name
         if not _claim_result(name):
