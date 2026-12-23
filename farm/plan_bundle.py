@@ -1,11 +1,13 @@
 """HZ-447: the read-only copy a Plan's Inventory and Design steps read.
 
 build() exports each repo in the Plan's scope from its hub, at the default
-branch, with `git archive` into <BUNDLE_ROOT>/<item>/<owner__name>/: files
-only, no .git, so nothing in the bundle can commit or push. Beside them,
-_refs/<owner__name> lists the repo's branches and tags and its latest check
-(the server's plan_scope). Then the whole bundle is made read-only. A repo
-outside the scope is never exported.
+branch, with `git archive` into /tmp/horizon-plan-<uid>/<item>/<owner__name>/:
+files only, no .git, so nothing in the bundle can commit or push. HZ-1124:
+the root is the run user's own (<uid> is the process's euid), mode 0700, and
+build() refuses one that is a symlink, another user's or open to others.
+Beside them, _refs/<owner__name> lists the repo's branches and tags and its
+latest check (the server's plan_scope). Then the whole bundle is made
+read-only. A repo outside the scope is never exported.
 
 The farm enforces this itself, not the prompt:
 - tool_rules() allows reads of this item's bundle only and denies every
@@ -13,8 +15,8 @@ The farm enforces this itself, not the prompt:
 - guard() compares a manifest of the bundle and a snapshot of each hub —
   HEAD, branches, tags, `git status` and origin's refs (`git ls-remote`) —
   before and after the step, and any change fails it;
-- leaked_paths() fails a reply that names a hub, another item's bundle or an
-  out-of-scope repo;
+- leaked_paths() fails a reply that names a hub, another item's bundle,
+  another user's bundle root or an out-of-scope repo;
 - scrub() and scrubbed_stdout() mask secrets and out-of-scope repo names in
   what is stored and in the run log (stdout only; stderr is not wrapped).
 """
@@ -23,6 +25,7 @@ import contextlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -35,7 +38,9 @@ from .checks import scrub as scrub_secrets
 from .read_only_guard import ReadOnlyViolation, SnapshotFailed, Watch, violation_message
 from .vcs import git as vcs_git
 
-BUNDLE_ROOT = Path("/tmp/horizon-plan")
+# HZ-1124: each run user's bundles sit in their own BUNDLE_BASE/horizon-plan-<uid>.
+BUNDLE_BASE = Path("/tmp")
+BUNDLE_PREFIX = "horizon-plan-"
 BUNDLE_MAX_AGE_S = 24 * 60 * 60
 GIT_TIMEOUT_S = 300
 REFS_DIR = "_refs"
@@ -75,6 +80,35 @@ class _HubState(NamedTuple):
     other_worktrees: frozenset[str]  # branches checked out by other items' worktrees
 
 
+def _euid() -> int:
+    return os.geteuid()
+
+
+def bundle_root(uid: int | None = None) -> Path:
+    """The bundle root of `uid` (default: this process's user)."""
+    return BUNDLE_BASE / f"{BUNDLE_PREFIX}{_euid() if uid is None else uid}"
+
+
+def _ensure_root() -> Path:
+    """This user's bundle root, made 0700 if missing. Raises AgentError —
+    the reason only — for a root that is a symlink or not a directory,
+    belongs to another user or lets anyone else in: another user made it
+    first, and nothing is exported into it."""
+    root = bundle_root()
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(root, 0o700)
+    info = os.lstat(root)
+    if not stat.S_ISDIR(info.st_mode):
+        why = "it is not a real directory"
+    elif info.st_uid != _euid():
+        why = "it is owned by another user"
+    elif info.st_mode & 0o077:
+        why = "other users can open it"
+    else:
+        return root
+    raise AgentError(f"this Plan step's bundle root is not private ({why}) — nothing was read")
+
+
 def _git(path: Path, *args: str) -> str:
     return vcs_git.plan_bundle_git(path, *args, timeout=GIT_TIMEOUT_S)
 
@@ -105,8 +139,9 @@ def build(item_id: str, plan_scope, *, provision=None) -> Bundle:
     entries, outside = parse_scope(plan_scope)
     if not _ITEM.match(item_id):
         raise AgentError(f"item id {item_id!r} cannot name a bundle directory")
-    _sweep()
-    root = BUNDLE_ROOT / item_id.lower()
+    bundle_base = _ensure_root()
+    _sweep(bundle_base)
+    root = bundle_base / item_id.lower()
     _remove_tree(root)
     (root / REFS_DIR).mkdir(parents=True)
     try:
@@ -206,12 +241,11 @@ def _remove_tree(path: Path) -> None:
     shutil.rmtree(path)
 
 
-def _sweep() -> None:
-    """Removes bundles a crashed run left behind, once they are a day old."""
-    if not BUNDLE_ROOT.is_dir():
-        return
+def _sweep(root: Path) -> None:
+    """Removes bundles a crashed run left behind in this user's `root`, once
+    they are a day old."""
     cutoff = time.time() - BUNDLE_MAX_AGE_S
-    for child in BUNDLE_ROOT.iterdir():
+    for child in root.iterdir():
         with contextlib.suppress(OSError):
             if child.lstat().st_mtime < cutoff:
                 _remove_tree(child)
@@ -240,14 +274,25 @@ def _names_pattern(names) -> re.Pattern | None:
     return re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, variants)) + r")(?![\w-])", re.IGNORECASE)
 
 
+def _bundle_path_pattern() -> re.Pattern:
+    """A bundle root — any user's, or the shared one before HZ-1124 — and the
+    item directory after it, if any. Not a longer name that only starts with
+    one (/tmp/horizon-plan-change-set-…)."""
+    base = re.escape(f"{BUNDLE_BASE}/{BUNDLE_PREFIX.rstrip('-')}")
+    return re.compile(rf"({base}(?:-\d+)?)(?![\w-])(?:/([A-Za-z0-9_-]+))?")
+
+
 def leaked_paths(text: str, bundle: Bundle) -> list[str]:
     """What kinds of out-of-scope location `text` names — never the matched
     text itself, so the failure can be reported without repeating it."""
     found = []
     if str(workspaces.WORKSPACES_DIR) in text or ".horizon-farm/workspaces" in text:
         found.append("a farm workspace path")
-    others = re.findall(re.escape(str(BUNDLE_ROOT)) + r"/([A-Za-z0-9_-]+)", text)
-    if any(name != bundle.root.name for name in others):
+    own_root = str(bundle.root.parent)
+    named = [(m.group(1), m.group(2)) for m in _bundle_path_pattern().finditer(text)]
+    if any(root != own_root for root, _name in named):
+        found.append("another user's bundle root")
+    if any(root == own_root and name and name != bundle.root.name for root, name in named):
         found.append("another item's bundle")
     pattern = _names_pattern(bundle.out_of_scope)
     if pattern and pattern.search(text):

@@ -75,6 +75,7 @@ from . import (
     rehearsal,
     review_diff,
     run_plan_requires,
+    run_token,
     screenshot_runner,
     screenshots_config,
     smoke_config,
@@ -99,6 +100,18 @@ from .vcs.git import step_agent_git_bytes as git_bytes
 from .workspaces import ItemBusy, checkout_detached, default_branch, ensure_hub, ensure_item_worktree, ensure_tenant_hub, hub_lock, hub_ready, item_lock, tenant_task_clone_path
 
 FARMD = f"http://127.0.0.1:{FARM_PORT}"
+# HZ-1124: a tenant run's own token for farmd's tenant listener, popped from
+# the task by main() before anything else runs. Held here only: never in an
+# env, a prompt, a log line or an artifact. None for an internal run.
+_RUN_TOKEN: str | None = None
+
+
+def _farmd_auth() -> dict:
+    """The headers= keyword for a call to FARMD: this run's token, or
+    nothing at all for an internal run."""
+    return run_token.headers(_RUN_TOKEN)
+
+
 ROLES = Path(__file__).parent / "roles"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SMOKE_CHECK_SCRIPT = REPO_ROOT / "e2e" / "smoke" / "check.mjs"
@@ -3212,7 +3225,7 @@ def _rehearse(task: dict) -> dict:
     a failed step, never a clean result — when the sandbox cannot start or
     farmd cannot rehearse; nothing ever runs unsandboxed."""
     try:
-        res = httpx.post(f"{FARMD}/internal/rehearsal", json={"run_id": task["run_id"]}, timeout=REHEARSAL_WAIT_S)
+        res = httpx.post(f"{FARMD}/internal/rehearsal", json={"run_id": task["run_id"]}, timeout=REHEARSAL_WAIT_S, **_farmd_auth())
     except httpx.HTTPError as exc:
         raise AgentError(f"the rehearsal could not run: farmd unreachable ({type(exc).__name__})") from None
     try:
@@ -3882,7 +3895,7 @@ def _tenant_design_material(item_id: str) -> str | None:
     design slot: the current page comes from farmd's loopback route. None
     when there is none or farmd cannot say."""
     try:
-        res = httpx.get(f"{FARMD}/design-pages/{item_id}/{visual_page.PAGE_NAME}", timeout=10)
+        res = httpx.get(f"{FARMD}/design-pages/{item_id}/{visual_page.PAGE_NAME}", timeout=10, **_farmd_auth())
     except httpx.HTTPError:
         return None
     return res.text[:DESIGN_PAGE_MATERIAL_MAX_CHARS] if res.status_code == 200 else None
@@ -3895,7 +3908,7 @@ def _publish_tenant_design_page(run_id, html: str) -> dict:
     `artifacts.design_page`; raises AgentError naming why nothing was stored."""
     failed = f"{design_canvas.DESIGN_FAILED}: the design page could not be captured"
     try:
-        res = httpx.post(f"{FARMD}/internal/design-pages/{run_id}", json={"html": html}, timeout=VISUAL_PAGE_CAPTURE_S + 30)
+        res = httpx.post(f"{FARMD}/internal/design-pages/{run_id}", json={"html": html}, timeout=VISUAL_PAGE_CAPTURE_S + 30, **_farmd_auth())
     except httpx.HTTPError as exc:
         raise AgentError(f"{failed}: farmd could not be reached ({type(exc).__name__})") from None
     try:
@@ -4026,7 +4039,7 @@ def _notify_checks(run_id, phase: str) -> None:
     if run_id is None:
         return
     try:
-        httpx.post(f"{FARMD}/internal/steps/checks", json={"run_id": run_id, "phase": phase}, timeout=40)
+        httpx.post(f"{FARMD}/internal/steps/checks", json={"run_id": run_id, "phase": phase}, timeout=40, **_farmd_auth())
     except Exception as exc:
         log(f"checks clock: the server was not told the checks {phase} ({exc}) — its step clock keeps running")
 
@@ -5246,7 +5259,7 @@ def _recording() -> dict:
 def post_result(result: dict) -> None:
     for attempt in range(1, RESULT_POST_ATTEMPTS + 1):
         try:
-            httpx.post(f"{FARMD}/internal/steps/result", json=result, timeout=30)
+            httpx.post(f"{FARMD}/internal/steps/result", json=result, timeout=30, **_farmd_auth())
             return
         except httpx.TransportError as exc:
             if attempt == RESULT_POST_ATTEMPTS:
@@ -5290,6 +5303,9 @@ def main() -> int:
     args = parser.parse_args()
     task_path = Path(args.task)
     task = json.loads(task_path.read_text())
+    # HZ-1124: first, before any log line, prompt or agent call.
+    global _RUN_TOKEN
+    _RUN_TOKEN = run_token.take(task, task_path)
     run_id = task["run_id"]
     # HZ-194: farmd pauses a run by SIGTERM to this pid, then waits for the
     # outcome file. Neither name ends in .json, so no task-file glob in

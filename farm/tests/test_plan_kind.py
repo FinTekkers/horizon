@@ -154,7 +154,7 @@ def hubs(tmp_path, monkeypatch):
     for key, value in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")):
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(workspaces, "WORKSPACES_DIR", tmp_path / "workspaces")
-    monkeypatch.setattr(plan_bundle, "BUNDLE_ROOT", tmp_path / "bundles")
+    monkeypatch.setattr(plan_bundle, "BUNDLE_BASE", tmp_path)
     for repo in [*IN_SCOPE, OUTSIDE]:
         name = repo.split("/")[1]
         origin, seed = tmp_path / "origins" / f"{name}.git", tmp_path / "seed" / name
@@ -468,7 +468,7 @@ def test_no_workspace_no_run_setup(hubs, monkeypatch):
 def test_bundle_steps_get_the_bundle_tool_rules_not_the_planner_tools(hubs, monkeypatch):
     calls = stub(monkeypatch, inventory_body)
     step_agent.execute(plan_task(INVENTORY))
-    root = plan_bundle.BUNDLE_ROOT / "p-447"
+    root = plan_bundle.bundle_root() / "p-447"
     assert calls[0]["cwd"] == str(root)
     assert calls[0]["allowed_tools"] == f"Read(/{root}/**)" != step_agent.PLANNER_TOOLS
     assert calls[0]["disallowed_tools"] == f"Read(/{workspaces.WORKSPACES_DIR}/**),{plan_bundle.DENIED_TOOLS}"
@@ -532,7 +532,7 @@ def test_a_snapshot_failure_fails_the_step_before_any_call(hubs, monkeypatch):
     with pytest.raises(SnapshotFailed):
         step_agent.execute(plan_task(INVENTORY))
     assert calls == []
-    assert not any((hubs / "bundles").iterdir()), "the bundle is removed when the step never runs"
+    assert not any(plan_bundle.bundle_root().iterdir()), "the bundle is removed when the step never runs"
 
 
 def test_quoted_secret_scrubbed(hubs, monkeypatch, capsys):

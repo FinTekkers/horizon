@@ -63,7 +63,7 @@ def farm(tmp_path, monkeypatch):
     farm_home = tmp_path / "farm-home"
     monkeypatch.setattr(workspaces, "FARM_HOME", farm_home)
     monkeypatch.setattr(workspaces, "WORKSPACES_DIR", farm_home / "workspaces")
-    monkeypatch.setattr(plan_bundle, "BUNDLE_ROOT", tmp_path / "bundles")
+    monkeypatch.setattr(plan_bundle, "BUNDLE_BASE", tmp_path)
     monkeypatch.setattr(farmd, "_PROVISIONING", set())
     monkeypatch.setitem(farmd._hub_auth, "token", None)
     origins = {}

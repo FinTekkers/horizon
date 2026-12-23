@@ -34,7 +34,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from domain.py import reasons, run_plan, steps
 from . import ask_review, caretaker_ruling, check_slots, command_checks, conflict_cancel, conflict_resolver, container_runner, credentials, db_changes, job_env, job_media, job_reports, job_start, knowledge, login_env, pause, preflight, premerge, rehearsal, rehearsal_proxy, rules, run_plan_requires, run_reaper, task_job, tmp_sweep, tmux_mgr, vcs, visual_page, workspace_sweep, workspaces
 from . import agent_reply_stats, agent_version, check_metrics, design_backend, project_agent_inbox, project_agent_session, task_driver
-from . import design_canvas, screenshot_runner
+from . import design_canvas, run_token, screenshot_runner
 from . import config as farm_config
 from . import features as farm_features
 from .checks import CHECK_SLOTS, default_check_slots, redact, scrub
@@ -324,7 +324,8 @@ def _teardown() -> None:
             f.unlink(missing_ok=True)
     # HZ-194: a step agent's pid and pause-outcome files (see _pause_in_flight);
     # HZ-321: and the stop-reason a deploy stop leaves for it.
-    for pattern in ("*.pid", "*.paused*", "*.stop-reason"):
+    # HZ-1124: and every tenant run's token hash (their sessions are gone).
+    for pattern in ("*.pid", "*.paused*", "*.stop-reason", f"*{run_token.SUFFIX}"):
         for f in (QUEUE_DIR / "runs" / "active").glob(pattern):
             f.unlink(missing_ok=True)
     # HZ-378: a job's 0600 env file is unlinked by the runner at start; a
@@ -1175,11 +1176,13 @@ def _reconcile_one_claimed_run(task_path: Path) -> None:
         print(f"farmd: reconcile releasing run {run_id} — server no longer active", flush=True)
         task_path.unlink(missing_ok=True)
         _tenant_spool_path(run_id).unlink(missing_ok=True)
+        run_token.discard(run_id, _run_token_dir())
         RUN_SESSIONS.pop(run_id, None)
         return
     if _report_run_dead(run_id, name):
         task_path.unlink(missing_ok=True)
         _tenant_spool_path(run_id).unlink(missing_ok=True)
+        run_token.discard(run_id, _run_token_dir())
         RUN_SESSIONS.pop(run_id, None)
     # else: server unreachable or non-2xx — leave the file in place, the next
     # reconcile pass retries; an unreachable server is not evidence the run
@@ -1227,13 +1230,26 @@ def _tenant_spool_path(run_id) -> Path:
     return QUEUE_DIR / "runs" / "active" / f"{run_id}{TENANT_SPOOL_SUFFIX}"
 
 
+def _run_token_dir() -> Path:
+    """HZ-1124: where run_token keeps each tenant run's token hash."""
+    return QUEUE_DIR / "runs" / "active"
+
+
+def _claimed(run_id: str) -> bool:
+    return (QUEUE_DIR / "runs" / "active" / f"{run_id}.json").exists() or (QUEUE_DIR / "jobs" / "active" / f"{run_id}.json").exists()
+
+
 def _sweep_orphan_tenant_spools() -> None:
     """Removes every tenant spool whose claimed task file is gone: no launch
-    can still need it. HZ-772: a job's claimed task file is in jobs/active."""
+    can still need it. HZ-772: a job's claimed task file is in jobs/active.
+    HZ-1124: the same for a run's token hash — no run can still use it."""
     for spool in (QUEUE_DIR / "runs" / "active").glob(f"*{TENANT_SPOOL_SUFFIX}"):
         run_id = spool.name[: -len(TENANT_SPOOL_SUFFIX)]
-        if not (spool.parent / f"{run_id}.json").exists() and not (QUEUE_DIR / "jobs" / "active" / f"{run_id}.json").exists():
+        if not _claimed(run_id):
             spool.unlink(missing_ok=True)
+    for run_id in run_token.run_ids(_run_token_dir()):
+        if not _claimed(run_id):
+            run_token.discard(run_id, _run_token_dir())
 
 
 def _reconcile_loop() -> None:
@@ -1562,7 +1578,11 @@ def _tenant_spool(task: dict, entry: str = "agent") -> Path:
     with nothing written. HZ-772: `entry` tells tenant-entry what to exec —
     "agent" (farm.step_agent) or "job" (farm.tenant_job). A job's task rides
     under "job", not "task", so a tenant-entry from before HZ-772 (which
-    ignores `entry`) refuses it rather than running it as an agent step."""
+    ignores `entry`) refuses it rather than running it as an agent step.
+
+    HZ-1124: the task copy here, and only here, carries the run's token
+    (run_token): tenant-entry hands it over on stdin, the run pops it before
+    anything else runs. The claimed task file never holds it."""
     project = task["project"]
     test_env_file = login_env.tenant_env_path(task.get("test_env_file"), project.get("id"))
     env = credentials.tenant_session_env(project, home=_run_user_home(project["runUser"]))
@@ -1570,12 +1590,15 @@ def _tenant_spool(task: dict, entry: str = "agent") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f"{task['run_id']}.tenant.", suffix=".json.tmp")
     try:
+        token = run_token.mint(task["run_id"], _run_token_dir())
+        spooled = {**task, run_token.TASK_KEY: token}
         with os.fdopen(fd, "w") as f:
-            f.write(json.dumps({"entry": entry, "env": env, "job" if entry == "job" else "task": task, "test_env_file": test_env_file}))
+            f.write(json.dumps({"entry": entry, "env": env, "job" if entry == "job" else "task": spooled, "test_env_file": test_env_file}))
         os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, path)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
+        run_token.discard(task["run_id"], _run_token_dir())
         raise
     return path
 
@@ -1597,6 +1620,7 @@ def _launch_tenant_session(name: str, task: dict, repo_root: Path, *, entry: str
         )
     except BaseException:
         spool.unlink(missing_ok=True)
+        run_token.discard(task["run_id"], _run_token_dir())
         raise
 
 
@@ -2019,6 +2043,7 @@ def _poll_jobs() -> None:
                 print(f"farmd: job result for run {run_id} refused ({code}) — task file released, result not recorded", flush=True)
             task_path.unlink(missing_ok=True)
             (task_path.parent / f"{task['run_id']}.env.json").unlink(missing_ok=True)
+            run_token.discard(run_id, _run_token_dir())
             JOB_SESSIONS.pop(run_id, None)
         except Exception as exc:
             print(f"farmd: job poll error for {task_path.name}: {exc}", flush=True)
@@ -3089,6 +3114,7 @@ async def ask_review_route(request: Request):
 # HZ-256: the only farmd route that checks its caller itself. farmd binds to
 # 127.0.0.1 anyway; this route can stop a run, so it does not rely on that.
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+RUN_TOKEN_REQUIRED = "run token required"
 CONFLICT_CANCEL_POLL_S = 0.2
 
 
@@ -3567,6 +3593,7 @@ async def jobs_stop(request: Request):
     JOB_SESSIONS.pop(run_id, None)
     task_path.unlink(missing_ok=True)
     (task_path.parent / f"{task['run_id']}.env.json").unlink(missing_ok=True)
+    run_token.discard(run_id, _run_token_dir())
     done = sum(1 for c in view["commands"] if c.get("status") == "done" and c.get("exit_code") == 0)
     print(f"farmd: stopped job {run_id} (killed {name})", flush=True)
     return {"ok": True, "killed": True, "commandsDone": done, "view": view}
@@ -3739,10 +3766,17 @@ async def tenant_design_page(run_id: int, request: Request):
     checks it again, captures it and stores it as the item's next design
     round, where /design-pages serves it. Only for an active tenant design
     run, and only into that run's own item. Answers `artifacts.design_page`,
-    or 422 naming why nothing was stored."""
+    or 422 naming why nothing was stored.
+
+    HZ-1124: on both listeners, on top of the loopback check, only the run's
+    own token (X-Horizon-Run-Token) stores a page; any other caller gets 401."""
     host = request.client.host if request.client else None
     if host not in LOOPBACK_HOSTS:
         return JSONResponse({"error": "loopback only"}, status_code=403)
+    token = request.headers.get(run_token.HEADER)
+    if not run_token.verify(run_id, token, _run_token_dir()):
+        mismatch = run_token.owner(token, _run_token_dir()) is not None
+        return JSONResponse({"error": "run token does not match this run" if mismatch else RUN_TOKEN_REQUIRED}, status_code=401)
     task = _active_tenant_design_task(run_id)
     if task is None:
         return JSONResponse({"error": "no active tenant design run"}, status_code=404)
@@ -4005,6 +4039,7 @@ async def steps_cancel(request: Request):
             except Exception as exc:
                 print(f"farmd: cancel of job {run_id} could not kill its session: {exc}", flush=True)
             (QUEUE_DIR / sub / f"{run_id}.env.json").unlink(missing_ok=True)
+            run_token.discard(run_id, _run_token_dir())
             JOB_SESSIONS.pop(run_id, None)
         if sub == "runs/active":
             try:
@@ -4025,7 +4060,7 @@ async def steps_cancel(request: Request):
                     print(f"farmd: cancelled in-flight run {run_id} (killed {name})", flush=True)
             except Exception as exc:
                 print(f"farmd: cancel of run {run_id} could not kill its session: {exc}", flush=True)
-            for leftover in (f"{run_id}.pid", f"{run_id}.paused", f"{run_id}.stop-reason", f"{run_id}{TENANT_SPOOL_SUFFIX}"):
+            for leftover in (f"{run_id}.pid", f"{run_id}.paused", f"{run_id}.stop-reason", f"{run_id}{TENANT_SPOOL_SUFFIX}", f"{run_id}{run_token.SUFFIX}"):
                 (QUEUE_DIR / sub / leftover).unlink(missing_ok=True)
         task_path.unlink(missing_ok=True)
         removed = True
@@ -4634,6 +4669,7 @@ async def steps_result(request: Request):
             else:
                 gone, status = await asyncio.to_thread(_deliver_claimed_result, path)
                 if not gone:
+                    run_token.discard(run_id, _run_token_dir())
                     return {"ok": True, "spooled": True, "forwarded": status}
         finally:
             _release_result(name)
@@ -4646,6 +4682,9 @@ async def steps_result(request: Request):
     # watchdog called it a timeout. Never report that as delivered.
     if not 200 <= status < 300:
         return JSONResponse({"error": "horizon server rejected the result", "forwarded": status}, status_code=502)
+    # HZ-1124: a delivered result is the run's last call to farmd, so its
+    # token stops working here.
+    run_token.discard(run_id, _run_token_dir())
     return {"ok": True, "forwarded": status}
 
 
@@ -4657,6 +4696,8 @@ async def steps_result(request: Request):
 # /steps/cancel and the docs included, answers 404: those routes take calls
 # with no secret. A new step_agent or task_job call to farmd needs its route
 # here too (test_tenant_listener.py's drift guard fails until it has one).
+# HZ-1124: before any of that, a call without a live tenant run's own token
+# is 401 (require_run_token).
 tenant_app = FastAPI(title="horizon-farmd-tenant", docs_url=None, redoc_url=None, openapi_url=None)
 tenant_app.add_api_route("/internal/steps/result", steps_result, methods=["POST"])
 tenant_app.add_api_route("/internal/steps/checks", steps_checks, methods=["POST"])
@@ -4666,6 +4707,18 @@ tenant_app.add_api_route("/design-pages/{item_id}/{name}", design_page_file, met
 tenant_app.add_api_route("/internal/design-pages/{run_id}", tenant_design_page, methods=["POST"])
 
 _ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+
+@tenant_app.middleware("http")
+async def require_run_token(request: Request, call_next):
+    """HZ-1124: every path on the tenant listener needs a live tenant run's
+    own token (X-Horizon-Run-Token, minted by _tenant_spool). Without one it
+    is 401 before any handler runs. The token is never logged or echoed."""
+    owner = run_token.owner(request.headers.get(run_token.HEADER), _run_token_dir())
+    if owner is None:
+        return JSONResponse({"error": RUN_TOKEN_REQUIRED}, status_code=401)
+    request.state.run_id = owner
+    return await call_next(request)
 
 
 @tenant_app.api_route("/{path:path}", methods=_ALL_METHODS, include_in_schema=False)

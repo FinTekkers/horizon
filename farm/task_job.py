@@ -42,7 +42,7 @@ from pathlib import Path
 
 from domain.py import run_plan
 from farm import config as farm_config
-from farm import container_runner, db_changes, job_media, job_reports, quant_resources, run_reaper
+from farm import container_runner, db_changes, job_media, job_reports, quant_resources, run_reaper, run_token
 from farm import job_start as job_start_checks
 from farm import task_clone as task_clone_mod
 from farm.checks import redact
@@ -204,12 +204,18 @@ def _child_env(env_values: dict, venv: str | None = None) -> dict:
     return env
 
 
+# HZ-1124: a tenant job's own token for farmd's tenant listener, set by
+# farm.tenant_job from its task before the job starts. Memory only: never in
+# a command's env. None for an internal job.
+RUN_TOKEN: str | None = None
+
+
 def _notify_progress(run_id) -> None:
     """HZ-407: tells farmd this job's state or log moved; farmd builds the
     redacted view and forwards it. Empty body, 1 s timeout, errors ignored —
     the next nudge resends the whole view."""
     port = os.environ.get("FARM_PORT", "4100")
-    req = urllib.request.Request(f"http://127.0.0.1:{port}/jobs/{run_id}/progress", data=b"", method="POST")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/jobs/{run_id}/progress", data=b"", method="POST", **run_token.headers(RUN_TOKEN))
     try:
         urllib.request.urlopen(req, timeout=1).close()
     except Exception:

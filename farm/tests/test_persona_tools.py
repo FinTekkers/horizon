@@ -335,7 +335,7 @@ def test_a_bundle_step_keeps_exactly_the_bundle_tool_rules(hubs, projects, venvs
     task["item"]["personas"] = {"eng": PERSONA}
     task["project"] = ON
     step_agent.execute(task)
-    root = plan_bundle.BUNDLE_ROOT / "p-447"
+    root = plan_bundle.bundle_root() / "p-447"
     assert calls[0]["allowed_tools"] == f"Read(/{root}/**)"
     assert calls[0]["disallowed_tools"] == f"Read(/{workspaces.WORKSPACES_DIR}/**),{plan_bundle.DENIED_TOOLS}"
     assert "horizon-tools" not in calls[0]["allowed_tools"] + calls[0]["disallowed_tools"]
