@@ -125,6 +125,9 @@ os.environ["FARM_KNOWLEDGE_DIR"] = os.path.join(TEST_FARM_HOME, "knowledge")
 # HZ-1047: Muse's session logs default to ~/.local/share/muse/sessions, the
 # real ones; no test may read them.
 os.environ["FARM_MUSE_SESSIONS_DIR"] = os.path.join(TEST_FARM_HOME, "muse-sessions")
+# HZ-1126: tenant secrets default to /etc/horizon/tenant-secrets, the real
+# ones; no test may read them.
+os.environ["HORIZON_TENANT_SECRETS_ROOT"] = os.path.join(TEST_FARM_HOME, "tenant-secrets")
 if "HORIZON_URL" not in _E2E_KEEP:
     os.environ["HORIZON_URL"] = STUB_HORIZON_URL
 # config.py's own default (localhost:8080) is where the real whatsapp-mcp

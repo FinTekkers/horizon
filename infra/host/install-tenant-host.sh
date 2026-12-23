@@ -14,6 +14,9 @@
 #      left as it is when the installed copy already matches,
 #   5. creates /etc/horizon/tenant-tokens owned by the farm user, mode 0700 —
 #      the server writes each tenant's token there, 0600, as that user,
+#   5b. HZ-1126: creates /etc/horizon/tenant-secrets the same way — the
+#      server writes each tenant project's secrets under <id>/ there (it
+#      never makes this directory itself),
 #   6. HZ-772: creates /var/lib/horizon/tenant-jobs, root-owned, group the
 #      farm user's, mode 0711, and re-runs the helper for every existing
 #      hz-p<id> whose primary group is hz-tenants, so each gets its 2750
@@ -61,6 +64,7 @@ FARM_USER="${HORIZON_FARM_USER:-ubuntu}"
 FARM_PY="${HORIZON_FARM_PYTHON:-/opt/horizon/farm/.venv/bin/python}"
 LIBEXEC="${HORIZON_LIBEXEC:-/usr/local/libexec/horizon}"
 TOKEN_DIR=/etc/horizon/tenant-tokens
+SECRETS_DIR=/etc/horizon/tenant-secrets
 JOBS_ROOT="${HORIZON_TENANT_JOBS_ROOT:-/var/lib/horizon/tenant-jobs}"
 SUDOERS_DEST=/etc/sudoers.d/horizon-tenant
 NFT_DEST="${HORIZON_NFT_DEST:-/etc/horizon/tenant-firewall.nft}"
@@ -105,6 +109,7 @@ else
 fi
 
 install -d -o "$FARM_USER" -g "$FARM_USER" -m 0700 "$TOKEN_DIR"
+install -d -o "$FARM_USER" -g "$FARM_USER" -m 0700 "$SECRETS_DIR"
 
 # HZ-772: a run user can reach its own results dir here but list no other.
 install -d -o root -g "$FARM_USER" -m 0711 "$JOBS_ROOT"

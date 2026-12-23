@@ -2288,6 +2288,30 @@ db.exec(`
     BEGIN SELECT RAISE(ABORT, 'project_agent_turn is append-only'); END;
 `)
 
+// HZ-1126: who set, replaced or removed which of a tenant project's secrets
+// (tenantSecrets.js), and when. Never the value: the table has no column
+// for one. actor_user_id has no FK, so one member's account purge never
+// trips over a project another member keeps. Append-only like
+// project_agent_turn: every DELETE but an account purge's is refused.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS tenant_secret_event (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id    INTEGER NOT NULL REFERENCES project(id),
+    name          TEXT    NOT NULL,
+    action        TEXT    NOT NULL CHECK (action IN ('set','replace','remove')),
+    actor_user_id TEXT    NOT NULL,
+    actor         TEXT    NOT NULL,
+    at            TEXT    NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_tenant_secret_event_project
+    ON tenant_secret_event(project_id, id);
+  CREATE TRIGGER IF NOT EXISTS tenant_secret_event_no_update BEFORE UPDATE ON tenant_secret_event
+    BEGIN SELECT RAISE(ABORT, 'tenant_secret_event is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS tenant_secret_event_no_delete BEFORE DELETE ON tenant_secret_event
+    WHEN NOT EXISTS (SELECT 1 FROM purge_release WHERE item_id = 'project:' || OLD.project_id)
+    BEGIN SELECT RAISE(ABORT, 'tenant_secret_event is append-only'); END;
+`)
+
 // HZ-1057: a 'failed' outcome's stable cause code (farm/project_agent_inbox.py
 // CAUSES), so a reload still names the cause. Additive: rows stored before it
 // have none and show their text.

@@ -45,6 +45,7 @@ import * as auth from './auth.js'
 import * as access from './access.js'
 import * as agentControl from './agentControl.js'
 import { RUN_USER_RE, TOKEN_REF_RE } from './projectIsolation.js'
+import * as tenantSecrets from './tenantSecrets.js'
 import * as tenantTokens from './tenantTokens.js'
 import { checkTenantToken } from './tokenCheck.js'
 import * as billing from './billing.js'
@@ -6579,6 +6580,119 @@ export function buildApp({
       if (result.error) return reply.code(404).send(TENANT_REPO_GONE)
       broadcast()
       return { ok: true, repo, checks: tenantChecks(result.checks), targeted: result.targeted }
+    },
+  )
+
+  // ---- HZ-1126: a tenant member's own secrets for their project's runs ----
+  // `member:project` and tenant-only, as above. Listing returns names and
+  // times only (tenantSecrets.listSecrets never opens a value). A set,
+  // replace or remove needs a browser session plus the gate PIN on every
+  // call (setPinAuthorized: a verified 12h session alone is 401), checked
+  // before anything is read or written. A value is never logged, echoed or
+  // stored in the DB: tenant_secret_event records who, which name and when.
+  // Only the statuses a caller acts on are documented (the OpenAPI document
+  // has a size line); the 403, 404, 409 and 500 bodies are plain {error}.
+  const TENANT_SECRET_PARAMS = {
+    type: 'object',
+    required: ['id', 'name'],
+    properties: { id: { type: 'integer', minimum: 1 }, name: { type: 'string' } },
+  }
+  const recordSecretEvent = db.prepare(
+    'INSERT INTO tenant_secret_event (project_id, name, action, actor_user_id, actor) VALUES (?, ?, ?, ?, ?)',
+  )
+  // After the PIN: the project, then the name. True when the handler may go
+  // on; otherwise the reply is sent.
+  const tenantSecretTarget = (request, reply) => {
+    if (!isTenantProject(request.params.id)) {
+      reply.code(404).send(TENANT_NOT_FOUND)
+      return false
+    }
+    const { name } = request.params
+    if (!tenantSecrets.isValidName(name)) {
+      reply.code(400).send({ error: 'invalid_secret_name', message: 'A name is A-Z, 0-9 and _, starts with a letter, and is at most 64 characters' })
+      return false
+    }
+    if (tenantSecrets.isReservedName(name)) {
+      reply.code(400).send({ error: 'reserved_secret_name', message: `${name} is set by the farm and cannot be a project secret` })
+      return false
+    }
+    return true
+  }
+
+  fastify.get(
+    '/api/tenant/projects/:id/secrets',
+    {
+      config: { scope: 'member:project' },
+      schema: {
+        params: { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } },
+        response: { 200: OK_OBJECT },
+      },
+    },
+    (request, reply) => {
+      if (!isTenantProject(request.params.id)) return reply.code(404).send(TENANT_NOT_FOUND)
+      return { secrets: tenantSecrets.listSecrets(request.params.id) }
+    },
+  )
+
+  fastify.put(
+    '/api/tenant/projects/:id/secrets/:name',
+    {
+      config: { scope: 'member:project' },
+      schema: {
+        security: HUMAN_GATE_SECURITY,
+        params: TENANT_SECRET_PARAMS,
+        body: {
+          type: 'object',
+          required: ['value'],
+          propertyNames: { enum: ['value'] },
+          properties: { value: { type: 'string', minLength: 1, maxLength: tenantSecrets.MAX_VALUE_BYTES } },
+        },
+        response: { 200: OK_OBJECT, 400: ERROR_OBJECT, 401: ERROR_OBJECT },
+      },
+    },
+    (request, reply) => {
+      if (!setPinAuthorized(request, reply)) return
+      if (!tenantSecretTarget(request, reply)) return
+      const { id: projectId, name } = request.params
+      const { value } = request.body
+      if (value.includes('\u0000') || Buffer.byteLength(value, 'utf8') > tenantSecrets.MAX_VALUE_BYTES) {
+        return reply.code(400).send({ error: 'invalid_secret_value', message: `A value is text of at most ${tenantSecrets.MAX_VALUE_BYTES} bytes` })
+      }
+      if (!tenantSecrets.hasSecret(projectId, name) && tenantSecrets.listSecrets(projectId).length >= tenantSecrets.MAX_SECRETS) {
+        return reply.code(409).send({ error: 'too_many_secrets', message: `A project holds at most ${tenantSecrets.MAX_SECRETS} secrets` })
+      }
+      let action
+      try {
+        action = tenantSecrets.writeSecret(projectId, name, value)
+      } catch (err) {
+        request.log.error({ projectId, name, reason: err.message }, 'tenant secret not written')
+        return reply.code(500).send({ error: 'secret_store_failed' })
+      }
+      recordSecretEvent.run(projectId, name, action, request.user.id, actorOf(request))
+      return { ok: true, name, action }
+    },
+  )
+
+  fastify.delete(
+    '/api/tenant/projects/:id/secrets/:name',
+    {
+      config: { scope: 'member:project' },
+      schema: { security: HUMAN_GATE_SECURITY, params: TENANT_SECRET_PARAMS, response: { 200: OK_OBJECT, 401: ERROR_OBJECT } },
+    },
+    (request, reply) => {
+      if (!setPinAuthorized(request, reply)) return
+      if (!tenantSecretTarget(request, reply)) return
+      const { id: projectId, name } = request.params
+      let removed
+      try {
+        removed = tenantSecrets.removeSecret(projectId, name)
+      } catch (err) {
+        request.log.error({ projectId, name, reason: err.message }, 'tenant secret not removed')
+        return reply.code(500).send({ error: 'secret_store_failed' })
+      }
+      if (!removed) return reply.code(404).send({ error: 'secret_not_found', message: `${name} is not set for this project` })
+      recordSecretEvent.run(projectId, name, 'remove', request.user.id, actorOf(request))
+      return { ok: true, name, action: 'remove' }
     },
   )
 

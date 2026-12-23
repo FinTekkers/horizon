@@ -216,6 +216,8 @@ const READ_CASES = {
   'GET /api/projects/:id/repos/webhooks': { expect: '404', url: `/api/projects/${A}/repos/webhooks`, owner: 200 },
   // HZ-697: not_a_tenant_project — ISO Alpha is the owner's internal project.
   'GET /api/tenant/projects/:id/repos/checks': { expect: '404', url: `/api/tenant/projects/${A}/repos/checks?repo=${encodeURIComponent(REPO_A)}`, owner: 404 },
+  // HZ-1126: names only; A is not a tenant project, so the owner's is a 404 too.
+  'GET /api/tenant/projects/:id/secrets': { expect: '404', url: `/api/tenant/projects/${A}/secrets`, owner: 404 },
   'GET /api/sync/status': { expect: '404', url: '/api/sync/status', owner: 200 },
   // member:*
   'GET /api/definitions/effective': { expect: '404', url: '/api/definitions/effective?project=ISO%20Alpha', owner: 200 },
@@ -411,6 +413,8 @@ const WRITE_CASES = {
   // HZ-697: not_a_tenant_project — ISO Alpha is the owner's internal project.
   'POST /api/tenant/projects/:id/repos': { expect: '404', url: `/api/tenant/projects/${A}/repos`, body: { repo: 'iso-org/new-app', token: `github_pat_${'i'.repeat(40)}` }, owner: 404 },
   'PUT /api/tenant/projects/:id/repos/checks': { expect: '404', url: `/api/tenant/projects/${A}/repos/checks`, body: { repo: REPO_A, test: 'npm test' }, owner: 404 },
+  'PUT /api/tenant/projects/:id/secrets/:name': { expect: '404', url: `/api/tenant/projects/${A}/secrets/ISO_KEY`, body: { value: 'iso-secret-value' }, owner: 404 },
+  'DELETE /api/tenant/projects/:id/secrets/:name': { expect: '404', url: `/api/tenant/projects/${A}/secrets/ISO_KEY`, owner: 404 },
   'PUT /api/projects/:id/repos/marks': { expect: '404', url: `/api/projects/${A}/repos/marks`, body: { repo: REPO_A, noDeploy: true }, owner: 200 },
   'PUT /api/projects/:id/step-providers/:stepIndex': { expect: '404', url: `/api/projects/${A}/step-providers/0`, body: { provider: 'default' }, owner: 200 },
   'PUT /api/projects/:id/runs-on': { expect: '404', url: `/api/projects/${A}/runs-on`, body: { changes: [{ target: 0, from: 'default', to: 'claude' }] }, owner: 200 },

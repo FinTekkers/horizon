@@ -752,6 +752,18 @@ Tested by `infra/host/test/horizon-provision-run-user.test.sh`. Rollback:
 `sudo rm /etc/sudoers.d/horizon-tenant`, then per tenant
 `sudo userdel -r hz-p<id>` and `sudo rm /etc/horizon/tenant-tokens/<id>`.
 
+### Tenant project secrets (HZ-1126)
+
+A tenant project's member stores named secrets for their project's runs
+(Admin → "Your project's secrets", `PUT`/`DELETE
+/api/tenant/projects/:id/secrets/:name`, PIN on every call). The server writes
+each to `/etc/horizon/tenant-secrets/<project id>/<NAME>`, mode `0600`, owned
+by `ubuntu`, and never to the database; farmd passes them to that project's
+runs only. The server makes only the `<project id>` directory, so **re-run
+`sudo bash infra/host/install-tenant-host.sh` after this deploy, before anyone
+sets a secret** — until then a set answers `500 secret_store_failed`. Rollback:
+revert; leftover files are inert (`sudo rm -rf /etc/horizon/tenant-secrets`).
+
 ### Tenant items run (HZ-758)
 
 farmd no longer refuses every tenant launch. Each tenant step runs as its

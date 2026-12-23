@@ -365,6 +365,19 @@ export async function saveTenantChecks() {
   throw new Error('Projects are not available in mock mode')
 }
 
+// HZ-1126: a member's own project secrets need the server.
+export async function listTenantSecrets() {
+  throw new Error('Projects are not available in mock mode')
+}
+
+export async function setTenantSecret() {
+  throw new Error('Projects are not available in mock mode')
+}
+
+export async function removeTenantSecret() {
+  throw new Error('Projects are not available in mock mode')
+}
+
 export async function listProjects() {
   return { projects: [] }
 }

@@ -63,6 +63,7 @@ from . import (
     check_record,
     check_slots,
     config,
+    credentials,
     dep_cache,
     live_farm,
     login_env,
@@ -280,14 +281,27 @@ SECRET_ASSIGNMENT = re.compile(
 
 def secret_values(env) -> dict:
     """The entries of `env` whose names mark them as secrets — what callers
-    that hold a whole environment pass to redact()."""
+    that hold a whole environment pass to redact(). HZ-1126: plus every
+    tenant secret, whatever its name (tenant_secret_values)."""
     return {
-        k: v
-        for k, v in env.items()
-        if isinstance(v, str)
-        and len(v) >= _CHECKS_SECRET_MIN_LEN
-        and _SECRET_NAME.search(str(k))
+        **{
+            k: v
+            for k, v in env.items()
+            if isinstance(v, str)
+            and len(v) >= _CHECKS_SECRET_MIN_LEN
+            and _SECRET_NAME.search(str(k))
+        },
+        **tenant_secret_values(env),
     }
+
+
+def tenant_secret_values(env) -> dict:
+    """The tenant project's own secrets in `env`: every name its
+    HORIZON_TENANT_SECRET_NAMES lists. Empty outside a tenant session."""
+    names = env.get(credentials.TENANT_SECRET_NAMES_VAR) if hasattr(env, "get") else None
+    if not isinstance(names, str) or not names:
+        return {}
+    return {name: env[name] for name in names.split(",") if isinstance(env.get(name), str) and env[name]}
 
 
 def redact(text: str, env) -> str:

@@ -59,6 +59,9 @@ const STORAGE_STATE_PATH = join(tmpdir(), `horizon-e2e-storage-state-${RUN_SUFFI
 // takes its locks under FARM_HOME — so the e2e server must never see the
 // farm's own (~/.horizon-farm when unset): set explicitly, never inherited.
 const FARM_HOME = join(tmpdir(), `horizon-e2e-farm-home-${RUN_SUFFIX}`)
+// HZ-1126: where the server writes tenant secrets — never /etc/horizon's real
+// ones. The server never makes this root; 72-tenant-secrets.spec.js does.
+const TENANT_SECRETS_ROOT = join(tmpdir(), `horizon-e2e-tenant-secrets-${RUN_SUFFIX}`)
 
 // Read by global-setup.js, which seeds fixtures directly into the DB and
 // waits for the server to come up before any test runs.
@@ -67,6 +70,7 @@ process.env.HORIZON_E2E_PORT = String(SERVER_PORT)
 process.env.HORIZON_E2E_STORAGE_STATE = STORAGE_STATE_PATH
 process.env.HORIZON_E2E_BASE_URL = BASE_URL
 process.env.HORIZON_E2E_FARM_HOME = FARM_HOME
+process.env.HORIZON_E2E_TENANT_SECRETS_ROOT = TENANT_SECRETS_ROOT
 // HZ-360: 34-queued-to-merge.spec.js starts and ends a deploy drain through
 // the real loopback-only /api/farm/deploy-drain routes, which need this.
 const FARM_SECRET = 'e2e-farm-secret'
@@ -169,6 +173,7 @@ export default defineConfig({
         GITHUB_WEBHOOK_SECRET: '',
         FARM_URL: '',
         FARM_HOME,
+        HORIZON_TENANT_SECRETS_ROOT: TENANT_SECRETS_ROOT,
         // …and must never message a real human (HZ-141). This suite drives demo
         // items onto gates by design, which is exactly what the gate notifier
         // reacts to, so an ambient WA_NOTIFY_ENABLED=1 on the host — which the

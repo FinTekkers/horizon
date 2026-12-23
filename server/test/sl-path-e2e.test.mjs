@@ -139,6 +139,7 @@ const config = await import('../src/config.js')
 const auth = await import('../src/auth.js')
 const { buildApp } = await import('../src/app.js')
 const { refreshReviewStatus, submitDiff } = await import('../src/backends/index.js')
+const { titleTestHooks } = await import('../src/trackerTitles.js')
 const { ACCEPT_GATE_INDEX, endIndex, stepKeyAt } = await import('../../domain/js/lifecycle.js')
 const { loginFixtureUser } = await import('./helpers/session.mjs')
 
@@ -201,10 +202,13 @@ test('the sl path on a scratch project: Task → diff submitted and accepted →
       assert.ok(Number.isSafeInteger(task) && task > 0, `a Task number, not ${task}`)
       assert.equal(row(id).task_id, String(task))
       assert.equal(toFarm('POST', '/api/farm/tasks').length, 1, 'one Task create through farmd')
+      // HZ-1066: filing then renames the Task to `<id>: <title>` off the
+      // filing path; wait for that rename rather than race it.
+      await titleTestHooks.settled()
       const tasks = await farmTasks()
       assert.deepEqual(
         tasks.map((x) => [x.number, x.title, x.state]),
-        [[task, 'Scratch sl change', 'open']],
+        [[task, `${id}: Scratch sl change`, 'open']],
       )
     })
 

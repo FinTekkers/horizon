@@ -1080,6 +1080,25 @@ export function saveTenantChecks(projectId, repo, { install, test, e2e, targeted
   )
 }
 
+// ---- a member's own project secrets (HZ-1126) ----
+
+// { secrets: [{ name, updatedAt }] } — names only: no route returns a value.
+export function listTenantSecrets(projectId) {
+  return getJson(`/tenant/projects/${encodeURIComponent(projectId)}/secrets`)
+}
+
+// Sets or replaces one secret. The value goes only in this request's body,
+// never in a URL or a log. The server needs the PIN on every call, so the PIN
+// dialog always opens. Resolves to { name, action }; rejects like gateAction.
+export function setTenantSecret(projectId, name, value) {
+  return gateAction(`/tenant/projects/${encodeURIComponent(projectId)}/secrets/${encodeURIComponent(name)}`, { value }, 'PUT')
+}
+
+// Removes one secret, with the PIN like a set.
+export function removeTenantSecret(projectId, name) {
+  return gateAction(`/tenant/projects/${encodeURIComponent(projectId)}/secrets/${encodeURIComponent(name)}`, undefined, 'DELETE')
+}
+
 // HZ-659: the projects the signed-in user belongs to (every project for the
 // owner).
 export function listProjects() {

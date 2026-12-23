@@ -16,6 +16,7 @@ import { NeedsAttention, attentionRows } from './admin/NeedsAttention'
 import { ProjectPage } from './admin/ProjectPage'
 import { NewProjectSection } from './admin/ProjectsSection'
 import TenantChecksSection from './admin/TenantChecksSection'
+import TenantSecretsSection from './admin/TenantSecretsSection'
 import { VerifyReportSection } from './admin/VerifyReportSection'
 import { useRepoWebhooks } from './admin/useRepoWebhooks'
 import { envMs } from '../../../domain/js/envMs.js'
@@ -196,6 +197,7 @@ export default function AdminPage({
           {section === 'github' && <GitHubSection sync={sync} tokenPages={projects.find((p) => p.tokenPages)?.tokenPages ?? null} />}
           {section === 'account' && <AccountSection />}
           {section === 'checks' && <TenantChecksSection project={activeProject} />}
+          {section === 'secrets' && <TenantSecretsSection project={activeProject} />}
         </main>
       </div>
     </div>

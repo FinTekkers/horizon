@@ -55,6 +55,14 @@ export const ADMIN_SECTIONS = [
     label: "Your project's check commands",
     keywords: ['check commands', 'install', 'test', 'e2e', 'repository', 'repo'],
   },
+  // HZ-1126: a member's own project secrets, write-only.
+  {
+    key: 'secrets',
+    memberOnly: true,
+    group: 'Projects',
+    label: "Your project's secrets",
+    keywords: ['secret', 'api key', 'environment', 'env', 'variable', 'credential'],
+  },
   {
     key: 'deploys',
     ownerOnly: true,

@@ -64,6 +64,9 @@
 //   HORIZON_TENANT_TOKEN_ROOT  where a tenant's own token file is written (HZ-697; default
 //                          /etc/horizon/tenant-tokens). Tests only: the stored file: ref
 //                          always names the default path
+//   HORIZON_TENANT_SECRETS_ROOT  where a tenant project's own secrets are written, one
+//                          0600 file per name under <project id>/ (HZ-1126; default
+//                          /etc/horizon/tenant-secrets). Tests only
 //   HORIZON_SL_REPO_URL_TEMPLATE   an sl repo's web link (HO-879), with {repo} for the repo
 //                          name. Unset ⇒ an sl repo shows as plain text, never a guessed link
 //   HORIZON_SL_ISSUE_URL_TEMPLATE  an sl item's web link, with {repo} and {n} (the item's
@@ -466,3 +469,8 @@ export const SCREENSHOT_LOGIN_KEY = process.env.SCREENSHOT_LOGIN_KEY || ''
 // mode 0600. The stored `file:` ref always names /etc/horizon/tenant-tokens;
 // only tests point this elsewhere, so no test touches /etc/horizon.
 export const TENANT_TOKEN_ROOT = process.env.HORIZON_TENANT_TOKEN_ROOT || '/etc/horizon/tenant-tokens'
+
+// HZ-1126: the directory tenant secrets live under (tenantSecrets.js). The
+// farm reads the same default (farm/credentials.py TENANT_SECRETS_DIR); only
+// tests point this elsewhere, so no test touches /etc/horizon.
+export const TENANT_SECRETS_ROOT = process.env.HORIZON_TENANT_SECRETS_ROOT || '/etc/horizon/tenant-secrets'

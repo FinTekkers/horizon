@@ -241,8 +241,8 @@ test.each([
 
 // ---- HZ-660 metric 5: a member's Admin page renders none of the owner-only sections ----
 
-// HZ-703: Account, and the member's own project check commands.
-const MEMBER_SECTIONS = ["Your project's check commands", 'Your PIN and API tokens']
+// HZ-703: Account, and the member's own project check commands. HZ-1126: and secrets.
+const MEMBER_SECTIONS = ["Your project's check commands", "Your project's secrets", 'Your PIN and API tokens']
 const OWNER_ENTRIES = [
   'Needs attention',
   'Fintekkers',
