@@ -9,6 +9,13 @@ checks, a git error) means no sha is reported, which only means the next
 Accept runs its pre-merge checks. A file a check leaves on disk is never
 pushed, so it does not stop the sha being named.
 
+HZ-1129: the throwaway index starts as a copy of the real one, so `add -A`
+reuses its file stats instead of re-hashing every tracked file (seconds on a
+large repo under load). With no usable copy it starts from `read-tree HEAD`.
+The real index is only ever read. An ignored file that is staged but not
+committed (or committed but `git rm --cached`) can make the copy's tree differ
+from HEAD's; that only means no sha is named, never a wrong one.
+
 The two report keys are read by the server's orchestrator.js
 (store.js CHECKS_PASSED_SHA_KEY / CHECKS_FINISHED_AT_KEY), which records them
 in its check_pass table. Nothing here ever raises: a record is best-effort
@@ -39,14 +46,39 @@ def _git(ws: Path, *args: str, env: dict | None = None, timeout: float = SNAPSHO
     return vcs_git.check_record_git(ws, *args, env=env, timeout=timeout)
 
 
+def _seed_index(ws: Path, dest: Path, deadline: float) -> bool:
+    """Copy the real index to `dest`; False when there is none or it can't be
+    read. Only reads the real index (no write, no index.lock). A timeout
+    propagates."""
+    try:
+        out = _git(ws, "rev-parse", "--git-path", "index", timeout=deadline - time.monotonic())
+        real = ws / out  # relative to ws, or absolute for a linked worktree
+        if not out or not real.is_file():
+            return False
+        # copy2 keeps the mtime, which git's racy-entry check compares against.
+        shutil.copy2(real, dest)
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
 def _snapshot(ws: Path, deadline: float) -> str | None:
     tmpdir = None
     try:
-        # A path that does not exist yet: git refuses an empty index file.
         tmpdir = tempfile.mkdtemp(prefix="horizon-check-snapshot-")
-        env = {"GIT_INDEX_FILE": str(Path(tmpdir) / "index")}
-        _git(ws, "read-tree", "HEAD", env=env, timeout=deadline - time.monotonic())
-        _git(ws, "add", "-A", env=env, timeout=deadline - time.monotonic())
+        index = Path(tmpdir) / "index"
+        env = {"GIT_INDEX_FILE": str(index)}
+        seeded = _seed_index(ws, index, deadline)
+        if seeded:
+            try:
+                _git(ws, "add", "-A", env=env, timeout=deadline - time.monotonic())
+            except RuntimeError:  # e.g. a corrupt copy: start again from HEAD
+                seeded = False
+        if not seeded:
+            # A path that does not exist yet: git refuses an empty index file.
+            index.unlink(missing_ok=True)
+            _git(ws, "read-tree", "HEAD", env=env, timeout=deadline - time.monotonic())
+            _git(ws, "add", "-A", env=env, timeout=deadline - time.monotonic())
         return _git(ws, "write-tree", env=env, timeout=deadline - time.monotonic()) or None
     finally:
         if tmpdir:
@@ -55,7 +87,8 @@ def _snapshot(ws: Path, deadline: float) -> str | None:
 
 def snapshot_tree(ws: Path, log=print) -> str | None:
     """The tree id of the working tree as `git add -A` would commit it, or
-    None. Built in a temp index; the real index is never written."""
+    None. Built in a temp index seeded from a copy of the real one; the real
+    index is never written."""
     try:
         return _snapshot(ws, time.monotonic() + SNAPSHOT_TIMEOUT_S)
     except Exception as exc:  # best-effort — never blocks the checks
