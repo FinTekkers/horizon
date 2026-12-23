@@ -31,7 +31,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from domain.py import reasons, run_plan, steps
-from farm import config, credentials, farmd, task_job, tenant_job, tenant_launch, workspaces
+from farm import config, credentials, farmd, run_token, task_job, tenant_job, tenant_launch, workspaces
 from farm.config import LOGS_DIR, QUEUE_DIR, STATE_DIR
 
 client = TestClient(farmd.app)
@@ -120,6 +120,7 @@ def host(tmp_path, monkeypatch, fake_tmux):
     monkeypatch.setattr(farmd, "_notify_started", lambda run_id: True)
     monkeypatch.setattr(farmd, "launch_job", lambda task: pytest.fail("a tenant job never runs as the farm user"))
     monkeypatch.setattr(task_job, "_notify_progress", lambda run_id: None)
+    monkeypatch.setattr(task_job, "RUN_TOKEN", None)
     saved = dict(farmd.state)
     farmd.state.update(status="running", project={"id": 1, "name": "Horizon"})
     for sub in ("runs/active", "jobs/active"):
@@ -243,7 +244,10 @@ def journey(host, entry, git_spy, monkeypatch, capsys):
         words = shlex.split(queued["call"][-1])
         tenant_launch.main(words[words.index("--spool"):])
         env = queued["payload"]["env"]
+        token_file = farmd._run_token_dir() / f"77201{run_token.SUFFIX}"
+        token_live = token_file.exists()
         rc = run_as_run_user(monkeypatch, entry, queued["payload"])
+        held_token = task_job.RUN_TOKEN
         claimed_path = QUEUE_DIR / "jobs" / "active" / "77201.json"
         claimed = json.loads(claimed_path.read_text())
         view = farmd._job_view("77201", claimed)
@@ -258,6 +262,7 @@ def journey(host, entry, git_spy, monkeypatch, capsys):
             log_res=log_res, forwarded=forwarded, out=out, claimed_path=claimed_path,
             state_path=host.jobs / "7" / "AC-77.json", log_path=host.jobs / "7" / "farm-job-ac-77.log",
             decoys=(decoy_state, decoy_log), tmux_calls=list(host.fake_tmux.calls),
+            token_live=token_live, held_token=held_token, token_file=token_file,
         )
     finally:
         decoy_state.unlink(missing_ok=True)
@@ -435,6 +440,40 @@ def test_a_runner_side_failure_ends_the_job_refused_with_zero_commands(host, ent
             assert secret not in text
     for env in git_spy.envs:
         assert SHARED_TOKEN not in env.values() and FARM_SECRET not in env.values(), "nothing ran with the farm user's env"
+
+
+# ---- HZ-1124: a tenant job's farmd token ----
+
+
+def test_a_tenant_jobs_token_rides_only_in_the_spool_and_ends_with_the_job(journey):
+    j = journey
+    token = j.queued["payload"]["job"][run_token.TASK_KEY]
+    assert j.token_live, "farmd held the token's hash while the job ran"
+    assert j.held_token == token, "the runner holds it in memory"
+    assert run_token.TASK_KEY not in j.claimed
+    assert token not in json.dumps(j.claimed) + json.dumps(j.started[0]["kwargs"], default=str)
+    assert token not in j.log_path.read_text() + j.out.out + j.out.err
+    assert token not in json.dumps(j.tmux_calls) + json.dumps(j.sudo) + json.dumps(entry_env(j)), "no argv, tmux line or env"
+    assert not j.token_file.exists(), "the reaper ended the token with the job"
+
+
+def entry_env(j) -> dict:
+    return j.queued["payload"]["env"]
+
+
+def test_a_tenant_jobs_progress_nudge_sends_its_token(monkeypatch):
+    sent = []
+
+    class _Res:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(task_job.urllib.request, "urlopen", lambda req, timeout: sent.append(dict(req.header_items())) or _Res())
+    monkeypatch.setattr(task_job, "RUN_TOKEN", None)
+    task_job._notify_progress(1)
+    monkeypatch.setattr(task_job, "RUN_TOKEN", "job-token-hz1124")
+    task_job._notify_progress(1)
+    assert [h.get(run_token.HEADER.capitalize()) for h in sent] == [None, "job-token-hz1124"]
 
 
 # ---- guardrail 2: tenant-entry runs a job only for its own project's results dir ----

@@ -30,7 +30,7 @@ import tempfile
 from pathlib import Path
 
 from domain.py import run_plan
-from farm import config, job_env, job_start, login_env, task_job, workspaces
+from farm import config, job_env, job_start, login_env, run_token, task_job, workspaces
 
 
 class Refused(Exception):
@@ -137,6 +137,9 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(task, dict) or not task.get("results_dir") or not task.get("run_id"):
         print("tenant_job: refused: the task names no results_dir or run_id", flush=True)
         return 2
+    # HZ-1124: the job's farmd token leaves the task file before its clone,
+    # or any of its commands, runs; the runner holds it in memory only.
+    task_job.RUN_TOKEN = run_token.take(task, task_path)
     try:
         prepared = prepare(task)
     except Refused as exc:

@@ -4,25 +4,34 @@ FARM_DESIGN_BACKEND, Meta Studio or Claude Design; every agent call in it —
 the first, the re-prompt, a stale resume, a model fallback and the handoff —
 stays tool-less; a provider that cannot enforce that (Muse) is refused before
 it runs. A project not plainly internal is a tenant's (fail closed). Internal
-rounds are unchanged."""
+rounds are unchanged.
+
+HZ-1124: farmd stores a tenant page only for the run whose own token
+(X-Horizon-Run-Token) comes with it, on top of the loopback check. The token
+rides only in the tenant spool's task; the step pops it before anything else
+runs and it reaches no prompt, env, log, artifact or task file."""
 
 import asyncio
 import dataclasses
+import io
 import json
+import os
 import subprocess
 import sys
 import time
 import types
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from domain.py import providers as domain_providers
-from farm import agent_runner, credentials, design_backend, design_canvas, farmd, handoff, step_agent, visual_page
+from farm import agent_runner, credentials, design_backend, design_canvas, farmd, handoff, run_token, step_agent, visual_page
 from farm.providers import claude as claude_provider
 from farm.providers import muse as muse_provider
 from farm.providers.base import AgentError, AgentExhaustedError, AgentModelUnavailableError
 from farm.tests.test_design_substep import _task
+from farm.tests.test_tenant_job import load_tenant_entry
 
 TENANT = {"id": 4, "name": "Parvati Real Estate", "isolation": "tenant"}
 TENANT_RUN = 11190
@@ -59,6 +68,15 @@ def env(tmp_path, monkeypatch):
 
 loopback = TestClient(farmd.app, client=("127.0.0.1", 50000))
 remote = TestClient(farmd.app, client=("203.0.113.9", 50000))
+tenant_loopback = TestClient(farmd.tenant_app, client=("127.0.0.1", 50000))
+tenant_remote = TestClient(farmd.tenant_app, client=("203.0.113.9", 50000))
+REQUIRED = {"error": "run token required"}
+MISMATCH = {"error": "run token does not match this run"}
+
+
+def _auth(token=None) -> dict:
+    """The X-Horizon-Run-Token header of `token`, by default the step's own."""
+    return {run_token.HEADER: token or step_agent._RUN_TOKEN}
 
 
 @pytest.fixture
@@ -86,9 +104,14 @@ def published(monkeypatch, active_tenant_run):
 
     monkeypatch.setattr(visual_page, "publish", fake)
     route = lambda url: url.removeprefix(step_agent.FARMD)  # noqa: E731
-    monkeypatch.setattr(step_agent.httpx, "get", lambda url, timeout: loopback.get(route(url)))
-    monkeypatch.setattr(step_agent.httpx, "post", lambda url, json, timeout: loopback.post(route(url), json=json))
-    return calls
+    monkeypatch.setattr(step_agent.httpx, "get", lambda url, timeout, headers=None: loopback.get(route(url), headers=headers))
+    monkeypatch.setattr(step_agent.httpx, "post", lambda url, json, timeout, headers=None: loopback.post(route(url), json=json, headers=headers))
+    # HZ-1124: the run's own token, as main() holds it.
+    monkeypatch.setattr(step_agent, "_RUN_TOKEN", run_token.mint(TENANT_RUN, farmd._run_token_dir()))
+    try:
+        yield calls
+    finally:
+        run_token.discard(TENANT_RUN, farmd._run_token_dir())
 
 
 @pytest.fixture
@@ -510,12 +533,16 @@ def test_only_isolation_internal_is_internal():
 
 
 def test_farmd_stores_a_tenant_page_only_for_its_active_design_run(published):
-    ok = loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()})
+    ok = loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()}, headers=_auth())
     assert ok.status_code == 200, ok.text
     assert ok.json() == {"design_page": {"round": 1}}
     assert published == [("HO-9", _page(), visual_page.DESIGN_SLOT)]
-    assert remote.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()}).status_code == 403
-    assert loopback.post(f"/internal/design-pages/{TENANT_RUN + 1}", json={"html": _page()}).status_code == 404
+    assert remote.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()}, headers=_auth()).status_code == 403
+    idle = run_token.mint(TENANT_RUN + 1, farmd._run_token_dir())
+    try:
+        assert loopback.post(f"/internal/design-pages/{TENANT_RUN + 1}", json={"html": _page()}, headers=_auth(idle)).status_code == 404
+    finally:
+        run_token.discard(TENANT_RUN + 1, farmd._run_token_dir())
     assert len(published) == 1
 
 
@@ -527,13 +554,15 @@ def test_farmd_refuses_an_internal_or_non_design_run(change, published, active_t
     else:
         task["substep"]["output"] = "spec"
     active_tenant_run.write_text(json.dumps(task))
-    res = loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()})
+    res = loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()}, headers=_auth())
     assert (res.status_code, res.json()) == (404, {"error": "no active tenant design run"})
     assert published == []
 
 
 def test_farmd_checks_the_tenant_page_again_and_names_a_capture_failure(monkeypatch, agent, published, no_other_tool):
-    bad = loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page('<script src="https://cdn.evil.test/a.js"></script>')})
+    bad = loopback.post(
+        f"/internal/design-pages/{TENANT_RUN}", json={"html": _page('<script src="https://cdn.evil.test/a.js"></script>')}, headers=_auth()
+    )
     assert bad.status_code == 422
     assert "external URL (cdn.evil.test)" in bad.json()["error"]
     assert published == []
@@ -545,3 +574,130 @@ def test_farmd_checks_the_tenant_page_again_and_names_a_capture_failure(monkeypa
     agent[0].append(_page_reply())
     with pytest.raises(AgentError, match="could not be captured: the capture worker could not start"):
         step_agent._execute_design(_tenant_task())
+
+
+# ---- HZ-1124: only the run's own token stores its page ----
+
+OTHER_RUN = 11197
+FINISHED_RUN = 11198
+SENTINEL = "run-token-sentinel-hz1124-77"
+
+
+def test_on_the_tenant_listener_only_the_runs_own_token_stores_its_page(published):
+    other = run_token.mint(OTHER_RUN, farmd._run_token_dir())
+    try:
+        for client in (tenant_loopback, loopback):
+            res = client.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()})
+            assert (res.status_code, res.json()) == (401, REQUIRED)
+            res = client.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()}, headers=_auth(other))
+            assert (res.status_code, res.json()) == (401, MISMATCH)
+        assert published == [], "nothing is stored without the run's own token"
+        ok = tenant_loopback.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()}, headers=_auth())
+        assert ok.status_code == 200, ok.text
+        assert published == [("HO-9", _page(), visual_page.DESIGN_SLOT)]
+    finally:
+        run_token.discard(OTHER_RUN, farmd._run_token_dir())
+
+
+def test_the_loopback_check_stays_first_with_a_valid_token(published):
+    for client in (remote, tenant_remote):
+        res = client.post(f"/internal/design-pages/{TENANT_RUN}", json={"html": _page()}, headers=_auth())
+        assert (res.status_code, res.json()) == (403, {"error": "loopback only"})
+    assert published == []
+
+
+def test_a_finished_runs_token_is_refused(published, monkeypatch):
+    claimed = farmd.QUEUE_DIR / "runs" / "active" / f"{FINISHED_RUN}.json"
+    claimed.write_text(json.dumps({**_tenant_task(), "run_id": FINISHED_RUN}))
+    monkeypatch.setattr(farmd, "_result_spools", lambda run_id: False)
+    monkeypatch.setattr(farmd, "_forward_result", lambda body: 200)
+    token = run_token.mint(FINISHED_RUN, farmd._run_token_dir())
+    try:
+        # The run's normal end: its result, delivered.
+        done = tenant_loopback.post("/internal/steps/result", json={"run_id": FINISHED_RUN, "ok": True}, headers=_auth(token))
+        assert done.status_code == 200, done.text
+        assert not (farmd._run_token_dir() / f"{FINISHED_RUN}{run_token.SUFFIX}").exists()
+        for run_id in (FINISHED_RUN, TENANT_RUN):
+            for client in (tenant_loopback, loopback):
+                res = client.post(f"/internal/design-pages/{run_id}", json={"html": _page()}, headers=_auth(token))
+                assert (res.status_code, res.json()) == (401, REQUIRED)
+        assert published == []
+    finally:
+        claimed.unlink(missing_ok=True)
+        run_token.discard(FINISHED_RUN, farmd._run_token_dir())
+
+
+def test_a_refused_token_is_never_echoed_or_logged(published, capsys):
+    for client, path in ((tenant_loopback, f"/internal/design-pages/{TENANT_RUN}"), (loopback, f"/internal/design-pages/{TENANT_RUN}"), (tenant_loopback, "/internal/steps/checks")):
+        res = client.post(path, json={"html": _page(), "run_id": TENANT_RUN}, headers=_auth(SENTINEL))
+        assert res.status_code == 401
+        assert SENTINEL not in res.text + str(res.headers)
+    out = capsys.readouterr()
+    assert SENTINEL not in out.out + out.err
+    assert published == []
+
+
+def test_the_spooled_token_reaches_farmd_from_a_real_step_and_nowhere_else(tmp_path, monkeypatch, published, no_other_tool, active_tenant_run, capsys):
+    """R1 and R2: farmd mints the token into the spool, tenant-entry hands it
+    over on stdin, step_agent.main() pops it and posts it with the page to the
+    tenant listener, which stores the page. The sentinel token is found in no
+    prompt, agent call, env, log, task file, artifact or result."""
+    monkeypatch.setattr(run_token, "secrets", types.SimpleNamespace(token_urlsafe=lambda n: SENTINEL))
+    monkeypatch.setattr(step_agent, "_RUN_TOKEN", None)
+    monkeypatch.setenv("HZ1124_GITHUB_TOKEN", "gh-token-hz1124")
+    monkeypatch.setattr(farmd, "_run_user_home", lambda user: str(tmp_path / "home" / user))
+    forwarded = []
+    monkeypatch.setattr(farmd, "_result_spools", lambda run_id: False)
+    monkeypatch.setattr(farmd, "_forward_result", lambda body: forwarded.append(body) or 200)
+    sent = []
+    route = lambda url: url.removeprefix(step_agent.FARMD)  # noqa: E731
+
+    def post(url, json, timeout, headers=None):
+        sent.append((route(url), headers))
+        return tenant_loopback.post(route(url), json=json, headers=headers)
+
+    monkeypatch.setattr(step_agent.httpx, "get", lambda url, timeout, headers=None: tenant_loopback.get(route(url), headers=headers))
+    monkeypatch.setattr(step_agent.httpx, "post", post)
+
+    task = _tenant_task({**TENANT, "githubTokenRef": "$HZ1124_GITHUB_TOKEN", "runUser": "hz-p4"})
+    spool = farmd._tenant_spool(task)
+    payload = json.loads(spool.read_text())
+    spool.unlink()
+    assert payload["task"][run_token.TASK_KEY] == SENTINEL
+    stored = (farmd._run_token_dir() / f"{TENANT_RUN}{run_token.SUFFIX}").read_text()
+    assert stored == run_token.digest(SENTINEL) and SENTINEL not in stored
+
+    entry = load_tenant_entry()
+    execs = []
+    monkeypatch.setenv("SUDO_UID", str(os.getuid() + 1))
+    monkeypatch.setattr(entry.os, "execve", lambda path, argv, env: execs.append((argv, env)))
+    entry.main(io.StringIO(json.dumps(payload)))
+    [(argv, env)] = execs
+    task_file = Path(argv[-1])
+
+    calls = []
+
+    def agent(prompt, **kwargs):
+        calls.append({"prompt": prompt, "kwargs": repr(kwargs), "environ": repr(dict(os.environ)), "task_file": task_file.read_text()})
+        return {"result": _page_reply(), "session_id": "s", "provider": "claude", "model": "m", "command_id": None}
+
+    monkeypatch.setattr(step_agent, "run_agent", agent)
+    monkeypatch.setattr(sys, "argv", ["step_agent", "--task", str(task_file)])
+    assert step_agent.main() == 0
+
+    assert published == [("HO-9", _page(), visual_page.DESIGN_SLOT)], "the run's own token stored the page"
+    assert (f"/internal/design-pages/{TENANT_RUN}", {run_token.HEADER: SENTINEL}) in sent
+    assert [body["ok"] for body in forwarded] == [True]
+    assert not (farmd._run_token_dir() / f"{TENANT_RUN}{run_token.SUFFIX}").exists(), "the delivered result ended the token"
+    out = capsys.readouterr()
+    channels = {
+        "the session env": json.dumps(env),
+        "the tenant-entry argv": json.dumps(argv),
+        "farmd's claimed task file": active_tenant_run.read_text(),
+        "the agent call": json.dumps(calls),
+        "the forwarded result (artifacts, summary, issue text)": json.dumps(forwarded),
+        "the step and farmd logs": out.out + out.err,
+    }
+    assert calls, "the agent ran"
+    for name, text in channels.items():
+        assert SENTINEL not in text, f"the run token reached {name}"

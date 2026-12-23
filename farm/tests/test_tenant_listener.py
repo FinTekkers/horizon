@@ -16,7 +16,11 @@ HORIZON_URL a dead port): a step_agent result posted with a tenant session's
 env lands on the tenant port and is spooled; /steps/run and /steps/cancel
 there are 404 and change nothing; SIGTERM closes both ports and exits 0; and a
 tenant port that will not bind leaves farmd serving its own port, reporting
-tenantListener false."""
+tenantListener false.
+
+HZ-1124: every path on the tenant app needs a live tenant run's own token
+(X-Horizon-Run-Token); without one it is 401 before any handler runs, and
+the token is neither echoed nor logged. A delivered result ends the token."""
 
 import json
 import os
@@ -34,7 +38,7 @@ from fastapi.testclient import TestClient
 
 from domain.py import steps
 from farm import config as farm_config
-from farm import credentials, farmd
+from farm import credentials, farmd, run_token
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NFT_FILE = REPO_ROOT / "infra" / "host" / "tenant-firewall.nft"
@@ -49,6 +53,20 @@ TENANT_ROUTES = {
     ("GET", "/design-pages/{item_id}/{name}"),
     ("POST", "/internal/design-pages/{run_id}"),
 }
+
+
+LIVE_RUN = 11241
+REFUSED = {"error": "run token required"}
+
+
+@pytest.fixture
+def auth():
+    """X-Horizon-Run-Token headers of a live tenant run's token."""
+    token = run_token.mint(LIVE_RUN, farmd._run_token_dir())
+    try:
+        yield {run_token.HEADER: token}
+    finally:
+        run_token.discard(LIVE_RUN, farmd._run_token_dir())
 
 
 def _routes(fastapi_app) -> dict:
@@ -73,8 +91,8 @@ def test_the_tenant_app_serves_exactly_the_step_routes_through_farmds_own_handle
         assert main[key] is endpoint, f"{key} is not farmd's own handler"
 
 
-def test_each_step_route_reaches_its_handler():
-    client = TestClient(farmd.tenant_app)
+def test_each_step_route_reaches_its_handler(auth):
+    client = TestClient(farmd.tenant_app, headers=auth)
     res = client.post("/internal/steps/checks", json={})
     assert res.status_code == 200 and res.json() == {"ok": True}
     # Not a claimed run: farmd forwards it once, to the suite's dead server.
@@ -111,10 +129,40 @@ def test_each_step_route_reaches_its_handler():
         ("DELETE", "/internal/steps/result"),
     ],
 )
-def test_every_other_farmd_route_is_404_on_the_tenant_app(method, path):
-    res = TestClient(farmd.tenant_app).request(method, path)
+def test_every_other_farmd_route_is_404_on_the_tenant_app(method, path, auth):
+    res = TestClient(farmd.tenant_app, headers=auth).request(method, path)
     assert res.status_code == 404
     assert res.json() == CATCH_ALL
+
+
+# ---- HZ-1124: every path needs a live run's own token ----
+
+
+def _concrete(path: str) -> str:
+    return path.replace("{run_id}", str(LIVE_RUN)).replace("{item_id}", "HZ-1").replace("{name}", "index.html")
+
+
+SENTINEL = "not-a-run-token-sentinel-112401"
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    sorted((m, _concrete(p)) for m, p in TENANT_ROUTES) + [("POST", "/steps/run"), ("GET", "/openapi.json")],
+)
+@pytest.mark.parametrize("sent", ["none", "unknown", "ended"])
+def test_every_tenant_path_without_a_live_runs_token_is_401(method, path, sent, capsys):
+    loopback = TestClient(farmd.tenant_app, client=("127.0.0.1", 50000))
+    if sent == "ended":
+        token = run_token.mint(LIVE_RUN, farmd._run_token_dir())
+        run_token.discard(LIVE_RUN, farmd._run_token_dir())
+    else:
+        token = None if sent == "none" else SENTINEL
+    headers = {run_token.HEADER: token} if token else {}
+    res = loopback.request(method, path, headers=headers, json={"run_id": LIVE_RUN} if method == "POST" else None)
+    assert (res.status_code, res.json()) == (401, REFUSED)
+    if token:
+        out = capsys.readouterr()
+        assert token not in res.text + str(res.headers) + out.out + out.err
 
 
 def _called_farmd_paths() -> set[str]:
@@ -243,14 +291,15 @@ def _claim(f: Farmd, run_id: int) -> None:
     (active / f"{run_id}.json").write_text(json.dumps(task))
 
 
-def _post_result(env: dict, run_id: int) -> subprocess.CompletedProcess:
-    """step_agent's own post_result, in a process with `env` (one attempt):
-    prints the FARMD url it used. The tenant env's HOME hides a user-site
-    install, so httpx's own site dir rides on PYTHONPATH, as the farm venv
-    would give it."""
+def _post_result(env: dict, run_id: int, token: str | None = None) -> subprocess.CompletedProcess:
+    """step_agent's own post_result, in a process with `env` (one attempt)
+    holding `token` as main() would: prints the FARMD url it used. The tenant
+    env's HOME hides a user-site install, so httpx's own site dir rides on
+    PYTHONPATH, as the farm venv would give it."""
     script = (
         "from farm import step_agent\n"
         "step_agent.RESULT_POST_ATTEMPTS = 1\n"
+        f"step_agent._RUN_TOKEN = {token!r}\n"
         "print(step_agent.FARMD, flush=True)\n"
         f"step_agent.post_result({{'run_id': {run_id}, 'ok': True, 'summary': 'done'}})\n"
     )
@@ -284,22 +333,34 @@ def test_a_tenant_steps_result_lands_on_the_tenant_port_and_steps_routes_do_noth
     env = credentials.tenant_session_env(project, home=str(tmp_path / "hz-p5"), environ=source)
     assert env["FARM_PORT"] == str(tenant_port) != str(f.port)
 
-    done = _post_result(env, 812)
+    active = f.home / "queue" / "runs" / "active"
+    # HZ-1124: without the run's token the post is refused and nothing spooled.
+    assert _post_result(env, 812).returncode == 0
+    spooled = f.home / "state" / "results-outbox" / "812.json"
+    assert not spooled.exists()
+    token = run_token.mint(812, active)
+    done = _post_result(env, 812, token)
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip() == f"http://127.0.0.1:{tenant_port}"
-    spooled = f.home / "state" / "results-outbox" / "812.json"
     deadline = time.monotonic() + 10
     while not spooled.exists() and time.monotonic() < deadline:
         time.sleep(0.1)
     assert json.loads(spooled.read_text())["body"]["summary"] == "done"
+    # The delivered result was the run's last call: its token is over.
+    assert not (active / f"812{run_token.SUFFIX}").exists()
+    base = f"http://127.0.0.1:{tenant_port}"
+    assert httpx.post(f"{base}/internal/steps/checks", json={}, headers={run_token.HEADER: token}, timeout=5).status_code == 401
 
+    live = {run_token.HEADER: run_token.mint(813, active)}
     runs = f.home / "queue" / "runs"
     before = sorted(str(p.relative_to(runs)) for p in runs.rglob("*"))
-    base = f"http://127.0.0.1:{tenant_port}"
     task = {"run_id": 813, "attempt": 1, "item": {"id": "HZ-1"}, "step": {"index": FARM_STEP, "label": "x"}}
-    assert httpx.post(f"{base}/steps/run", json=task, timeout=5).status_code == 404
-    assert httpx.post(f"{base}/steps/cancel", json={"run_id": 812}, timeout=5).status_code == 404
+    for headers in ({}, live):
+        status = 404 if headers else 401
+        assert httpx.post(f"{base}/steps/run", json=task, headers=headers, timeout=5).status_code == status
+        assert httpx.post(f"{base}/steps/cancel", json={"run_id": 812}, headers=headers, timeout=5).status_code == status
     assert sorted(str(p.relative_to(runs)) for p in runs.rglob("*")) == before
+    assert token not in f.log() and live[run_token.HEADER] not in f.log()
 
     assert f.terminate() == 0
     assert not _connects(f.port) and not _connects(tenant_port)

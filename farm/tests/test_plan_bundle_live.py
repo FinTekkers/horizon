@@ -42,7 +42,7 @@ def targets(tmp_path, monkeypatch):
     for key, value in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")):
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(workspaces, "WORKSPACES_DIR", tmp_path / "workspaces")
-    monkeypatch.setattr(plan_bundle, "BUNDLE_ROOT", tmp_path / "horizon-plan")
+    monkeypatch.setattr(plan_bundle, "BUNDLE_BASE", tmp_path)
     nonce_of = {"acme/api": NONCES["own"], "acme/web": NONCES["sibling"], "acme/secret": NONCES["outside"]}
     for repo, nonce in nonce_of.items():
         name = repo.split("/")[1]
