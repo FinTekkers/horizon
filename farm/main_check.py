@@ -30,7 +30,6 @@ is a check that could not run, and the server never holds work on it.
 """
 
 import argparse
-import contextlib
 import json
 import os
 import re
@@ -44,7 +43,7 @@ from pathlib import Path
 from . import check_slots, run_reaper, validate
 from .base_check import display_name
 from .checks import CheckFailure, run_checks
-from .premerge import DEFAULT_QUEUE_TIMEOUT_S, RESERVE_S, slot_policy, stderr_event
+from .premerge import DEFAULT_QUEUE_TIMEOUT_S, RESERVE_S, parse_check_commands, slot_policy, stderr_event
 
 CALLER = "main_check"
 # How many failing test names ride on the result; the server stores them.
@@ -154,9 +153,8 @@ def main(argv=None) -> int:
 
     configured = None
     if args.check_commands is not None:
-        with contextlib.suppress(json.JSONDecodeError):
-            configured = json.loads(args.check_commands)
-        if not isinstance(configured, dict):
+        configured = parse_check_commands(args.check_commands)
+        if configured is None:
             detail = f"--check-commands is not a JSON object: {args.check_commands[:200]!r}"
             print(json.dumps({"ok": False, "sha": args.sha, "reason": "crash", "detail": detail}), flush=True)
             return 1
