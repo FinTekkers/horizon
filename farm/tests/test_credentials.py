@@ -317,3 +317,24 @@ def test_tenant_forward_carries_the_default_provider_switch():
     """HZ-1023: without it, a tenant step would stay on claude while every
     other step runs the provider HORIZON_DEFAULT_PROVIDER names."""
     assert "HORIZON_DEFAULT_PROVIDER" in credentials.TENANT_FORWARD
+
+
+# ---- HZ-1125: a tenant step reaches farmd on the tenant listener only ----
+
+
+def test_a_tenant_sessions_farm_port_is_the_tenant_listener(monkeypatch):
+    from farm import config as farm_config
+
+    monkeypatch.setattr(farm_config, "FARM_TENANT_PORT", 4101)
+    project = {"id": 5, "isolation": "tenant", "githubTokenRef": "$GIFT_TOKEN", "runUser": "hz-p5"}
+    source = {"FARM_PORT": "4100", "GIFT_TOKEN": "gift-token-value", "PATH": "/usr/bin"}
+    env = credentials.tenant_session_env(project, home="/var/lib/hz-p5", environ=source)
+    assert env["FARM_PORT"] == "4101"
+    # Without a FARM_PORT in farmd's env, too: the name is always set.
+    del source["FARM_PORT"]
+    assert credentials.tenant_session_env(project, home="/var/lib/hz-p5", environ=source)["FARM_PORT"] == "4101"
+
+
+def test_an_internal_steps_farm_port_stays_farmds_own():
+    pairs = tmux_mgr.agent_env("farm-run-hz1125-1", {"FARM_PORT": "4100", "FARM_TENANT_PORT": "4101"})
+    assert pairs["FARM_PORT"] == "4100"

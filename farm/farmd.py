@@ -3,7 +3,8 @@
 Owns tmux sessions, workspaces and the task queue. Executes exactly one step
 when the Node orchestrator asks; never sequences anything itself. Runs under
 systemd (infra/host/horizon-farm.service; `./farm/run.sh fg` by hand) on port
-4100, its output in the journal.
+4100, its output in the journal. HZ-1125: a second listener on 4101 serves
+tenant steps the few routes they call (tenant_app, below).
 """
 
 import asyncio
@@ -2530,6 +2531,9 @@ def farm_status():
         "agent_replies": agent_reply_stats.read(),
         # HZ-1056: the agent's effective commit and whether it is the deployed one.
         "agent": _agent_status(),
+        # HZ-1125: whether the step-only tenant listener is bound; tenant
+        # steps cannot report a result while it is false.
+        "tenantListener": _tenant_listener["up"],
     }
 
 
@@ -4645,6 +4649,92 @@ async def steps_result(request: Request):
     return {"ok": True, "forwarded": status}
 
 
+# HZ-1125: a tenant step runs as an hz-p<id> run user, and the host firewall
+# (infra/host/tenant-firewall.nft) refuses that user every loopback port but
+# this listener's. It serves only the routes a step calls — the same
+# handlers as `app`, no copied logic (HZ-1119's two design-page routes are a
+# tenant design round's). Every other path, /steps/run,
+# /steps/cancel and the docs included, answers 404: those routes take calls
+# with no secret. A new step_agent or task_job call to farmd needs its route
+# here too (test_tenant_listener.py's drift guard fails until it has one).
+tenant_app = FastAPI(title="horizon-farmd-tenant", docs_url=None, redoc_url=None, openapi_url=None)
+tenant_app.add_api_route("/internal/steps/result", steps_result, methods=["POST"])
+tenant_app.add_api_route("/internal/steps/checks", steps_checks, methods=["POST"])
+tenant_app.add_api_route("/internal/rehearsal", internal_rehearsal, methods=["POST"])
+tenant_app.add_api_route("/jobs/{run_id}/progress", jobs_progress, methods=["POST"])
+tenant_app.add_api_route("/design-pages/{item_id}/{name}", design_page_file, methods=["GET"])
+tenant_app.add_api_route("/internal/design-pages/{run_id}", tenant_design_page, methods=["POST"])
+
+_ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+
+@tenant_app.api_route("/{path:path}", methods=_ALL_METHODS, include_in_schema=False)
+def tenant_not_found(path: str):
+    return JSONResponse({"error": "not found"}, status_code=404)
+
+
+# Set by _serve() while the tenant listener is bound; /farm/status reports it.
+_tenant_listener = {"up": False}
+
+
+async def _serve() -> None:
+    """Both listeners on one event loop: `app` on FARM_PORT and `tenant_app`
+    on FARM_TENANT_PORT, both on 127.0.0.1.
+
+    uvicorn's own signal capture is off for both servers. With two servers
+    each would swap in its handler, then re-raise the signal on exit, and
+    farmd would die by SIGTERM with its shutdown skipped. Here one handler
+    stops both, and farmd exits 0. A tenant port that will not bind is
+    logged and leaves farmd serving its own port (tenantListener: false); a
+    main port that will not bind ends farmd as before."""
+    import contextlib
+
+    import uvicorn
+
+    class _Server(uvicorn.Server):
+        @contextlib.contextmanager
+        def capture_signals(self):
+            yield
+
+    main = _Server(uvicorn.Config(app, host="127.0.0.1", port=FARM_PORT))
+    tenant = _Server(uvicorn.Config(tenant_app, host="127.0.0.1", port=farm_config.FARM_TENANT_PORT))
+
+    def _stop(sig, _frame):
+        for server in (main, tenant):
+            if server.should_exit and sig == signal.SIGINT:
+                server.force_exit = True
+            server.should_exit = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, _stop)
+
+    async def run_main():
+        try:
+            await main.serve()
+        finally:
+            tenant.should_exit = True
+
+    async def run_tenant():
+        async def mark_up():
+            while not tenant.started and not tenant.should_exit:
+                await asyncio.sleep(0.05)
+            _tenant_listener["up"] = tenant.started
+
+        watcher = asyncio.create_task(mark_up())
+        try:
+            await tenant.serve()
+        except SystemExit:
+            print(
+                f"farmd: ERROR tenant listener on 127.0.0.1:{farm_config.FARM_TENANT_PORT} failed to start",
+                flush=True,
+            )
+        finally:
+            _tenant_listener["up"] = False
+            watcher.cancel()
+
+    await asyncio.gather(run_main(), run_tenant())
+
+
 ensure_dirs()
 (QUEUE_DIR / "runs" / "active").mkdir(parents=True, exist_ok=True)
 (QUEUE_DIR / "jobs" / "active").mkdir(parents=True, exist_ok=True)
@@ -4686,6 +4776,4 @@ if farm_config.CLEANUP_INTERVAL_S > 0:
     threading.Thread(target=_cleanup_loop, name="farmd-cleanup", daemon=True).start()
 
 if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(app, host="127.0.0.1", port=FARM_PORT)
+    asyncio.run(_serve())

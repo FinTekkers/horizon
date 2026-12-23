@@ -94,6 +94,8 @@ STUB
 cat >"$STUBS/getent" <<'STUB'
 #!/usr/bin/env bash
 printf 'getent %s\n' "$*" >>"${LOG:?}"
+# HZ-1125: the installer checks the group groupadd (a stub) just made.
+[ "$1 ${2:-}" = "group hz-tenants" ] && { echo "hz-tenants:x:997:"; exit 0; }
 [ -n "${STUB_USER_EXISTS:-}" ] || exit 2
 echo "$2:x:998:997::${STUB_HOME:-${HORIZON_RUN_USER_HOME_ROOT:-/home}/$2}:${STUB_SHELL:-/usr/sbin/nologin}"
 STUB
@@ -131,6 +133,13 @@ expect "creates the hz-tenants group" logged "groupadd -f hz-tenants"
 expect "useradd: system nologin user, primary group hz-tenants, own home" \
   logged "useradd --system --create-home --home-dir $HOME_ROOT/hz-p42 --shell /usr/sbin/nologin --gid hz-tenants hz-p42"
 expect "useradd gets no supplementary group, no password, no other shell" not_logged '^useradd .*(-G|--groups|-p |--password|sudo|ubuntu|/bin/(ba)?sh)'
+# HZ-1125: a subgid range would let a --network=host container run as a gid
+# outside hz-tenants and so pass the tenant firewall. useradd gives a --system
+# user none, and nothing here adds one.
+expect "no subuid/subgid range: useradd is --system and adds none" not_logged '^useradd .*(--add-subids-for-system|-F )'
+expect "no subuid/subgid range: useradd is --system" logged "useradd --system "
+expect "no subuid/subgid range: the helper never names /etc/subuid, /etc/subgid or usermod's sub-id flags" \
+  bash -c '! grep -qE "subuid|subgid|add-sub[ug]ids|usermod" "$0"' "$HELPER"
 expect "the home is owned by the run user" logged "chown hz-p42:hz-tenants $HOME_ROOT/hz-p42"
 expect "the home is chmod 700" logged "chmod 700 $HOME_ROOT/hz-p42"
 expect "never touches sudoers, a password or another user" not_logged 'sudoers|^(visudo|usermod|passwd|chpasswd) '
@@ -240,12 +249,24 @@ fi
 
 # ---- install-tenant-host.sh ----
 
+# HZ-1125: the installer's tenant firewall step — logged, never real.
+cat >"$STUBS/nft" <<'STUB'
+#!/usr/bin/env bash
+printf 'nft %s\n' "$*" >>"${LOG:?}"
+STUB
+cat >"$STUBS/systemctl" <<'STUB'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >>"${LOG:?}"
+[ "$1" != is-enabled ]
+STUB
+chmod +x "$STUBS/nft" "$STUBS/systemctl"
 ENTRY="$HOST_DIR/tenant-entry"
 INSTALLED="$LIBEXEC/tenant-entry"
 # run_installer [VAR=value…] — the installer with the stubs and a $WORK libexec.
 run_installer() {
   : >"$LOG"
-  env PATH="$STUBS:$PATH" LOG="$LOG" HORIZON_LIBEXEC="$LIBEXEC" HORIZON_FARM_PYTHON="$WORK/python-httpx" "$@" \
+  env PATH="$STUBS:$PATH" LOG="$LOG" HORIZON_LIBEXEC="$LIBEXEC" HORIZON_FARM_PYTHON="$WORK/python-httpx" \
+    HORIZON_NFT_DEST="$WORK/tenant-firewall.nft" HORIZON_SYSTEMD_DIR="$WORK" "$@" \
     bash "$INSTALLER" >"$WORK/out" 2>&1
   STATUS=$?
 }

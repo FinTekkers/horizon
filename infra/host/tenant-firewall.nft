@@ -1,0 +1,41 @@
+#!/usr/sbin/nft -f
+# HZ-1125: tenant run users (hz-p<id>, members of hz-tenants) may not reach
+# any service on this box or its private network. Installed to
+# /etc/horizon/tenant-firewall.nft by install-tenant-host.sh and loaded at
+# boot by horizon-tenant-firewall.service.
+#
+# Only packets whose socket's gid is hz-tenants (horizon-provision-run-user
+# makes it every run user's primary group) jump to tenant_out; every other
+# packet, including those with no full socket, never sees a reject. The
+# output chain's policy stays accept.
+#
+# A tenant keeps: DNS through the stub resolver, farmd's step-only tenant
+# listener on 127.0.0.1:4101 (farm/config.py's FARM_TENANT_PORT), loopback
+# ports 32768 and above (its own tests' servers; no box service has a fixed
+# port there) and the public internet. It loses every other loopback port —
+# any address on `lo`, which includes the box's own private and public IPs —
+# the private ranges and the link-local metadata endpoint 169.254.169.254.
+#
+# The first two lines make a reload replace this table alone, atomically:
+# loading the file twice gives the same ruleset, and no other table is touched.
+table inet horizon_tenants {}
+delete table inet horizon_tenants
+
+table inet horizon_tenants {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta skgid "hz-tenants" jump tenant_out
+	}
+
+	chain tenant_out {
+		ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr 127.0.0.1 tcp dport 4101 accept
+		oifname "lo" meta l4proto { tcp, udp } th dport 32768-65535 accept
+		oifname "lo" meta l4proto tcp reject with tcp reset
+		oifname "lo" reject
+		ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta l4proto tcp reject with tcp reset
+		ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } reject
+		ip6 daddr { ::1, fc00::/7, fe80::/10 } meta l4proto tcp reject with tcp reset
+		ip6 daddr { ::1, fc00::/7, fe80::/10 } reject
+	}
+}

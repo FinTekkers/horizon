@@ -852,6 +852,75 @@ Rollback: revert the release (tenant jobs are refused again) and re-run
 `/var/lib/horizon/tenant-jobs` and `/home/hz-p*/.horizon-farm/task-clones`
 are harmless; remove them as root if wanted.
 
+### Tenant firewall (HZ-1125)
+
+Every process whose gid is `hz-tenants` (each `hz-p<id>` run user's primary
+group) is kept off the box's own services. `infra/host/tenant-firewall.nft`
+holds one nftables table, `inet horizon_tenants`. Its `output` chain keeps
+policy `accept` and only jumps tenant packets to `tenant_out`. No other table,
+chain or user is touched. A tenant keeps:
+
+- DNS through the stub resolver, `127.0.0.53:53`.
+- farmd's step-only **tenant listener**, `127.0.0.1:4101` (`FARM_TENANT_PORT`).
+  It serves only `/internal/steps/result`, `/internal/steps/checks`,
+  `/internal/rehearsal`, `POST /jobs/<run>/progress` and HZ-1119's
+  `GET /design-pages/<item>/<name>` and `POST /internal/design-pages/<run>`;
+  every other path is 404. A tenant session's `FARM_PORT` names it.
+- Loopback ports 32768 and above, for its own tests' servers.
+- The public internet.
+
+Everything else on `lo` is refused with a reset: 4100, 3001, the ledgers,
+price, valuation, the broker, Postgres. That includes the box's own private
+and public IPs, which route over `lo`. So are `10/8`, `172.16/12`,
+`192.168/16`, `169.254/16` (the metadata endpoint), `::1`, `fc00::/7` and
+`fe80::/10`. `horizon-tenant-firewall.service` loads the file at every boot,
+before the network. It has no `ExecStop`: stopping it leaves the table in place.
+
+**Order matters.** Install only after the release that adds the tenant
+listener is live, or tenant steps lose farmd:
+
+```bash
+curl -s http://127.0.0.1:4100/farm/status | jq .tenantListener   # true
+grep nameserver /etc/resolv.conf                                 # 127.0.0.53
+systemctl is-enabled nftables.service                            # disabled
+sudo bash infra/host/install-tenant-host.sh
+```
+
+The installer refuses while `nftables.service` is enabled with a config that
+starts `flush ruleset` (Ubuntu's stock one): that would wipe this table at its
+next start. It ends by running `verify-tenant-firewall.sh` as the
+lowest-numbered run user. Prove it as `hz-p5` and attach the output to the PR:
+
+```bash
+sudo HORIZON_PROBE_USER=hz-p5 bash infra/host/verify-tenant-firewall.sh
+# Deletes the table, restarts the unit, probes again (survives a reload):
+sudo HORIZON_PROBE_USER=hz-p5 bash infra/host/verify-tenant-firewall.sh --reload-proof
+```
+
+The probes only open and close TCP connections. They never send a byte to a
+ledger or any other service.
+
+Known gaps and behaviour changes:
+
+- A tenant's tests or screenshot `ready` URL on a **fixed port below 32768**
+  are refused. Use a free port (`bind(0)`), which is always 32768 or above.
+- The high ports are shared: `hz-p4` can reach `hz-p5`'s test servers, and any
+  farm-run process listening there.
+- The match is on the socket's gid. Run users are `useradd --system` and get
+  no `/etc/subuid`/`/etc/subgid` range, so a container cannot run as a gid
+  outside `hz-tenants`. Tenant jobs run on the host runner only, never in a
+  container.
+- A missing `hz-tenants` group, or anything that flushes the ruleset, leaves
+  tenants unrestricted. `verify-tenant-firewall.sh` reports the table missing.
+
+Rollback, firewall first:
+
+```bash
+sudo systemctl disable horizon-tenant-firewall.service
+sudo nft delete table inet horizon_tenants
+# only then, if needed, roll the code back (old code points tenants at 4100)
+```
+
 ## 2m. farmd under systemd (HZ-714)
 
 **Rollback warning first.** Once the new unit is installed, rolling back the
