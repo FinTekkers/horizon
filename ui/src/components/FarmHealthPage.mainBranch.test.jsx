@@ -26,9 +26,11 @@ const branch = (extra) => ({
   released: false,
   ...extra,
 })
+const COMMIT_URL = `https://git.example/FinTekkers/horizon/commit/${SHA}`
 const RED = branch({
   state: 'red',
   sha: SHA,
+  commitUrl: COMMIT_URL,
   failingTests: ['board.stale.test.js › hides items older than 30 days', 'farm/test_steps.py::test_steps_json_matches_schema'],
   failingCheck: 'npm test',
   checking: { sha: NEXT, startedAt: new Date(Date.now() - 4 * 60_000).toISOString() },
@@ -51,7 +53,7 @@ test('red, then green: the commit, the failing tests, the held count and Release
   const row = rowOf(card(), 'FinTekkers/horizon')
   expect(row.dataset.state).toBe('red')
   expect(within(row).getByText('Red')).toBeTruthy()
-  expect(within(row).getByRole('link', { name: '4c1e9a7' }).getAttribute('href')).toBe(`https://github.com/FinTekkers/horizon/commit/${SHA}`)
+  expect(within(row).getByRole('link', { name: '4c1e9a7' }).getAttribute('href')).toBe(COMMIT_URL)
   expect(within(row).getByText('board.stale.test.js › hides items older than 30 days')).toBeTruthy()
   expect(within(row).getByText('farm/test_steps.py::test_steps_json_matches_schema')).toBeTruthy()
   expect(row.querySelector('[data-label="Held"]').textContent).toBe('2')
@@ -65,7 +67,7 @@ test('red, then green: the commit, the failing tests, the held count and Release
   expect(onReleaseMainRepo).toHaveBeenCalledWith('FinTekkers/horizon')
   expect(rowOf(card(), 'FinTekkers/ledger-api').querySelector('button')).toBeNull()
 
-  rerender(ui({ ...data, state: 'green', reason: 'All good', mainBranches: [branch({}), LEDGER] }))
+  rerender(ui({ ...data, state: 'green', reason: 'All good', mainBranches: [branch({ commitUrl: `https://git.example/FinTekkers/horizon/commit/${NEXT}` }), LEDGER] }))
   expect(within(card()).getByText('2 green')).toBeTruthy()
   const green = rowOf(card(), 'FinTekkers/horizon')
   expect(green.dataset.state).toBe('green')

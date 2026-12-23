@@ -26,6 +26,8 @@
 import * as store from './store.js'
 import { runMainCheck } from './premerge.js'
 import { claimMainCheck, clearRunningMainChecks, finishMainCheck, hasMainCheck, mainRedOf, mainStateOf, supersedeMainCheck } from './mainChecks.js'
+import { DEFAULT_BACKEND } from './backends/names.js'
+import { repoLinks } from './links.js'
 import { MAIN_CHECK_ENABLED, MAIN_CHECK_TIMEOUT_MS, PREMERGE_QUEUE_TIMEOUT_MS } from './config.js'
 
 const SHA_RE = /^[0-9a-f]{40}$/
@@ -136,8 +138,14 @@ async function checkOne(repo, sha) {
   store.notifyChange()
 }
 
+// The web link to `sha` on a GitHub repo, built in links.js (HO-879), or null.
+const commitUrlOf = (repo, sha) => {
+  const { url } = repoLinks(DEFAULT_BACKEND, repo)
+  return url && sha ? `${url}/commit/${sha}` : null
+}
+
 // Farm health's Main branch rows: every connected GitHub repo, with how many
-// implement steps its red main holds.
+// implement steps its red main holds and the link to its checked commit.
 export function mainStates() {
   let repos = []
   try {
@@ -147,7 +155,7 @@ export function mainStates() {
   }
   return repos.map(({ repo }) => {
     const state = mainStateOf(repo)
-    return { ...state, held: state.state === 'red' ? store.mainHeldItemIds(repo).length : 0 }
+    return { ...state, commitUrl: commitUrlOf(repo, state.sha), held: state.state === 'red' ? store.mainHeldItemIds(repo).length : 0 }
   })
 }
 

@@ -231,6 +231,10 @@ test('GET /api/main-health: 401 signed out; lists only red repos; hides repos of
   const x = ownerView.repos.find((r) => r.repo === X)
   assert.deepEqual({ state: x.state, sha: x.sha, failingTests: x.failingTests, failingCheck: x.failingCheck }, { state: 'red', sha: sha('9'), failingTests: ['only › test'], failingCheck: 'npm test' })
 
+  // Farm health's row links the commit from links.js; the UI never builds it.
+  const row = mainHealth.mainStates().find((r) => r.repo === X)
+  assert.equal(row.commitUrl, `https://github.com/${X}/commit/${sha('9')}`)
+
   const aliceView = (await app.inject({ method: 'GET', url: '/api/main-health', headers: { cookie: alice.cookie } })).json()
   assert.deepEqual(aliceView.repos.map((r) => r.repo), [X], 'Y is in a project Alice is not in')
 

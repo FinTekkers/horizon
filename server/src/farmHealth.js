@@ -941,6 +941,7 @@ const pubMainBranch = (m) => ({
   repo: str(m?.repo, 120),
   state: MAIN_BRANCH_STATES.has(m?.state) ? m.state : 'unchecked',
   sha: str(m?.sha, 40),
+  commitUrl: str(m?.commitUrl, 300),
   reason: str(m?.reason, 40),
   detail: str(m?.detail, 300),
   failingTests: (Array.isArray(m?.failingTests) ? m.failingTests : []).slice(0, 20).map((t) => str(t, 300)).filter(Boolean),

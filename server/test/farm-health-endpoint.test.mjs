@@ -364,6 +364,7 @@ const SHAPE = {
       repo: null,
       state: null,
       sha: null,
+      commitUrl: null,
       reason: null,
       detail: null,
       failingTests: null,

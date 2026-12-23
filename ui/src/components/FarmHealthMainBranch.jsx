@@ -92,10 +92,12 @@ export function MainBranchCard({ branches, now = Date.now(), onReleaseRepo = nul
                   <span className={`farm-health__tag farm-health__tag--${TONES[r.state] || 'muted'}`}>{MAIN_BRANCH_LABELS[r.state] || r.state}</span>
                 </td>
                 <td data-label="Commit">
-                  {r.sha ? (
-                    <a className="farm-health__item" href={`https://github.com/${r.repo}/commit/${r.sha}`} target="_blank" rel="noreferrer">
+                  {r.sha && r.commitUrl ? (
+                    <a className="farm-health__item" href={r.commitUrl} target="_blank" rel="noreferrer">
                       {short(r.sha)}
                     </a>
+                  ) : r.sha ? (
+                    <code>{short(r.sha)}</code>
                   ) : (
                     '—'
                   )}
