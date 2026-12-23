@@ -201,3 +201,15 @@ test('HZ-1046 guardrail 1: every provider off on farmd and Studio refused leave 
   assert.equal(snapshot.design.studio.state, 'refused')
   assert.equal(snapshot.state, 'green', snapshot.reason)
 })
+
+test('HZ-1074: a red main turns the farm red and names the repo and the held steps; released, error or green does not', () => {
+  const red = { repo: 'FinTekkers/horizon', state: 'red', held: 2, released: false }
+  assert.deepEqual(deriveHealth({ ...normal(), mainBranches: [red, { repo: 'FinTekkers/ledger-api', state: 'green', held: 0 }] }), {
+    state: 'red',
+    reason: 'main is red on FinTekkers/horizon. 2 implement steps are held until it passes.',
+  })
+  assert.equal(deriveHealth({ ...normal(), mainBranches: [{ ...red, held: 1 }] }).reason, 'main is red on FinTekkers/horizon. 1 implement step is held until it passes.')
+  for (const other of [{ ...red, released: true }, { ...red, state: 'error' }, { ...red, state: 'green' }, { ...red, state: 'unchecked' }]) {
+    assert.equal(deriveHealth({ ...normal(), mainBranches: [other] }).state, 'green', JSON.stringify(other))
+  }
+})

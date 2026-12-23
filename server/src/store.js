@@ -90,6 +90,7 @@ import { isTaskBackedItem } from './trackerRefs.js'
 import { codeTitleSoon, codedTitle, uncodedTitle } from './trackerTitles.js'
 import { GITHUB_TOKEN_PAGES, repoLinks } from './links.js'
 import { IMPORTED_ITEM_ERROR, isImportedItem } from './importedItem.js'
+import { mainHoldReleased, mainRedOf, recordMainHoldRelease } from './mainChecks.js'
 
 const listeners = new Set()
 
@@ -2725,7 +2726,86 @@ export function dispatchHold(row, { inFlight = false } = {}) {
   if (row.cursor === EXECUTE_STEP_INDEX && approvedPlanCheck(row.id).error === REASON.PLAN_CHANGED_SINCE_APPROVAL) {
     return { kind: 'needs_reapproval', message: 'Needs re-approval: the run plan changed since it was approved. Send it back to Run plan.' }
   }
-  return null
+  return mainRedHold(row)
+}
+
+// HZ-1074: a new implement dispatch waits while its own repo's main is red
+// (mainChecks.js), unless the owner released that red commit's hold for this
+// item or the repo. Only the item's repo is read, and only a new dispatch is
+// held — dispatchHold returns before this for a run in flight.
+function mainRedHold(row) {
+  if (row.cursor !== IMPLEMENT_STEP_INDEX || !row.repo) return null
+  const red = mainRedOf(row.repo)
+  if (!red || mainHoldReleased(row.id, row.repo, red.sha)) return null
+  return {
+    kind: 'main_red',
+    message: `main is red at ${red.sha.slice(0, 7)}: ${mainRedText(red)}`,
+    repo: row.repo,
+    sha: red.sha,
+    failingTests: red.failingTests,
+    failingCheck: red.failingCheck,
+    since: red.since,
+  }
+}
+
+// The failing tests, or the failing command when the failure named none.
+export function mainRedText({ failingTests = [], failingCheck = null }) {
+  if (failingTests.length === 0) return failingCheck ? `${failingCheck} fails` : 'its checks fail'
+  const more = failingTests.length > 1 ? ` and ${failingTests.length - 1} more` : ''
+  return `${failingTests[0]} fails${more}`
+}
+
+const selectImplementItemsOfRepo = db.prepare('SELECT id FROM work_item WHERE repo = ? AND cursor = ? AND abandoned_at IS NULL ORDER BY id')
+
+// HZ-1074: wakes every item of `repo` waiting at Implement — called when the
+// repo's main stops being red, or its hold is released. kick() re-checks
+// dispatchHold, so an item still held, or already running, is a no-op.
+export function kickMainHeld(repo) {
+  const ids = selectImplementItemsOfRepo.all(repo, IMPLEMENT_STEP_INDEX).map((row) => row.id)
+  for (const id of ids) agentRunner.kick(id)
+  return ids
+}
+
+// HZ-1074: the ids of `repo`'s items a red main holds at Implement now.
+export function mainHeldItemIds(repo) {
+  return selectImplementItemsOfRepo
+    .all(repo, IMPLEMENT_STEP_INDEX)
+    .filter(({ id }) => {
+      const row = getItem(id)
+      return !!row && !selectActiveRun.get(id) && dispatchHold(row)?.kind === 'main_red'
+    })
+    .map(({ id }) => id)
+}
+
+// HZ-1074: the owner releases the red commit's hold on one item: a logged
+// row and an item event, then the item is kicked. { release } or
+// { error: 'not_found' | 'not_held_by_main' }.
+export function releaseMainHoldForItem(id, actor) {
+  const row = getItem(id)
+  if (!row) return { error: 'not_found' }
+  const hold = selectActiveRun.get(id) ? null : dispatchHold(row)
+  if (hold?.kind !== 'main_red') return { error: 'not_held_by_main' }
+  const release = recordMainHoldRelease({ repo: hold.repo, sha: hold.sha, itemId: id, by: actor })
+  addEvent(id, { who: actor, text: `Main-red hold released by ${actor} at ${hold.sha.slice(0, 7)}`, color: '#5E4380', initials: 'HZ' })
+  notifyChange()
+  agentRunner.kick(id)
+  return { release }
+}
+
+// HZ-1074: the owner releases the red commit's hold on every item of the
+// repo, until the next red commit. Each held item gets the event.
+// { release } or { error: 'main_not_red' }.
+export function releaseMainHoldForRepo(repo, actor) {
+  const red = mainRedOf(repo)
+  if (!red) return { error: 'main_not_red' }
+  const held = mainHeldItemIds(repo)
+  const release = recordMainHoldRelease({ repo, sha: red.sha, itemId: null, by: actor })
+  for (const id of held) {
+    addEvent(id, { who: actor, text: `Main-red hold released for ${repo} by ${actor} at ${red.sha.slice(0, 7)}`, color: '#5E4380', initials: 'HZ' })
+  }
+  notifyChange()
+  kickMainHeld(repo)
+  return { release }
 }
 
 // HZ-802: why an item at an agent step with no active run is not running, or

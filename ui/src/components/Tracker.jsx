@@ -328,6 +328,9 @@ const PAUSE_ERRORS = {
   gate_step: 'This item is at a gate — approve or send it back there.',
   paused: 'This item is paused — resume it first.',
   isolation_held: "This item's project refuses dispatch — fix its settings first.",
+  // HZ-1074: Release this item on a red main's hold.
+  not_held_by_main: 'main is no longer holding this item.',
+  owner_required: 'Only the owner can release a red main’s hold.',
 }
 
 // HO-842: why Re-check and run was refused, keyed by the route's error code.
@@ -1614,7 +1617,7 @@ function FarmUnreachableBanner({ onOpenFarmHealth }) {
   )
 }
 
-export default function Tracker({ item, projects, knownItemIds = null, deployBlock = null, viewerName = null, restartSent = null, planProgress = [], onOpenPlan, onBack, onApprove, onApproveWithComments, onMove, onResolveConflicts, resolving, gateBusy, onForwardToAccept, onAcceptWithExceptions = null, onForceSubstep = null, onRequestDesignChanges = null, onApproveWithoutDesign = null, onTogglePause, onSetPersona, onSetStepProvider, filedAutopilot = 'default', onSetFiledAutopilot, filedChoice = null, onSetFiledChoice = null, onAbandon, onRemoveDependency, onAddDependency, onAmendRule, onReleaseRuleBlock, onReleaseUsageWait, onRecheckRun = null, onOpenProjectSettings, onOpenItem, farmUnreachable = false, onOpenFarmHealth = null, runTimeZone }) {
+export default function Tracker({ item, projects, knownItemIds = null, deployBlock = null, viewerName = null, restartSent = null, planProgress = [], onOpenPlan, onBack, onApprove, onApproveWithComments, onMove, onResolveConflicts, resolving, gateBusy, onForwardToAccept, onAcceptWithExceptions = null, onForceSubstep = null, onRequestDesignChanges = null, onApproveWithoutDesign = null, onTogglePause, onSetPersona, onSetStepProvider, filedAutopilot = 'default', onSetFiledAutopilot, filedChoice = null, onSetFiledChoice = null, onAbandon, onRemoveDependency, onAddDependency, onAmendRule, onReleaseRuleBlock, onReleaseUsageWait, onReleaseMainHold, onRecheckRun = null, onOpenProjectSettings, onOpenItem, farmUnreachable = false, onOpenFarmHealth = null, runTimeZone }) {
   const status = itemStatus(item, true, { deployBlock })
   const activity = buildActivity(item)
   const [activityMin, setActivityMin] = useState(readActivityMin)
@@ -1669,6 +1672,7 @@ export default function Tracker({ item, projects, knownItemIds = null, deployBlo
     else if (key === 'recheckRun') sendRecheckRun()
     else if (key === 'releaseRuleBlock') sendAction((id) => onReleaseRuleBlock(id))
     else if (key === 'releaseUsageWait') sendAction((id) => onReleaseUsageWait(id))
+    else if (key === 'releaseMainHold') sendAction((id) => onReleaseMainHold(id))
     else if (key === 'openProjectSettings') onOpenProjectSettings?.(item.project_id)
     else if (key === 'openBlocker') onOpenItem?.(hold.action.target)
   }

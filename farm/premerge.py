@@ -345,6 +345,18 @@ def premerge_check(
                 shutil.rmtree(checks_home, ignore_errors=True)
 
 
+def parse_check_commands(raw: str) -> dict | None:
+    """The server's --check-commands argv (the Admin-configured
+    {install,test,lint,e2e}) as a dict, or None when it is not a JSON object.
+    Callers fail closed on None: an unreadable config must never run as
+    "no commands", which a waiver would let through."""
+    with contextlib.suppress(json.JSONDecodeError):
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m farm.premerge", description=__doc__.splitlines()[0])
     parser.add_argument("repo")
@@ -379,11 +391,8 @@ def main(argv=None) -> int:
 
     configured = None
     if args.check_commands is not None:
-        # Fail closed: an unreadable config must never run as "no commands",
-        # which a waiver would let through.
-        with contextlib.suppress(json.JSONDecodeError):
-            configured = json.loads(args.check_commands)
-        if not isinstance(configured, dict):
+        configured = parse_check_commands(args.check_commands)
+        if configured is None:
             detail = f"--check-commands is not a JSON object: {args.check_commands[:200]!r}"
             print(json.dumps({"ok": False, "reason": "crash", "detail": detail}), flush=True)
             return 1

@@ -32,6 +32,8 @@ export { refreshPrReviews } from './github.js'
 // HO-873: GitHub's request headers, for tokenCheck.js, which only ever checks
 // a GitHub token against GitHub's API, so need not import github.js for them.
 export { ghHeaders } from './github.js'
+// HZ-1074: the poll's main-head hook, for server.js to wire mainHealth.js to.
+export { addMainHeadListener } from './github.js'
 
 // HO-877: an sl repo's vcs.land is the exactly-once land of its pinned diff
 // through farmd (backends/sl/vcs.js) — on a server with a farm. With none, it

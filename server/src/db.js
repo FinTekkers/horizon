@@ -2700,6 +2700,39 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS item_move_item ON item_move (item_id, id);
 `)
 
+// HZ-1074: one row per main commit a repo's checks ran on (mainHealth.js),
+// written `running` before the run starts, so a commit is never checked
+// twice. Only `red` (a failing check) holds implement dispatch; `error` is a
+// check that could not run, and `superseded` a head a newer one replaced
+// before its run started. The newest finished row is the repo's state.
+// main_hold_release is the owner's release of a red commit's hold, for one
+// item or (item_id NULL) the whole repo; a later red commit holds again.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS main_check (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo               TEXT NOT NULL,
+    sha                TEXT NOT NULL,
+    state              TEXT NOT NULL CHECK (state IN ('running','green','red','error','superseded')),
+    reason             TEXT,
+    detail             TEXT,
+    failing_check      TEXT,
+    failing_tests_json TEXT CHECK (failing_tests_json IS NULL OR json_valid(failing_tests_json)),
+    started_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    finished_at        TEXT,
+    UNIQUE (repo, sha)
+  );
+  CREATE INDEX IF NOT EXISTS main_check_repo_finished ON main_check (repo, finished_at);
+  CREATE TABLE IF NOT EXISTS main_hold_release (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo        TEXT NOT NULL,
+    sha         TEXT NOT NULL,
+    item_id     TEXT REFERENCES work_item(id) ON DELETE CASCADE,
+    released_by TEXT NOT NULL,
+    released_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  );
+  CREATE INDEX IF NOT EXISTS main_hold_release_repo_sha ON main_hold_release (repo, sha);
+`)
+
 // HZ-920: `skip` — a human's Move to… → Close, straight to the kind's final
 // gate (moveItem.js). An item_move table whose stored DDL lacks it is rebuilt
 // once, by HZ-697's procedure: only the action CHECK changes, every row, the

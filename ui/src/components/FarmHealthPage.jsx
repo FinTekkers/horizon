@@ -3,6 +3,7 @@ import { DETECT_TIMEOUT_MS, REASON_RAISED, reasonSlow } from '../../../domain/js
 import { DESIGN_WATERFALL, SKIP_TEXT, STUDIO_LIVENESS_TEXT, STUDIO_NOT_ANSWERING } from '../../../domain/js/designCanvas.js'
 import { dayTime } from './farmHealthFormat'
 import { AgentModels } from './FarmHealthAgentModels'
+import { MainBranchCard } from './FarmHealthMainBranch'
 
 // HZ-563: Farm health, for admins — the farm's slots, what is running and
 // waiting, the box and its services, and recent deploys and restarts. Laid
@@ -1083,7 +1084,7 @@ export function FullSuiteRunCard({ runs }) {
   )
 }
 
-function Sections({ data, now, onOpenItem }) {
+function Sections({ data, now, onOpenItem, onReleaseMainRepo = null }) {
   const { capacity, box } = data
   const load = box.load || []
   const vcpus = box.vcpus || 0
@@ -1153,6 +1154,9 @@ function Sections({ data, now, onOpenItem }) {
           />
         </div>
       </section>
+
+      {/* HZ-1074: under the capacity tiles, as the approved design places it. */}
+      <MainBranchCard branches={data.mainBranches} now={now} onReleaseRepo={onReleaseMainRepo} />
 
       <FullSuiteRunCard runs={data.fullSuiteRuns} />
 
@@ -1334,7 +1338,7 @@ function Sections({ data, now, onOpenItem }) {
 }
 
 // health: { data, error, loading } from App.jsx's poll.
-export default function FarmHealthPage({ health, onRefresh, onOpenItem }) {
+export default function FarmHealthPage({ health, onRefresh, onOpenItem, onReleaseMainRepo = null }) {
   useClockTick(1000)
   const now = Date.now()
   const { data, error, loading } = health
@@ -1363,13 +1367,13 @@ export default function FarmHealthPage({ health, onRefresh, onOpenItem }) {
         </p>
       )}
 
-      {data && <Sections data={data} now={now} onOpenItem={onOpenItem} />}
+      {data && <Sections data={data} now={now} onOpenItem={onOpenItem} onReleaseMainRepo={onReleaseMainRepo} />}
 
       <section aria-label="How the state is worked out" className="farm-health__rules">
-        <strong>How the state is worked out.</strong> Red: a service is down, the farm is not running, or disk is above
-        90%. Amber (busy): every agent slot is busy, items are waiting for a slot, 1-minute load is above 1.25× the
-        vCPUs, available memory is below 15%, or disk is above 75%. Green otherwise. The same rules colour each tile and
-        the dot in the menu.
+        <strong>How the state is worked out.</strong> Red: a service is down, the farm is not running, disk is above
+        90%, or a repo's main is red and not released. Amber (busy): every agent slot is busy, items are waiting for a
+        slot, 1-minute load is above 1.25× the vCPUs, available memory is below 15%, or disk is above 75%. Green
+        otherwise. The same rules colour each tile and the dot in the menu.
       </section>
     </main>
   )

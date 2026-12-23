@@ -1408,6 +1408,27 @@ export async function releaseUsageWait(id) {
   return data
 }
 
+// HZ-1074: { repos: [{ repo, state: 'red', sha, failingTests, failingCheck,
+// since }] } — each repo the viewer can see whose main is red. A green repo
+// is absent.
+export function getMainHealth() {
+  return getJson('/main-health')
+}
+
+// HZ-1074: the owner releases the red main's hold on one item, or on every
+// item of a repo, until the next red commit. Gate-PIN protected; rejects with
+// the server's error code (not_held_by_main, main_not_red, owner_required).
+export async function releaseMainHoldItem(id) {
+  const data = await gateAction(`/items/${encodeURIComponent(id)}/main-hold/release`, {})
+  if (data.item) applyActionItem(data.item)
+  return data
+}
+
+export function releaseMainHoldRepo(repo) {
+  const [owner, name] = String(repo).split('/')
+  return gateAction(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/main-hold/release`, {})
+}
+
 // HZ-544: adds (`off` true) or removes the issue's `autopilot-off` label.
 // Turning Autopilot off for the item needs only the login; handing the gates
 // back needs the gate PIN, prompted for like any gate action — a cancelled

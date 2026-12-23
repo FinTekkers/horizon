@@ -219,6 +219,13 @@ button { font-family: var(--font-sans); }
 }
 .farm-banner--error { background: var(--danger-bg-soft); border-bottom-color: var(--danger-border-soft); color: var(--danger-ink); overflow-wrap: anywhere; }
 .farm-banner__dismiss { background: none; border: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; padding: 0; }
+/* HZ-1074: a repo whose main is red, above the Board. */
+.farm-banner--main-red { background: var(--danger-bg-soft); border-bottom-color: var(--danger-border-soft); color: var(--danger-ink); overflow-wrap: anywhere; }
+.farm-banner__sha { font: 500 12px var(--font-mono); }
+@media (max-width: 760px) {
+  .farm-banner--main-red { padding: 10px 16px; }
+  .farm-banner--main-red .farm-banner__dismiss { min-height: 44px; }
+}
 
 .usermenu { position: relative; }
 .usermenu__menu--left { left: 0; right: auto; }
@@ -382,6 +389,11 @@ button { font-family: var(--font-sans); }
 .farm-health__empty { margin: 0; font-size: 14px; color: var(--muted-strong); }
 .farm-health__error { margin: 0; font-size: 14px; color: var(--danger-ink); }
 .farm-health__foot { margin: 0; font-size: 13px; color: var(--muted-strong); }
+/* HZ-1074: the Main branch card's failing tests and Release repo. */
+.farm-health__main-tests { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--danger-ink); overflow-wrap: anywhere; }
+.farm-health__main-tests code { font: 500 12px var(--font-mono); }
+.farm-health__release { margin-top: 8px; min-height: 32px; }
+@media (max-width: 760px) { .farm-health__release { min-height: 44px; } }
 .farm-health__meter { display: flex; flex-direction: column; gap: 6px; }
 .farm-health__meter-head { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
 .farm-health__meter-name { font-weight: 700; }
@@ -1088,6 +1100,8 @@ button { font-family: var(--font-sans); }
 .card__deploy-queue { font: 500 12px var(--font-sans); color: var(--warning-ink); margin-top: 4px; }
 /* HZ-1078: held before start because the check queue is full. */
 .card__hold { font: 500 12px var(--font-sans); color: var(--muted-strong); margin-top: 4px; overflow-wrap: anywhere; }
+.card__hold--main-red { color: var(--danger-ink); }
+.card__hold--main-red code { font: 500 11px var(--font-mono); }
 /* HZ-230: past twice the usual duration. */
 .card__usual--long { color: var(--warning-ink); }
 

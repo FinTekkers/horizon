@@ -11,6 +11,8 @@
 //   POST /items/:id/move (return, retry)       → moveItem(id, { stepKey, note })
 //   POST /items/:id/pause                      → setPaused(id, paused), releaseRuleBlock(id)
 //   POST /items/:id/usage-wait/release         → releaseUsageWait(id)
+//   GET  /main-health                          → getMainHealth()
+//   POST /items/:id/main-hold/release          → releaseMainHoldItem(id)
 //   POST /items/:id/feedback                   → sendFeedback(id, target, message)
 
 import { STEPS, isClosed, firstStepIndex, stepIndexOf } from '../../../domain/js/lifecycle.js'
@@ -658,6 +660,20 @@ export async function releaseUsageWait(id) {
   pushEvent(id, { who: 'You', text: 'released the usage wait', color: '#5E4380', initials: 'YOU' })
   runAgents(id)
   return { ok: true, released: true, cursor: it.cursor, clearedModels: [], item: items.find((x) => x.id === id) }
+}
+
+// HZ-1074: mirrors serverApi.getMainHealth. The mock checks no main, so
+// every repo is green, and nothing is ever held by a red main.
+export async function getMainHealth() {
+  return { repos: [] }
+}
+
+export async function releaseMainHoldItem(id) {
+  throw new Error(items.some((x) => x.id === id) ? 'not_held_by_main' : 'not_found')
+}
+
+export async function releaseMainHoldRepo() {
+  throw new Error('main_not_red')
 }
 
 // HZ-407: mock items run no Execute job, so there is never one to stop or
