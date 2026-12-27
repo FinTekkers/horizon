@@ -175,5 +175,9 @@ def test_spawned_children_inherit_the_sandbox(request):
 def test_pytest_basetemp_stays_under_the_real_temp_root(request, tmp_path_factory):
     guard = request.config.pluginmanager.get_plugin("hz238-tmp-leak-guard")
     basetemp = tmp_path_factory.getbasetemp()
-    assert basetemp.is_relative_to(guard.real_tmp / f"pytest-of-{getpass.getuser()}")
+    # In an xdist worker the guard's real tmp is the controller's sandbox
+    # (TMPDIR is inherited), so the true real temp root — where
+    # PYTEST_DEBUG_TEMPROOT still points and basetemp lives — is one level up.
+    real_tmp = guard.real_tmp.parent if os.environ.get("PYTEST_XDIST_WORKER") else guard.real_tmp
+    assert basetemp.is_relative_to(real_tmp / f"pytest-of-{getpass.getuser()}")
     assert not basetemp.is_relative_to(guard.sandbox)

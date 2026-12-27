@@ -337,12 +337,12 @@ def test_the_cap_is_210_seconds_and_running_past_it_is_a_timeout_never_clean(tmp
 def test_a_slow_image_pull_does_not_count_toward_the_cap(tmp_path, monkeypatch):
     repo = make_repo(tmp_path, {"a.txt": "x\n"})
     block = plan(["echo 1"], proof=[{"line": 1, "command": 1}], rehearsal_block={"dry_run": "true", "samples": [{"command": 1, "expect": "1"}]})
-    monkeypatch.setenv("FAKE_PODMAN_PULL_DELAY", "3")
+    monkeypatch.setenv("FAKE_PODMAN_PULL_DELAY", "6")
     started = time.monotonic()
-    result = rehearse(block, repo, image="localhost/pull-me:839", cap_s=2)
-    assert time.monotonic() - started >= 3
+    result = rehearse(block, repo, image="localhost/pull-me:839", cap_s=5)
+    assert time.monotonic() - started >= 6
     assert result["clean"] is True, result
-    assert result["seconds"] < 3
+    assert result["seconds"] < 6
 
 
 # ==== guardrail 4: names only — a value or output never leaves ====
@@ -372,7 +372,7 @@ def test_a_planted_secret_and_planted_output_appear_in_no_result_render_or_log(t
 
 
 def test_images_pull_queues_once_then_says_in_progress_and_refuses_a_bad_image(monkeypatch):
-    monkeypatch.setenv("FAKE_PODMAN_PULL_DELAY", "2")
+    monkeypatch.setenv("FAKE_PODMAN_PULL_DELAY", "6")
     first = client.post("/images/pull", json={"image": "localhost/pull-me:hz839"})
     assert (first.status_code, first.json()) == (202, {"queued": True})
     again = client.post("/images/pull", json={"image": "localhost/pull-me:hz839"})

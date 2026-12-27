@@ -37,3 +37,10 @@ test('hooks off: premerge-hold and premerge-release do not exist, even for the o
   }
   assert.equal(premerge.testHolds.size, 0)
 })
+
+test('hooks off: farm-health-refresh does not exist, even for the owner', async () => {
+  const url = '/api/test/farm-health-refresh'
+  const res = await app.inject({ method: 'POST', url, payload: {}, headers: { 'x-human-key': pin, cookie } })
+  assert.equal(res.statusCode, 404, `${url}: ${res.body}`)
+  assert.equal(app.routeScopes().some((r) => r.url === url), false, url)
+})

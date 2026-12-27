@@ -58,6 +58,12 @@ def runs(tmp_path):
     return tmp_path / "runs"
 
 
+def _run(name: str) -> str:
+    """A run id of this process's own: the reaper hunts tags across the
+    whole host, so a fixed id would kill another check's test processes."""
+    return f"{name}-{os.getpid()}"
+
+
 @pytest.fixture
 def stale():
     return StaleBox()
@@ -144,11 +150,12 @@ def wait_started(proc, kind):
 
 def test_one_sweep_kills_only_the_stray_worker_and_logs_its_worktree(procs, runs):
     dead_pid, dead_start = procs.dead_owner()
-    write_lease(runs, "chk-hz-546-stray", dead_pid, start=dead_start, item_id="HZ-546", worktree="/tmp/hz546-main-wt")
+    stray_run, live_run = _run("chk-hz-546-stray"), _run("chk-hz-549-live")
+    write_lease(runs, stray_run, dead_pid, start=dead_start, item_id="HZ-546", worktree="/tmp/hz546-main-wt")
     owner = procs.owner()
-    write_lease(runs, "chk-hz-549-live", owner.pid, item_id="HZ-549")
-    stray = procs.worker("chk-hz-546-stray")
-    owned = procs.worker("chk-hz-549-live")
+    write_lease(runs, live_run, owner.pid, item_id="HZ-549")
+    stray = procs.worker(stray_run)
+    owned = procs.worker(live_run)
     wait_started(stray, "capture_worker")
     wait_started(owned, "capture_worker")
 
@@ -159,12 +166,12 @@ def test_one_sweep_kills_only_the_stray_worker_and_logs_its_worktree(procs, runs
     assert gone(stray.pid)
     assert procfs.alive(owned.pid), "a worker an active run owns is never swept"
     assert lines == [
-        f"run_reaper: killed capture_worker pid={stray.pid} run=chk-hz-546-stray item=HZ-546 worktree=/tmp/hz546-main-wt"
+        f"run_reaper: killed capture_worker pid={stray.pid} run={stray_run} item=HZ-546 worktree=/tmp/hz546-main-wt"
     ]
     # The live run keeps its lease; the next sweep removes the stray's.
-    assert (runs / "chk-hz-549-live.json").exists()
+    assert (runs / f"{live_run}.json").exists()
     run_reaper.sweep(runs_dir=runs, log=lines.append)
-    assert not (runs / "chk-hz-546-stray.json").exists()
+    assert not (runs / f"{stray_run}.json").exists()
 
 
 # ---- metric line 2: the owner the cap just killed is a zombie ----
@@ -173,8 +180,9 @@ def test_one_sweep_kills_only_the_stray_worker_and_logs_its_worktree(procs, runs
 @pytest.mark.parametrize("path", ["sweep", "reaper_cli"])
 def test_a_zombie_lease_owner_counts_as_dead(procs, runs, monkeypatch, path):
     owner = procs.owner()
-    lease = write_lease(runs, "premerge-hz-549-capped", owner.pid)
-    worker = procs.worker("premerge-hz-549-capped")
+    capped = _run("premerge-hz-549-capped")
+    lease = write_lease(runs, capped, owner.pid)
+    worker = procs.worker(capped)
     wait_started(worker, "capture_worker")
     owner.kill()  # what the cap does — and nobody has wait()ed for it yet
     wait_until("the owner to be a zombie", lambda: (procfs.stat(owner.pid) or procfs.Stat("", "Z", 0, 0)).state == "Z", 5)
@@ -185,18 +193,19 @@ def test_a_zombie_lease_owner_counts_as_dead(procs, runs, monkeypatch, path):
         assert [kill["pid"] for kill in run_reaper.sweep(runs_dir=runs, log=lambda _: None)] == [worker.pid]
     else:
         monkeypatch.setattr(run_reaper.config, "RUNS_DIR", runs)
-        assert run_reaper.main(["--run", "premerge-hz-549-capped"]) == 0
-        assert not (runs / "premerge-hz-549-capped.json").exists()
+        assert run_reaper.main(["--run", capped]) == 0
+        assert not (runs / f"{capped}.json").exists()
     assert gone(worker.pid)
 
 
 def test_the_reaper_cli_kills_nothing_while_the_owner_runs(procs, runs, monkeypatch, capsys):
     owner = procs.owner()
-    write_lease(runs, "premerge-hz-549-live", owner.pid)
-    worker = procs.worker("premerge-hz-549-live")
+    live = _run("premerge-hz-549-live")
+    write_lease(runs, live, owner.pid)
+    worker = procs.worker(live)
     wait_started(worker, "capture_worker")
     monkeypatch.setattr(run_reaper.config, "RUNS_DIR", runs)
-    assert run_reaper.main(["--run", "premerge-hz-549-live"]) == 0
+    assert run_reaper.main(["--run", live]) == 0
     assert '"killed": 0' in capsys.readouterr().out
     assert procfs.alive(worker.pid)
 
@@ -207,17 +216,19 @@ def test_the_reaper_cli_kills_nothing_while_the_owner_runs(procs, runs, monkeypa
 @pytest.mark.parametrize("case", ["untagged_worker", "tagged_sleep_dead_lease", "tagged_worker_no_lease", "lease_in_foreign_runs_dir"])
 def test_the_sweep_spares_whatever_it_cannot_prove_is_an_orphan(procs, runs, tmp_path, case):
     dead_pid, dead_start = procs.dead_owner()
-    write_lease(runs, "chk-dead", dead_pid, start=dead_start)
+    dead = _run("chk-dead")
+    write_lease(runs, dead, dead_pid, start=dead_start)
     if case == "untagged_worker":
         proc = procs.worker(None)
     elif case == "tagged_sleep_dead_lease":
-        proc = procs.spawn(["sleep", "600"], run_id="chk-dead")
+        proc = procs.spawn(["sleep", "600"], run_id=dead)
     elif case == "tagged_worker_no_lease":
-        proc = procs.worker("chk-no-lease-here")
+        proc = procs.worker(_run("chk-no-lease-here"))
     else:
         # Another FARM_HOME's run — a test's, another worktree's pytest's.
-        write_lease(tmp_path / "other-farm-home" / "runs", "chk-foreign", dead_pid, start=dead_start)
-        proc = procs.worker("chk-foreign")
+        foreign = _run("chk-foreign")
+        write_lease(tmp_path / "other-farm-home" / "runs", foreign, dead_pid, start=dead_start)
+        proc = procs.worker(foreign)
     wait_until("the process to start", lambda: procfs.cmdline(proc.pid), 5)
 
     assert run_reaper.sweep(runs_dir=runs, log=lambda _: None) == []
@@ -248,15 +259,16 @@ def test_a_nested_scope_neither_reaps_the_outer_run_nor_removes_its_lease(procs,
 
 def test_an_untagged_server_and_vite_preview_survive_every_sweep_and_reap(procs, runs):
     dead_pid, dead_start = procs.dead_owner()
-    write_lease(runs, "chk-dead", dead_pid, start=dead_start)
+    dead = _run("chk-dead")
+    write_lease(runs, dead, dead_pid, start=dead_start)
     server = procs.server(free_port(), None)  # what horizon-server runs
     vite = procs.vite(free_port(), None)
     wait_started(server, "e2e_server")
     wait_started(vite, "e2e_server")
 
     assert run_reaper.sweep(runs_dir=runs, log=lambda _: None) == []
-    assert run_reaper.reap_run("chk-dead", log=lambda _: None) == 0
-    assert run_reaper.reap_run("any-run-id", log=lambda _: None) == 0
+    assert run_reaper.reap_run(dead, log=lambda _: None) == 0
+    assert run_reaper.reap_run(_run("any-run-id"), log=lambda _: None) == 0
     assert procfs.alive(server.pid) and procfs.alive(vite.pid)
 
 
@@ -324,8 +336,9 @@ def test_the_report_counts_a_worker_older_than_every_active_run(procs, runs, mon
     """Metric line 3: only the test's own worker is asserted on, though the
     StaleBox's 26-day servers and 46-hour browsers are in the list too."""
     dead_pid, dead_start = procs.dead_owner()
-    write_lease(runs, "chk-dead", dead_pid, start=dead_start)
-    worker = procs.worker("chk-dead")
+    dead = _run("chk-dead")
+    write_lease(runs, dead, dead_pid, start=dead_start)
+    worker = procs.worker(dead)
     wait_started(worker, "capture_worker")
     monkeypatch.setattr(run_reaper.config, "RUNS_DIR", runs)
     assert _row(run_reaper.report(), worker.pid)["older_than_runs"] is True
@@ -335,10 +348,11 @@ def test_the_report_counts_a_worker_older_than_every_active_run(procs, runs, mon
 
 def test_the_report_does_not_count_a_worker_an_active_run_owns(procs, runs, monkeypatch):
     owner = procs.owner()
-    write_lease(runs, "chk-live", owner.pid)
+    live = _run("chk-live")
+    write_lease(runs, live, owner.pid)
     # Ages are reported to 0.1 s: the run must be measurably older than its worker.
     wait_until("the owner to be 0.5 s old", lambda: procfs.age_s(procfs.stat(owner.pid).start) > 0.5, 5)
-    worker = procs.worker("chk-live")
+    worker = procs.worker(live)
     wait_started(worker, "capture_worker")
     monkeypatch.setattr(run_reaper.config, "RUNS_DIR", runs)
     assert _row(run_reaper.report(), worker.pid)["older_than_runs"] is False
@@ -378,8 +392,9 @@ def test_a_stale_reap_target_gets_no_signal(procs, runs, stale, kill_guard):
     whose lease in this RUNS_DIR is dead — but another user's, is never
     signalled; nor is any other StaleBox entry, by either pass."""
     dead_pid, dead_start = procs.dead_owner()
-    write_lease(runs, "chk-stale-dead", dead_pid, start=dead_start)
-    target = stale.add(["node", "/srv/x/farm/capture/worker.mjs"], age_s=3600, cwd="/srv/x", tag="chk-stale-dead", own=False)
+    stale_run = _run("chk-stale-dead")
+    write_lease(runs, stale_run, dead_pid, start=dead_start)
+    target = stale.add(["node", "/srv/x/farm/capture/worker.mjs"], age_s=3600, cwd="/srv/x", tag=stale_run, own=False)
     assert run_reaper.kind_of(target) == "capture_worker"
 
     run_reaper.sweep(runs_dir=runs, log=lambda _: None)
@@ -457,7 +472,7 @@ def test_an_orphan_shaped_process_an_active_run_owns_survives(procs, runs, ws, o
         workspace_sweep.sweep_check_orphans(runs_dir=runs, min_age_s=0, log=lines.append)
 
     if owner == "lease":
-        write_lease(runs, "chk-hz-923-live", procs.owner().pid, item_id="HZ-923", worktree=str(app))
+        write_lease(runs, _run("chk-hz-923-live"), procs.owner().pid, item_id="HZ-923", worktree=str(app))
         sweep()
     elif owner == "task_file":
         active = workspaces.QUEUE_DIR / "runs" / "active"
@@ -492,8 +507,9 @@ def test_the_orphan_pass_skips_a_pid_whose_start_changed(procs, runs, ws, monkey
 
 def test_the_tag_pass_skips_a_pid_whose_start_changed(procs, runs, monkeypatch, kill_guard):
     dead_pid, dead_start = procs.dead_owner()
-    write_lease(runs, "chk-dead", dead_pid, start=dead_start)
-    worker = procs.worker("chk-dead")
+    dead = _run("chk-dead")
+    write_lease(runs, dead, dead_pid, start=dead_start)
+    worker = procs.worker(dead)
     wait_started(worker, "capture_worker")
     real_tagged = run_reaper._tagged
     monkeypatch.setattr(run_reaper, "_tagged", lambda *a: [(pid, run, start - 1) for pid, run, start in real_tagged(*a)])

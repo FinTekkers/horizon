@@ -36,15 +36,25 @@ PREVIOUS = "refs/tags/deploy-hz-0:0ld\n"
 
 
 class FakeTime:
-    """time.monotonic/time.sleep for the wait: sleeping only moves the clock.
-    `on_sleep(n)` runs after the n-th sleep — the stub deploy's hook."""
+    """time.monotonic/time.sleep for the wait, seen only by step_agent:
+    sleeping only moves the clock. `on_sleep(n)` runs after the n-th sleep —
+    the stub deploy's hook. Patching only step_agent's view keeps other
+    threads' (and a real git's subprocess wait's) sleeps on the real clock."""
 
     def __init__(self, monkeypatch, on_sleep=None):
         self.now = 0.0
         self.sleeps = 0
         self.on_sleep = on_sleep
-        monkeypatch.setattr(step_agent.time, "monotonic", lambda: self.now)
-        monkeypatch.setattr(step_agent.time, "sleep", self.sleep)
+        clock = self
+
+        class StepTime:
+            monotonic = staticmethod(lambda: clock.now)
+            sleep = staticmethod(clock.sleep)
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+        monkeypatch.setattr(step_agent, "time", StepTime())
 
     def sleep(self, seconds):
         self.sleeps += 1
@@ -412,26 +422,6 @@ REPO = "FinTekkers/horizon"
 MISSING_SHA = "f" * 40
 
 
-class StepClock(FakeTime):
-    """FakeTime seen only by step_agent: a real git's subprocess wait polls
-    time.sleep too, and must not count as (or advance) a deploy poll."""
-
-    def __init__(self, monkeypatch, on_sleep=None):
-        self.now = 0.0
-        self.sleeps = 0
-        self.on_sleep = on_sleep
-        clock = self
-
-        class StepTime:
-            monotonic = staticmethod(lambda: clock.now)
-            sleep = staticmethod(clock.sleep)
-
-            def __getattr__(self, name):
-                return getattr(time, name)
-
-        monkeypatch.setattr(step_agent, "time", StepTime())
-
-
 def git(cwd, *args):
     return subprocess.run(
         ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
@@ -491,7 +481,7 @@ def git_calls(monkeypatch, fail_fetch=False):
 def test_a_newer_release_containing_the_merge_is_live_without_waiting(tmp_path, monkeypatch):
     fx = Fixture(tmp_path, monkeypatch)
     fx.point(NEWER, fx.b)
-    clock = StepClock(monkeypatch)
+    clock = FakeTime(monkeypatch)
 
     result = wait_for_release(TAG, str(fx.state), 60, merge_sha=fx.a, repo=REPO)
 
@@ -521,7 +511,7 @@ def test_a_stale_hub_fetches_the_live_commit_once_then_passes(tmp_path, monkeypa
     (state / "last-good-tag").write_text(f"refs/tags/{NEWER}:{live_b}\n")
     before = (state / "last-good-tag").read_bytes()
     calls = git_calls(monkeypatch)
-    clock = StepClock(monkeypatch)
+    clock = FakeTime(monkeypatch)
 
     result = wait_for_release(TAG, str(state), 60, merge_sha=merge_a, repo=REPO)
 
@@ -540,7 +530,7 @@ def test_last_good_moving_to_a_containing_release_mid_wait_is_live_after_one_pol
         if n == 1:
             fx.point(NEWER, fx.b)
 
-    clock = StepClock(monkeypatch, on_sleep=newer_release_lands)
+    clock = FakeTime(monkeypatch, on_sleep=newer_release_lands)
 
     result = wait_for_release(TAG, str(fx.state), 60, merge_sha=fx.a, repo=REPO)
 
@@ -559,7 +549,7 @@ def test_a_deploy_log_target_passes_on_the_newer_release_that_contains_the_merge
     fx = Fixture(tmp_path, monkeypatch)
     fx.point(NEWER, fx.b)
     write_log(fx.state, f"t DEPLOY OK tag=refs/tags/{NEWER} commit={fx.b}")
-    clock = StepClock(monkeypatch)
+    clock = FakeTime(monkeypatch)
     calls = Calls(monkeypatch, clock)
 
     result = execute(payload_task(fx, health_check_type="deploy-log"))
@@ -573,7 +563,7 @@ def test_a_deploy_log_target_passes_on_the_newer_release_that_contains_the_merge
 def test_the_payload_merge_sha_drives_the_smoke_check_against_the_live_release(tmp_path, monkeypatch):
     fx = Fixture(tmp_path, monkeypatch)
     fx.point(NEWER, fx.b)
-    clock = StepClock(monkeypatch)
+    clock = FakeTime(monkeypatch)
     calls = Calls(monkeypatch, clock)
     prompts = []
     agent = step_agent.run_agent
@@ -590,7 +580,7 @@ def test_the_payload_merge_sha_drives_the_smoke_check_against_the_live_release(t
 def test_a_newer_release_without_the_merge_still_fails_and_names_the_tag(tmp_path, monkeypatch):
     fx = Fixture(tmp_path, monkeypatch)
     fx.point(NEWER, fx.c)
-    clock = StepClock(monkeypatch)
+    clock = FakeTime(monkeypatch)
     calls = Calls(monkeypatch, clock)
 
     posted = run_main(tmp_path, monkeypatch, payload_task(fx))
@@ -609,7 +599,7 @@ def test_without_a_merge_sha_a_newer_release_on_top_is_not_live(tmp_path, monkey
     fx = Fixture(tmp_path, monkeypatch)
     fx.point(NEWER, fx.b)
     calls = git_calls(monkeypatch)
-    StepClock(monkeypatch)
+    FakeTime(monkeypatch)
 
     result = wait_for_release(TAG, str(fx.state), 60, repo=REPO)
 
@@ -632,7 +622,7 @@ def test_an_ancestry_check_that_cannot_run_fails_closed(tmp_path, monkeypatch, c
         monkeypatch.setattr(subprocess, "run", hangs)
     elif case == "hub-missing":
         monkeypatch.setattr(step_agent.workspaces, "hub_path", lambda repo: nohub)
-    StepClock(monkeypatch)
+    FakeTime(monkeypatch)
 
     result = wait_for_release(TAG, str(fx.state), 30, merge_sha=fx.a, repo=REPO)
 

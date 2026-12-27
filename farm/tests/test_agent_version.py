@@ -17,6 +17,7 @@ Metric 2 a draining web agent's in-flight turn still proposes its change set
 
 import json
 import os
+import signal
 import subprocess
 import time
 from types import SimpleNamespace
@@ -238,6 +239,47 @@ def test_r13_a_forced_stop_fails_only_the_stopped_agents_turns(fake_tmux):
     assert SESSION not in fake_tmux.sessions
     assert inbox.status(1, ours)["status"] == "failed"
     assert [t["turnId"] for t in inbox.pending()] == [waiting]
+
+
+def test_r13_a_forced_stop_kills_the_panes_before_anything_else(fake_tmux, monkeypatch):
+    """HZ-1139: the panes get SIGKILL before any other pid gets a signal —
+    tmux wakes a frozen pane, so freezing them lets the agent see its model
+    die. The whole tree is collected before the first signal."""
+    panes = [424242, 424243]
+    children = {424242: [515151], 424243: [515152, 515153]}
+    calls: list = []
+
+    def pane_pids(session):
+        calls.append(("pane_pids", session))
+        return list(panes)
+
+    def descendants(pid):
+        calls.append(("descendants", pid))
+        return list(children.get(pid, []))
+
+    def kill(pid, sig):
+        calls.append(("kill", pid, sig))
+
+    monkeypatch.setattr(farmd.tmux_mgr, "pane_pids", pane_pids)
+    monkeypatch.setattr(farmd.pause, "descendants", descendants)
+    monkeypatch.setattr(farmd.os, "kill", kill)
+    fake_tmux.sessions.add(SESSION)
+
+    farmd._force_stop_agent(SESSION, None)
+
+    kinds = [c[0] for c in calls]
+    first_kill = kinds.index("kill")
+    assert kinds[:first_kill] == ["pane_pids", "descendants", "descendants"]
+    assert "pane_pids" not in kinds[first_kill:] and "descendants" not in kinds[first_kill:]
+    kills = [c[1:] for c in calls if c[0] == "kill"]
+    assert kills[:2] == [(424242, signal.SIGKILL), (424243, signal.SIGKILL)]
+    rest = kills[2:]
+    assert sorted(pid for pid, sig in rest if sig == signal.SIGSTOP) == [515151, 515152, 515153]
+    assert sorted(pid for pid, sig in rest if sig == signal.SIGKILL) == [515151, 515152, 515153]
+    stops = [i for i, (_, sig) in enumerate(rest) if sig == signal.SIGSTOP]
+    kill_sigs = [i for i, (_, sig) in enumerate(rest) if sig == signal.SIGKILL]
+    assert max(stops) < min(kill_sigs), "the rest is frozen before its final kill"
+    assert SESSION not in fake_tmux.sessions
 
 
 # ---- R14 ----

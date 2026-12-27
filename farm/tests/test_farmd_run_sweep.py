@@ -28,6 +28,12 @@ pytestmark = pytest.mark.real_tmux
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# One run id per process: the reaper finds processes by run id across the
+# whole host, so two checks using the same fixed ids would kill each other's
+# test processes.
+DEAD_RUN = f"chk-hz-569-resolver-{os.getpid()}"
+STEP_RUN = f"chk-hz-570-step-{os.getpid()}"
+
 
 @pytest.fixture
 def procs(tmp_path):
@@ -100,12 +106,12 @@ def test_a_restarted_farmd_reaps_its_interrupted_check_and_spares_another_items(
     # The first farmd never sweeps on its own here, so nothing but the
     # second boot can have reaped what follows.
     farmd.boot(sweep_interval_s="3600")
-    write_lease(runs, "chk-hz-569-resolver", farmd.proc.pid, item_id="HZ-569", worktree="/work/hz-569")
+    write_lease(runs, DEAD_RUN, farmd.proc.pid, item_id="HZ-569", worktree="/work/hz-569")
     port = free_port()
-    interrupted = [procs.worker("chk-hz-569-resolver"), procs.server(port, "chk-hz-569-resolver")]
+    interrupted = [procs.worker(DEAD_RUN), procs.server(port, DEAD_RUN)]
     step = procs.owner()  # another item's step agent, alive in its tmux session
-    write_lease(runs, "chk-hz-570-step", step.pid, item_id="HZ-570", worktree="/work/hz-570")
-    other = [procs.worker("chk-hz-570-step"), procs.server(free_port(), "chk-hz-570-step")]
+    write_lease(runs, STEP_RUN, step.pid, item_id="HZ-570", worktree="/work/hz-570")
+    other = [procs.worker(STEP_RUN), procs.server(free_port(), STEP_RUN)]
     everything = interrupted + other
     wait_until("the checks' processes to start", lambda: all(run_reaper.kind_of(p.pid) for p in everything), 5)
     wait_until("the e2e server to listen", lambda: not port_binds(port), 5)
@@ -118,7 +124,10 @@ def test_a_restarted_farmd_reaps_its_interrupted_check_and_spares_another_items(
     assert time.monotonic() - started <= 10
     wait_until(f"port {port} to bind again", lambda: port_binds(port), 10 - (time.monotonic() - started))
     assert all(procfs.alive(p.pid) for p in other), "a run whose owner is alive is never touched by a restart"
-    assert run_reaper.lease_active(run_reaper.read_lease("chk-hz-570-step", runs))
-    log = farmd.log.read_text()
-    for proc, kind in zip(interrupted, ("capture_worker", "e2e_server")):
-        assert f"run_reaper: killed {kind} pid={proc.pid} run=chk-hz-569-resolver item=HZ-569 worktree=/work/hz-569" in log
+    assert run_reaper.lease_active(run_reaper.read_lease(STEP_RUN, runs))
+    expected = [
+        f"run_reaper: killed {kind} pid={proc.pid} run={DEAD_RUN} item=HZ-569 worktree=/work/hz-569"
+        for proc, kind in zip(interrupted, ("capture_worker", "e2e_server"))
+    ]
+    # The kills land before their log lines are flushed: wait for the lines.
+    wait_until("the kill lines to be logged", lambda: all(line in farmd.log.read_text() for line in expected), 10)

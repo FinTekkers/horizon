@@ -258,13 +258,17 @@ def _restart_and_readopt(farm):
 def test_a_job_survives_a_farmd_restart_and_reports_once(fast_watchdog_farm):
     farm = fast_watchdog_farm
     run_id = 40801
-    farm.dispatch(run_id, ["sleep 4 && echo ok"])
+    # The job waits on a release file: a fixed sleep could end before a slow
+    # restart does, and then the job would not be running to assert on.
+    release = farm.log_dir / "release-40801"
+    farm.dispatch(run_id, [f"while [ ! -e '{release}' ]; do sleep 0.2; done; echo ok"])
     assert tmux_mgr.session_exists(SESSION)
 
     _restart_and_readopt(farm)
     assert _job_sessions() == [SESSION], "a restart never starts a second copy"
     assert farm.job_state()["status"] == "running", "the job kept running through the restart"
 
+    release.write_text("go")
     _wait_for("the job's completion report", lambda: farm.stub.reports(run_id, "complete"), 60)
     _wait_for("the task file to be released", lambda: not (farm.task_file / f"{run_id}.json").exists(), 20)
     assert len(farm.stub.reports(run_id, "complete")) == 1

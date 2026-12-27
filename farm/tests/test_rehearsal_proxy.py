@@ -31,6 +31,9 @@ from farm import command_checks, container_runner, egress_proxy, farmd, rehearsa
 from farm.tests.podman_env import RUNTIME_DIR as PODMAN_RUNTIME_DIR
 
 FAKE_IMAGE = "localhost/horizon-rehearsal:fake"
+# One item id per process: two checks on the same host would otherwise create
+# the same podman network and container names.
+ITEM_ID = f"T-840-{os.getpid()}"
 HOST = "api.example.com"
 SERVICES = [{"host": HOST}]
 REFUSAL = f"rehearsal_write_refused method=POST host={HOST}"
@@ -81,7 +84,7 @@ def plan(dry_run: str = "true", *, services=None, runner="host", commands=None, 
 
 def rehearse(block, repo, *, image=FAKE_IMAGE, hooks="auto", **kwargs) -> dict:
     if hooks == "auto":
-        hooks = rehearsal_proxy.hooks_for(block, item_id="T-840")
+        hooks = rehearsal_proxy.hooks_for(block, item_id=ITEM_ID)
     return rehearsal.run(
         block,
         plan_hash="h-840",
@@ -90,7 +93,7 @@ def rehearse(block, repo, *, image=FAKE_IMAGE, hooks="auto", **kwargs) -> dict:
         cwd=str(repo),
         runner=block.get("runner", "host"),
         image=image,
-        item_id="T-840",
+        item_id=ITEM_ID,
         hooks=hooks,
         **kwargs,
     )
@@ -172,8 +175,8 @@ def proxy_argv(spied) -> list[str]:
 def test_no_services_no_proxy(tmp_path, captured, spied):
     repo = make_repo(tmp_path)
     block = plan()
-    assert rehearsal_proxy.hooks_for(block, item_id="T-840") is None
-    assert rehearsal_proxy.hooks_for(plan(services=[]), item_id="T-840") is None
+    assert rehearsal_proxy.hooks_for(block, item_id=ITEM_ID) is None
+    assert rehearsal_proxy.hooks_for(plan(services=[]), item_id=ITEM_ID) is None
     result = rehearse(block, repo)
     assert result["clean"] is True, result
     (run,) = captured
@@ -181,7 +184,7 @@ def test_no_services_no_proxy(tmp_path, captured, spied):
     assert not any(a.startswith("--volume=") for a in run["argv"])
     # Not a network, a sidecar or a certificate was made.
     assert spied == []
-    hooks = rehearsal_proxy.EgressHooks([], item_id="T-840")
+    hooks = rehearsal_proxy.EgressHooks([], item_id=ITEM_ID)
     assert hooks.start(time.monotonic() + 5) is None and hooks.env() is None
     hooks.stop()
     assert spied == [] and leftovers() == []
@@ -199,7 +202,7 @@ def test_farmd_gives_a_plan_with_services_the_egress_hooks_and_one_without_none(
     for block in (plan(), plan(services=SERVICES)):
         artifact = "## Run plan block\n" + run_plan.render(block) + "\n"
         farmd._rehearse({
-            "item": {"id": "T-840"}, "plan_artifact": artifact, "plan_hash": task_job.plan_hash_of(artifact),
+            "item": {"id": ITEM_ID}, "plan_artifact": artifact, "plan_hash": task_job.plan_hash_of(artifact),
             "runner": "host", "repo_dir": str(repo), "venv_dir": None, "container_image": None,
         })
     without, with_services = seen["hooks"]
@@ -270,7 +273,7 @@ def test_a_proxy_log_that_cannot_be_read_fails_the_step_closed(tmp_path, monkeyp
         def _logs(self, deadline):
             return None if self._ready else super()._logs(deadline)
 
-    result = rehearse(plan(services=SERVICES), repo, hooks=Unreadable(SERVICES, item_id="T-840"))
+    result = rehearse(plan(services=SERVICES), repo, hooks=Unreadable(SERVICES, item_id=ITEM_ID))
     assert result["clean"] is False and result["reason"] == rehearsal.WRITE_REFUSED, result
     assert leftovers() == []
 
@@ -301,7 +304,7 @@ def test_no_auth_or_body_in_the_stored_result_the_reply_or_the_farm_log(tmp_path
     block = plan(dry_run, services=SERVICES)
     artifact = "## Run plan block\n" + run_plan.render(block) + "\n"
     task = {
-        "item": {"id": "T-840"}, "plan_artifact": artifact, "plan_hash": task_job.plan_hash_of(artifact),
+        "item": {"id": ITEM_ID}, "plan_artifact": artifact, "plan_hash": task_job.plan_hash_of(artifact),
         "runner": "host", "repo_dir": str(repo), "venv_dir": None, "container_image": None,
     }
     monkeypatch.setenv("FARM_REHEARSAL_IMAGE", FAKE_IMAGE)
@@ -383,7 +386,7 @@ def test_no_internal_network_or_no_image_fails_closed_with_no_fallback(tmp_path,
     monkeypatch.delenv("FAKE_PODMAN_NETWORK_FAIL")
 
     spied.clear()
-    hooks = rehearsal_proxy.EgressHooks(SERVICES, item_id="T-840", image="localhost/missing-proxy:840")
+    hooks = rehearsal_proxy.EgressHooks(SERVICES, item_id=ITEM_ID, image="localhost/missing-proxy:840")
     with pytest.raises(container_runner.Unavailable, match="never pulled"):
         rehearse(plan(services=SERVICES), repo, hooks=hooks)
     argv = proxy_argv(spied)
@@ -397,7 +400,7 @@ def test_no_internal_network_or_no_image_fails_closed_with_no_fallback(tmp_path,
 def test_a_service_host_outside_the_contract_never_reaches_the_proxy(tmp_path, captured, spied):
     repo = make_repo(tmp_path)
     for services in ([{"host": "*.example.com"}], [{"host": "10.0.0.1"}], [{"host": HOST}, {"host": HOST}], [{"host": f"h{i}.example.com"} for i in range(9)]):
-        hooks = rehearsal_proxy.EgressHooks(services, item_id="T-840")
+        hooks = rehearsal_proxy.EgressHooks(services, item_id=ITEM_ID)
         with pytest.raises(container_runner.Unavailable):
             rehearse(plan(), repo, hooks=hooks)
     assert captured == [] and spied == [] and leftovers() == []
@@ -597,7 +600,7 @@ def test_real_the_proxy_is_the_sandboxs_only_way_out(tmp_path, real, capsys):
                 seen["network"] = json.loads(found.stdout)[0]
                 return super().check(name, deadline)
 
-        result = rehearse(block, repo, image=REAL_IMAGE, hooks=Inspecting(SERVICES, item_id="T-840"))
+        result = rehearse(block, repo, image=REAL_IMAGE, hooks=Inspecting(SERVICES, item_id=ITEM_ID))
         # Only the refused POST fails it: the dry run exited 0, the proxied
         # GET to an undeclared host saw a 403 (the sandbox reaches the
         # proxy), the direct request was blocked and the sandbox has no
