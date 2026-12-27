@@ -85,6 +85,51 @@ def test_run_passes_headless_safety_flags(monkeypatch):
     assert "--json" in cmd
 
 
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [("muse-spark-1.3", "off"), ("muse-spark-1.3-contributor", "on"), (None, "off")],
+    ids=["plain-model", "contributor-model", "no-model"],
+)
+def test_run_contributor_mode_follows_the_chosen_model(monkeypatch, model, expected):
+    """HZ-1135: the model id alone decides contributor mode — the flag is
+    always passed, so the machine's own Muse setting never decides."""
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return _completed(_terminal_completed_jsonl("ok"))
+
+    monkeypatch.setattr(muse, "_stream", fake_run)
+    muse.run("hello", session_id="sess-1", model=model)
+
+    cmd = captured["cmd"]
+    assert cmd.count("--contributor-mode") == 1
+    assert cmd[cmd.index("--contributor-mode") + 1] == expected
+
+
+def test_run_contributor_mode_leaves_every_other_argument_unchanged(monkeypatch):
+    """HZ-1135 metric 2: dropping the --contributor-mode pair leaves exactly
+    the argv the farm passed before."""
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return _completed(_terminal_completed_jsonl("ok"))
+
+    monkeypatch.setattr(muse, "_stream", fake_run)
+    muse.run("hello", session_id="sess-1", max_turns=12, model="muse-spark-1.3")
+
+    cmd = list(captured["cmd"])
+    idx = cmd.index("--contributor-mode")
+    del cmd[idx : idx + 2]
+    prompt_file = cmd[cmd.index("--prompt-file") + 1]
+    assert cmd == [
+        muse.FARM_MUSE_BIN, "exec", "--json", "--session-id", "sess-1", "--prompt-file", prompt_file,
+        "--max-model-steps", "12", "--approval-mode", "never", "--user-input-auto-resolve",
+        "--trust-workspace", "--model", "muse-spark-1.3",
+    ]  # fmt: skip
+
+
 def test_run_writes_the_prompt_to_a_file_not_argv(monkeypatch, tmp_path):
     """--prompt-file avoids ARG_MAX on long prompts (docs/providers/muse-code.md)
     — the prompt text itself must never appear as a raw argv element."""

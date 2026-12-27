@@ -82,7 +82,7 @@ test('the models table: default, selectable and last ran, by provider and model'
   const claude = m.providers.find((p) => p.name === 'claude')
   const muse = m.providers.find((p) => p.name === 'muse')
   assert.deepEqual(claude.models.filter((x) => x.default).map((x) => x.id), ['claude-opus-5-5'])
-  assert.deepEqual(muse.models.filter((x) => x.default).map((x) => x.id), ['muse-spark-1.3-contributor'])
+  assert.deepEqual(muse.models.filter((x) => x.default).map((x) => x.id), ['muse-spark-1.3'])
   assert.equal(claude.models.find((x) => x.id === 'claude-sonnet-5').selectable, false)
   assert.equal(muse.models.find((x) => x.id === 'muse-spark-1.3').lastRanAt, '2026-12-16T09:02:00.000Z')
   assert.ok(claude.models.every((x) => x.lastRanAt === null))

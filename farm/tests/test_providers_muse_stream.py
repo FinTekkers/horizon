@@ -262,6 +262,7 @@ def test_the_farm_never_relaxes_the_muse_sandbox(fake_popen):
     assert cmd[1:] == [
         "exec", "--json", "--session-id", "sid-1", "--prompt-file", prompt_file, "--max-model-steps", "12",
         "--approval-mode", "never", "--user-input-auto-resolve", "--trust-workspace", "--model", "m-1",
+        "--contributor-mode", "off",
     ]  # fmt: skip
     for forbidden in ("--disable-sandbox", "--sandbox-network", "--yolo", "--disable-approval", "-c", "--config", "--permission-profile"):
         assert forbidden not in cmd

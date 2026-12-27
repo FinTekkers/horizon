@@ -120,6 +120,7 @@ vendor docs or empirical testing.
 | `--output-schema <FILE>` | **shapes the final answer to a JSON schema** (meta provider only) |
 | `--max-model-steps <N>` | the `max_turns` analogue |
 | `--model <ID>` | per-invocation model selection |
+| `--contributor-mode on\|off` | overrides the machine's Muse contributor setting for this run |
 | `--reasoning-effort` | `none…ultra`, default `high` |
 | `--prompt-file <PATH>` | avoids argv length limits on long prompts |
 | `--approval-mode untrusted\|on-request\|never` | default `on-request` — **interactive**; headless runs need `never` |
@@ -128,6 +129,15 @@ vendor docs or empirical testing.
 | `--trust-workspace` / `--yolo` | workspace trust (see below) |
 | `-w, --worktree off\|create\|existing` | Muse can manage its own git worktree |
 | `--no-session-log` | suppress on-disk session event logs |
+
+**Contributor mode follows the chosen model (HZ-1135).** Contributor mode lets
+Meta train on prompts and replies. With it on in the machine's own Muse
+settings, a run on `muse-spark-1.3` actually ran `muse-spark-1.3-contributor`
+(seen in the CLI's event log). So the farm always passes the flag: `on` only
+for a model id ending in `-contributor`, `off` otherwise — including when no
+model is picked. The farm never edits the machine's Muse settings. Muse's
+default model (`defaultModel` in `domain/providers.json`, which ask reviews
+also run on) is `muse-spark-1.3`, so default runs are not contributor runs.
 
 Two of these are worth more than a table row.
 
