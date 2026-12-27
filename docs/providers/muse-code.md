@@ -135,7 +135,9 @@ Meta train on prompts and replies. With it on in the machine's own Muse
 settings, a run on `muse-spark-1.3` actually ran `muse-spark-1.3-contributor`
 (seen in the CLI's event log). So the farm always passes the flag: `on` only
 for a model id ending in `-contributor`, `off` otherwise — including when no
-model is picked. The farm never edits the machine's Muse settings.
+model is picked. The farm never edits the machine's Muse settings. Muse's
+default model (`defaultModel` in `domain/providers.json`, which ask reviews
+also run on) is `muse-spark-1.3`, so default runs are not contributor runs.
 
 Two of these are worth more than a table row.
 

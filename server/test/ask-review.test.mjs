@@ -781,6 +781,12 @@ test('HZ-820: a soft ask Horizon dismissed when its item closed, with no review 
 const GAMMA = Object.freeze({ name: 'gamma', label: 'Gamma', defaultModel: 'gamma-1', models: [{ id: 'gamma-1', label: 'Gamma 1', selectable: true }] })
 const WITH_GAMMA = [...PROVIDERS, GAMMA]
 const CLAUDE_MODEL = askReview.reviewerModel('claude')
+
+test("HZ-1135: Muse's default model, and the one an ask review runs on, is muse-spark-1.3", () => {
+  assert.equal(defaultModel('muse'), 'muse-spark-1.3')
+  assert.equal(askReview.reviewerModel('muse'), 'muse-spark-1.3')
+})
+
 const HOUR = 60 * 60 * 1000
 const T = Date.parse('2030-03-04T05:00:00Z')
 const iso = (ms) => new Date(ms).toISOString()
