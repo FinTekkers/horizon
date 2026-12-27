@@ -2418,28 +2418,39 @@ def _watchdog() -> None:
     in an attached pane, a crash) — revive it (HZ-1055: the agent with or
     without WhatsApp). PM steps have no long-lived session to revive (HZ-212): a dead
     farm-run-* session is reconcile's job. Finished jobs are forwarded here
-    too (HZ-378) — no third loop thread."""
+    too (HZ-378) — no third loop thread.
+
+    HZ-1133: an error in one pass is logged and the next pass runs — the
+    thread must never end, or finished jobs stop being forwarded. A failed
+    session check (e.g. a tmux timeout) is not "session gone": no revive."""
     while True:
         time.sleep(farm_config.TEST_WATCHDOG_INTERVAL_S)
-        with _lock:
-            if state["status"] != "running" or not state["project"]:
-                continue
-            wanted = [] if farm_config.FARM_AGENT_DISABLED else [(AGENT_SESSION, _maybe_launch_agent)]
-            if wanted and farm_config.FARM_WA_ENABLED:
-                wanted.append((_concierge_session_name(), _maybe_launch_concierge))
-        for name, launch in wanted:
-            # HZ-1056: a draining session is its drain thread's to relaunch.
-            if tmux_mgr.session_exists(name) or _agent_draining(name):
-                continue
-            print(f"farmd: watchdog reviving dead session {name}", flush=True)
-            try:
-                launch()
-            except Exception as exc:
-                print(f"farmd: watchdog revive failed: {exc}", flush=True)
         try:
-            _poll_jobs()
+            with _lock:
+                if state["status"] != "running" or not state["project"]:
+                    continue
+                wanted = [] if farm_config.FARM_AGENT_DISABLED else [(AGENT_SESSION, _maybe_launch_agent)]
+                if wanted and farm_config.FARM_WA_ENABLED:
+                    wanted.append((_concierge_session_name(), _maybe_launch_concierge))
+            for name, launch in wanted:
+                try:
+                    # HZ-1056: a draining session is its drain thread's to relaunch.
+                    if tmux_mgr.session_exists(name) or _agent_draining(name):
+                        continue
+                except Exception as exc:
+                    print(f"farmd: watchdog session check failed for {name}: {exc}", flush=True)
+                    continue
+                print(f"farmd: watchdog reviving dead session {name}", flush=True)
+                try:
+                    launch()
+                except Exception as exc:
+                    print(f"farmd: watchdog revive failed: {exc}", flush=True)
+            try:
+                _poll_jobs()
+            except Exception as exc:
+                print(f"farmd: job poll failed: {exc}", flush=True)
         except Exception as exc:
-            print(f"farmd: job poll failed: {exc}", flush=True)
+            print(f"farmd: watchdog pass failed: {exc}", flush=True)
 
 
 def _non_empty_str(value) -> bool:
