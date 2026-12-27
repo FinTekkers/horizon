@@ -433,7 +433,7 @@ export async function runPreMergeChecks(
 // HZ-1074: the repo's checks on one main commit (python -m farm.main_check),
 // for mainHealth.js. Same runner, environment, run reaping and two clocks as
 // runPreMergeChecks; no merge and no item. Resolves { ok, reason, sha,
-// failingCheck?, failedTests?, detail? } — reason 'checks_failed' is the one
+// failingCheck?, failedTests?, detail?, tail? } — reason 'checks_failed' is the one
 // result that means main is red. Never throws.
 export async function runMainCheck(repo, { sha, timeoutMs, queueTimeoutMs = timeoutMs, checkCommands = null, testEnvFile = null }) {
   if (!SHA_RE.test(sha || '')) return { ok: false, reason: 'bad_input', detail: 'not a full commit sha', sha }
@@ -484,6 +484,7 @@ export async function runMainCheck(repo, { sha, timeoutMs, queueTimeoutMs = time
     failingCheck: typeof parsed.failing_check === 'string' ? parsed.failing_check : null,
     failedTests,
     detail: typeof parsed.detail === 'string' ? parsed.detail : null,
+    tail: typeof parsed.tail === 'string' ? parsed.tail : null,
   }
 }
 
