@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from farm import farmd, tmux_mgr, workspaces
-from farm.config import LOGS_DIR, PM_MALFORMED_GRACE_S, QUEUE_DIR
+from farm.config import LOGS_DIR, PM_MALFORMED_GRACE_S, QUEUE_DIR, STATE_DIR
 from farm.tests.conflict_fixtures import (
     HZ157_CONFTEST,
     HZ157_CONFTEST_BRANCH_LINE,
@@ -31,6 +31,7 @@ from farm.tests.conflict_fixtures import (
     push_new_branch,
     seed_hz157_conftest_conflict,
 )
+from farm.tests.test_farmd_jobs import _write_finished, job_payload
 
 client = TestClient(farmd.app)
 
@@ -1114,6 +1115,92 @@ def _one_watchdog_pass(monkeypatch):
     with pytest.raises(_StopWatchdog):
         farmd._watchdog()
     return slept
+
+
+def _watchdog_passes(monkeypatch, n, slept):
+    """Runs `n` watchdog passes on this thread: stops on the n+1th sleep.
+    `slept` gets one entry per pass started, so fakes can tell passes apart."""
+    test_thread, real_sleep = threading.current_thread(), time.sleep
+
+    def n_pass_sleep(seconds):
+        if threading.current_thread() is not test_thread:
+            return real_sleep(seconds)
+        if len(slept) >= n:
+            raise _StopWatchdog
+        slept.append(seconds)
+
+    monkeypatch.setattr(farmd.time, "sleep", n_pass_sleep)
+    with pytest.raises(_StopWatchdog):
+        farmd._watchdog()
+    return slept
+
+
+def _tmux_hangs_on_pass_one(monkeypatch, slept):
+    """session_exists raises the tmux timeout while the first pass runs, then
+    answers normally (HZ-1133: the 26 Dec `tmux has-session` stall)."""
+    real_exists, failed = farmd.tmux_mgr.session_exists, []
+
+    def session_exists(name):
+        if len(slept) == 1:
+            failed.append(name)
+            raise subprocess.TimeoutExpired(["tmux", "has-session", "-t", name], 15)
+        return real_exists(name)
+
+    monkeypatch.setattr(farmd.tmux_mgr, "session_exists", session_exists)
+    return failed
+
+
+def test_hz1133_a_tmux_stall_in_one_watchdog_pass_still_polls_jobs_and_the_next_pass_runs(running_farm, fake_tmux, monkeypatch):
+    """Metric 1: the session check raises on pass one; that pass still polls
+    jobs, nothing is revived because of the stall, and pass two runs."""
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+    slept = []
+    failed = _tmux_hangs_on_pass_one(monkeypatch, slept)
+    polls = []
+    monkeypatch.setattr(farmd, "_poll_jobs", lambda: polls.append(len(slept)))
+    revives = []
+    monkeypatch.setattr(farmd, "_maybe_launch_agent", lambda: revives.append(len(slept)))
+
+    _watchdog_passes(monkeypatch, 2, slept)
+
+    assert slept == [15, 15]  # the interval is unchanged and pass two ran
+    assert failed == ["farm-agent-_shared"]
+    assert polls == [1, 2]  # the stalled pass still polled jobs
+    assert 1 not in revives  # a stall is never "session gone"
+    assert revives == [2]  # pass two saw the session really missing and revived it
+
+
+def test_hz1133_a_finished_job_is_forwarded_exactly_once_across_a_stalled_pass(running_farm, fake_tmux, monkeypatch, tmp_path):
+    """Metric 2: a finished job is forwarded on the pass whose session check
+    stalled, once, and its task file is released; the next pass sends nothing."""
+    monkeypatch.setattr(farmd.farm_config, "FARM_AGENT_DISABLED", False)
+    monkeypatch.setattr(farmd.farm_config, "FARM_WA_ENABLED", False)
+    fake_tmux.sessions.add("farm-agent-_shared")  # alive: pass two revives nothing
+    farmd.JOB_SESSIONS.clear()
+    farmd.launch_job(job_payload(9131, repo_dir=str(tmp_path)))
+    _write_finished("HZ-13", ".")
+    task_file = QUEUE_DIR / "jobs" / "active" / "9131.json"
+    forwarded = []
+    monkeypatch.setattr(farmd, "_forward_result", lambda body: forwarded.append(body) or 200)
+    slept = []
+    failed = _tmux_hangs_on_pass_one(monkeypatch, slept)
+
+    try:
+        _watchdog_passes(monkeypatch, 2, slept)
+        released = not task_file.exists()
+    finally:
+        task_file.unlink(missing_ok=True)
+        (QUEUE_DIR / "jobs" / "active" / "9131.env.json").unlink(missing_ok=True)
+        (STATE_DIR / "jobs" / "HZ-13.json").unlink(missing_ok=True)
+        farmd.JOB_SESSIONS.pop("9131", None)
+        fake_tmux.sessions.discard("farm-job-hz-13")
+
+    assert slept == [15, 15]
+    assert "farm-agent-_shared" in failed
+    assert [body["run_id"] for body in forwarded] == [9131]
+    assert forwarded[0]["ok"] is True
+    assert released  # delivered: the task file is released
 
 
 def _new_sessions(fake_tmux):
