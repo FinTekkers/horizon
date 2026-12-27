@@ -140,6 +140,9 @@ def run(
         ]
         if model:
             cmd += ["--model", model]
+        # HZ-1135: the chosen model id alone decides contributor mode — the
+        # machine's own Muse setting never does (docs/providers/muse-code.md).
+        cmd += ["--contributor-mode", "on" if (model or "").endswith("-contributor") else "off"]
 
         try:
             # HZ-140: same scrub as the claude provider — no model subprocess
