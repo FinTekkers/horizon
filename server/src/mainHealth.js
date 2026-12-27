@@ -31,6 +31,8 @@ import { repoLinks } from './links.js'
 import { MAIN_CHECK_ENABLED, MAIN_CHECK_TIMEOUT_MS, PREMERGE_QUEUE_TIMEOUT_MS } from './config.js'
 
 const SHA_RE = /^[0-9a-f]{40}$/
+// mainChecks.js cuts `detail` from the front; an error ends the output.
+const RED_DETAIL_CHARS = 2000
 
 let log = null
 let started = false
@@ -97,11 +99,14 @@ function start(repo, sha) {
 }
 
 // premerge.js's result as a main_check outcome: checks_failed is red, every
-// other failure is a check that could not run.
+// other failure is a check that could not run. A red keeps the end of the
+// check's output (already redacted by farm/checks.py) as its row's detail: a
+// command can exit non-zero with every test passed, and then nothing else
+// says why.
 export function outcomeOf(result) {
   if (result?.ok === true) return { state: 'green' }
   if (result?.reason === 'checks_failed') {
-    return { state: 'red', reason: result.reason, failingCheck: result.failingCheck ?? null, failingTests: result.failedTests ?? [] }
+    return { state: 'red', reason: result.reason, failingCheck: result.failingCheck ?? null, failingTests: result.failedTests ?? [], detail: result.tail?.slice(-RED_DETAIL_CHARS) ?? null }
   }
   return { state: 'error', reason: result?.reason || 'crash', detail: result?.detail ?? null }
 }

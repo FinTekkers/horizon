@@ -426,6 +426,10 @@ All three levers are config; no code revert is needed.
   600s budget for the whole `npm run test:e2e` (installs and unit tests
   included) and Playwright ends a slow run and writes `e2e.xml` before the
   farm kills it. Still a fixed number and still the contention detector.
+  Raised on 2026-12-27 from 540s to 900s: the suite alone (188 tests) reached
+  8.4 to 9.0 minutes, and all-pass runs were cut off, which turned main red
+  with no failing test named. The host's `FARM_CHECK_TIMEOUT_S` is 1200s, so
+  Playwright still ends a slow run first.
 
 Stale slot files under `$FARM_HOME/locks/checks/` need no cleanup — `flock`
 state is held by the kernel, not by the files' contents.

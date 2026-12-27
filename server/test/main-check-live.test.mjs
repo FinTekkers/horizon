@@ -21,6 +21,7 @@ delete process.env.FARM_URL
 delete process.env.MAIN_CHECK_ENABLED
 delete process.env.PREMERGE_PYTHON
 
+const { db } = await import('../src/db.js')
 const store = await import('../src/store.js')
 const mainHealth = await import('../src/mainHealth.js')
 const { mainRedOf, mainStateOf } = await import('../src/mainChecks.js')
@@ -71,6 +72,9 @@ test('a failing test on main is red and named; a later passing commit clears it'
   assert.equal(holding.sha, red)
   assert.ok(holding.failingTests.some((t) => t.includes('test_board_hides_stale_items')), JSON.stringify(holding))
   assert.match(holding.failingCheck, /pytest/)
+  const { detail } = db.prepare('SELECT detail FROM main_check WHERE repo = ? AND sha = ?').get(REPO, red)
+  assert.match(detail, /1 failed/)
+  assert.equal(state.detail, null, 'the output stays in the row, off the Farm health page')
 
   const green = pushMain('def test_board_hides_stale_items():\n    assert True\n')
   mainHealth.noteMainHead(REPO, green)

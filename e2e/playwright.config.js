@@ -112,7 +112,11 @@ export default defineConfig({
   // Playwright usually ends the run itself and writes e2e.xml first. Measured
   // 2026-11-22 at load 0.5: 470s wall, 426s of it Playwright (152 tests), so
   // ~44s of overhead.
-  globalTimeout: 540_000,
+  // 2026-12-27: 900s. The suite (188 tests) now takes 8.4 to 9.0 minutes on a
+  // host with one other check running, so 540s cut off runs with every test
+  // passing and turned main red twice. FARM_CHECK_TIMEOUT_S has been 1200s on
+  // the host since 2026-11-20, so this still fires first.
+  globalTimeout: 900_000,
   globalSetup: './global-setup.js',
   // HZ-327: under a farm check run, also JUnit XML into the run's report dir —
   // one row per spec in the repo's test history. HZ-949: plus e2e.jsonl, one
