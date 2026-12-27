@@ -226,8 +226,8 @@ test('metrics 3 and 4: the real config keeps list and junit, adds the reporter, 
   const dir = reportDir()
   const config = await importRealConfig(dir)
   assert.equal(typeof config.globalTimeout, 'number')
-  // FARM_CHECK_TIMEOUT_S's default, 600s, bounds the whole `npm run test:e2e`.
-  assert.ok(config.globalTimeout < 600_000, `globalTimeout ${config.globalTimeout}`)
+  // The host's FARM_CHECK_TIMEOUT_S, 1200s, bounds the whole `npm run test:e2e`.
+  assert.ok(config.globalTimeout < 1_200_000, `globalTimeout ${config.globalTimeout}`)
   assert.deepEqual(config.reporter, [
     ['list'],
     ['junit', { outputFile: join(dir, 'e2e.xml') }],
