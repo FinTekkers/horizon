@@ -1,0 +1,477 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="6" failures="0" skipped="0" tests="6" time="182.233" timestamp="2026-12-28T02:19:45.190580+00:00" hostname="ip-10-0-15-150"><testcase classname="farm.tests.test_db_changes" name="test_backfill_summary_against_postgres" time="0.704"><error message="failed on setup with &quot;subprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/data', '-l', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', '-t', '60', '-o', &quot;-k /tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm -c listen_addresses='' -p 5432 -F&quot;, 'start']' returned non-zero exit status 1.&quot;">@pytest.fixture(scope="module")
+    def pg():
+        """{"dsn", "psql"} for a fresh cluster with trust auth on a private
+        socket. The DSN carries a marker password (trust ignores it) so the leak
+        test can look for it everywhere the summary goes."""
+        pytest.importorskip("psycopg", reason="psycopg is not installed in this interpreter (farm/requirements-db.txt installs it)")
+        bindir = _pg_bindir()
+        if not bindir:
+            pytest.skip("no Postgres server binaries (initdb, pg_ctl) via pg_config --bindir or PATH")
+        # A Unix socket path must fit in ~108 bytes; pytest's tmp_path can exceed it.
+        root = Path(tempfile.mkdtemp(prefix="hz814pg-", dir=tempfile.gettempdir()))
+        data, log = root / "data", root / "server.log"
+        subprocess.run(
+            [f"{bindir}/initdb", "-D", str(data), "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-sync"],
+            check=True,
+            capture_output=True,
+        )
+&gt;       subprocess.run(
+            [f"{bindir}/pg_ctl", "-D", str(data), "-l", str(log), "-w", "-t", "60", "-o", f"-k {root} -c listen_addresses='' -p 5432 -F", "start"],
+            check=True,
+            capture_output=True,
+        )
+
+farm/tests/test_db_changes.py:90: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+input = None, capture_output = True, timeout = None, check = True
+popenargs = (['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2...n-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', ...],)
+kwargs = {'stdout': -1, 'stderr': -1}
+
+    def run(*popenargs,
+            input=None, capture_output=False, timeout=None, check=False, **kwargs):
+        """Run command with arguments and return a CompletedProcess instance.
+    
+        The returned instance will have attributes args, returncode, stdout and
+        stderr. By default, stdout and stderr are not captured, and those attributes
+        will be None. Pass stdout=PIPE and/or stderr=PIPE in order to capture them,
+        or pass capture_output=True to capture both.
+    
+        If check is True and the exit code was non-zero, it raises a
+        CalledProcessError. The CalledProcessError object will have the return code
+        in the returncode attribute, and output &amp; stderr attributes if those streams
+        were captured.
+    
+        If timeout is given, and the process takes too long, a TimeoutExpired
+        exception will be raised.
+    
+        There is an optional argument "input", allowing you to
+        pass bytes or a string to the subprocess's stdin.  If you use this argument
+        you may not also use the Popen constructor's "stdin" argument, as
+        it will be used internally.
+    
+        By default, all communication is in bytes, and therefore any "input" should
+        be bytes, and the stdout and stderr will be bytes. If in text mode, any
+        "input" should be a string, and stdout and stderr will be strings decoded
+        according to locale encoding, or by "encoding" if set. Text mode is
+        triggered by setting any of text, encoding, errors or universal_newlines.
+    
+        The other arguments are the same as for the Popen constructor.
+        """
+        if input is not None:
+            if kwargs.get('stdin') is not None:
+                raise ValueError('stdin and input arguments may not both be used.')
+            kwargs['stdin'] = PIPE
+    
+        if capture_output:
+            if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+                raise ValueError('stdout and stderr arguments may not be used '
+                                 'with capture_output.')
+            kwargs['stdout'] = PIPE
+            kwargs['stderr'] = PIPE
+    
+        with Popen(*popenargs, **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(input, timeout=timeout)
+            except TimeoutExpired as exc:
+                process.kill()
+                if _mswindows:
+                    # Windows accumulates the output in a single blocking
+                    # read() call run on child threads, with the timeout
+                    # being done in a join() on those threads.  communicate()
+                    # _after_ kill() is required to collect that and add it
+                    # to the exception.
+                    exc.stdout, exc.stderr = process.communicate()
+                else:
+                    # POSIX _communicate already populated the output so
+                    # far into the TimeoutExpired exception.
+                    process.wait()
+                raise
+            except:  # Including KeyboardInterrupt, communicate handled that.
+                process.kill()
+                # We don't call process.wait() as .__exit__ does that for us.
+                raise
+            retcode = process.poll()
+            if check and retcode:
+&gt;               raise CalledProcessError(retcode, process.args,
+                                         output=stdout, stderr=stderr)
+E               subprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/data', '-l', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', '-t', '60', '-o', "-k /tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm -c listen_addresses='' -p 5432 -F", 'start']' returned non-zero exit status 1.
+
+/usr/lib/python3.12/subprocess.py:571: CalledProcessError</error></testcase><testcase classname="farm.tests.test_db_changes" name="test_the_snapshot_connection_refuses_writes" time="0.000"><error message="failed on setup with &quot;subprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/data', '-l', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', '-t', '60', '-o', &quot;-k /tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm -c listen_addresses='' -p 5432 -F&quot;, 'start']' returned non-zero exit status 1.&quot;">@pytest.fixture(scope="module")
+    def pg():
+        """{"dsn", "psql"} for a fresh cluster with trust auth on a private
+        socket. The DSN carries a marker password (trust ignores it) so the leak
+        test can look for it everywhere the summary goes."""
+        pytest.importorskip("psycopg", reason="psycopg is not installed in this interpreter (farm/requirements-db.txt installs it)")
+        bindir = _pg_bindir()
+        if not bindir:
+            pytest.skip("no Postgres server binaries (initdb, pg_ctl) via pg_config --bindir or PATH")
+        # A Unix socket path must fit in ~108 bytes; pytest's tmp_path can exceed it.
+        root = Path(tempfile.mkdtemp(prefix="hz814pg-", dir=tempfile.gettempdir()))
+        data, log = root / "data", root / "server.log"
+        subprocess.run(
+            [f"{bindir}/initdb", "-D", str(data), "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-sync"],
+            check=True,
+            capture_output=True,
+        )
+&gt;       subprocess.run(
+            [f"{bindir}/pg_ctl", "-D", str(data), "-l", str(log), "-w", "-t", "60", "-o", f"-k {root} -c listen_addresses='' -p 5432 -F", "start"],
+            check=True,
+            capture_output=True,
+        )
+
+farm/tests/test_db_changes.py:90: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+input = None, capture_output = True, timeout = None, check = True
+popenargs = (['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2...n-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', ...],)
+kwargs = {'stdout': -1, 'stderr': -1}
+
+    def run(*popenargs,
+            input=None, capture_output=False, timeout=None, check=False, **kwargs):
+        """Run command with arguments and return a CompletedProcess instance.
+    
+        The returned instance will have attributes args, returncode, stdout and
+        stderr. By default, stdout and stderr are not captured, and those attributes
+        will be None. Pass stdout=PIPE and/or stderr=PIPE in order to capture them,
+        or pass capture_output=True to capture both.
+    
+        If check is True and the exit code was non-zero, it raises a
+        CalledProcessError. The CalledProcessError object will have the return code
+        in the returncode attribute, and output &amp; stderr attributes if those streams
+        were captured.
+    
+        If timeout is given, and the process takes too long, a TimeoutExpired
+        exception will be raised.
+    
+        There is an optional argument "input", allowing you to
+        pass bytes or a string to the subprocess's stdin.  If you use this argument
+        you may not also use the Popen constructor's "stdin" argument, as
+        it will be used internally.
+    
+        By default, all communication is in bytes, and therefore any "input" should
+        be bytes, and the stdout and stderr will be bytes. If in text mode, any
+        "input" should be a string, and stdout and stderr will be strings decoded
+        according to locale encoding, or by "encoding" if set. Text mode is
+        triggered by setting any of text, encoding, errors or universal_newlines.
+    
+        The other arguments are the same as for the Popen constructor.
+        """
+        if input is not None:
+            if kwargs.get('stdin') is not None:
+                raise ValueError('stdin and input arguments may not both be used.')
+            kwargs['stdin'] = PIPE
+    
+        if capture_output:
+            if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+                raise ValueError('stdout and stderr arguments may not be used '
+                                 'with capture_output.')
+            kwargs['stdout'] = PIPE
+            kwargs['stderr'] = PIPE
+    
+        with Popen(*popenargs, **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(input, timeout=timeout)
+            except TimeoutExpired as exc:
+                process.kill()
+                if _mswindows:
+                    # Windows accumulates the output in a single blocking
+                    # read() call run on child threads, with the timeout
+                    # being done in a join() on those threads.  communicate()
+                    # _after_ kill() is required to collect that and add it
+                    # to the exception.
+                    exc.stdout, exc.stderr = process.communicate()
+                else:
+                    # POSIX _communicate already populated the output so
+                    # far into the TimeoutExpired exception.
+                    process.wait()
+                raise
+            except:  # Including KeyboardInterrupt, communicate handled that.
+                process.kill()
+                # We don't call process.wait() as .__exit__ does that for us.
+                raise
+            retcode = process.poll()
+            if check and retcode:
+&gt;               raise CalledProcessError(retcode, process.args,
+                                         output=stdout, stderr=stderr)
+E               subprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/data', '-l', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', '-t', '60', '-o', "-k /tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm -c listen_addresses='' -p 5432 -F", 'start']' returned non-zero exit status 1.
+
+/usr/lib/python3.12/subprocess.py:571: CalledProcessError</error></testcase><testcase classname="farm.tests.test_db_changes" name="test_a_locked_table_is_a_snapshot_timeout_and_the_run_still_finishes" time="0.000"><error message="failed on setup with &quot;subprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/data', '-l', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', '-t', '60', '-o', &quot;-k /tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm -c listen_addresses='' -p 5432 -F&quot;, 'start']' returned non-zero exit status 1.&quot;">@pytest.fixture(scope="module")
+    def pg():
+        """{"dsn", "psql"} for a fresh cluster with trust auth on a private
+        socket. The DSN carries a marker password (trust ignores it) so the leak
+        test can look for it everywhere the summary goes."""
+        pytest.importorskip("psycopg", reason="psycopg is not installed in this interpreter (farm/requirements-db.txt installs it)")
+        bindir = _pg_bindir()
+        if not bindir:
+            pytest.skip("no Postgres server binaries (initdb, pg_ctl) via pg_config --bindir or PATH")
+        # A Unix socket path must fit in ~108 bytes; pytest's tmp_path can exceed it.
+        root = Path(tempfile.mkdtemp(prefix="hz814pg-", dir=tempfile.gettempdir()))
+        data, log = root / "data", root / "server.log"
+        subprocess.run(
+            [f"{bindir}/initdb", "-D", str(data), "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-sync"],
+            check=True,
+            capture_output=True,
+        )
+&gt;       subprocess.run(
+            [f"{bindir}/pg_ctl", "-D", str(data), "-l", str(log), "-w", "-t", "60", "-o", f"-k {root} -c listen_addresses='' -p 5432 -F", "start"],
+            check=True,
+            capture_output=True,
+        )
+
+farm/tests/test_db_changes.py:90: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+input = None, capture_output = True, timeout = None, check = True
+popenargs = (['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2...n-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', ...],)
+kwargs = {'stdout': -1, 'stderr': -1}
+
+    def run(*popenargs,
+            input=None, capture_output=False, timeout=None, check=False, **kwargs):
+        """Run command with arguments and return a CompletedProcess instance.
+    
+        The returned instance will have attributes args, returncode, stdout and
+        stderr. By default, stdout and stderr are not captured, and those attributes
+        will be None. Pass stdout=PIPE and/or stderr=PIPE in order to capture them,
+        or pass capture_output=True to capture both.
+    
+        If check is True and the exit code was non-zero, it raises a
+        CalledProcessError. The CalledProcessError object will have the return code
+        in the returncode attribute, and output &amp; stderr attributes if those streams
+        were captured.
+    
+        If timeout is given, and the process takes too long, a TimeoutExpired
+        exception will be raised.
+    
+        There is an optional argument "input", allowing you to
+        pass bytes or a string to the subprocess's stdin.  If you use this argument
+        you may not also use the Popen constructor's "stdin" argument, as
+        it will be used internally.
+    
+        By default, all communication is in bytes, and therefore any "input" should
+        be bytes, and the stdout and stderr will be bytes. If in text mode, any
+        "input" should be a string, and stdout and stderr will be strings decoded
+        according to locale encoding, or by "encoding" if set. Text mode is
+        triggered by setting any of text, encoding, errors or universal_newlines.
+    
+        The other arguments are the same as for the Popen constructor.
+        """
+        if input is not None:
+            if kwargs.get('stdin') is not None:
+                raise ValueError('stdin and input arguments may not both be used.')
+            kwargs['stdin'] = PIPE
+    
+        if capture_output:
+            if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+                raise ValueError('stdout and stderr arguments may not be used '
+                                 'with capture_output.')
+            kwargs['stdout'] = PIPE
+            kwargs['stderr'] = PIPE
+    
+        with Popen(*popenargs, **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(input, timeout=timeout)
+            except TimeoutExpired as exc:
+                process.kill()
+                if _mswindows:
+                    # Windows accumulates the output in a single blocking
+                    # read() call run on child threads, with the timeout
+                    # being done in a join() on those threads.  communicate()
+                    # _after_ kill() is required to collect that and add it
+                    # to the exception.
+                    exc.stdout, exc.stderr = process.communicate()
+                else:
+                    # POSIX _communicate already populated the output so
+                    # far into the TimeoutExpired exception.
+                    process.wait()
+                raise
+            except:  # Including KeyboardInterrupt, communicate handled that.
+                process.kill()
+                # We don't call process.wait() as .__exit__ does that for us.
+                raise
+            retcode = process.poll()
+            if check and retcode:
+&gt;               raise CalledProcessError(retcode, process.args,
+                                         output=stdout, stderr=stderr)
+E               subprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/data', '-l', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', '-t', '60', '-o', "-k /tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm -c listen_addresses='' -p 5432 -F", 'start']' returned non-zero exit status 1.
+
+/usr/lib/python3.12/subprocess.py:571: CalledProcessError</error></testcase><testcase classname="farm.tests.test_db_changes" name="test_no_value_leaks_into_the_state_log_view_or_artifact" time="0.000"><error message="failed on setup with &quot;subprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/data', '-l', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', '-t', '60', '-o', &quot;-k /tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm -c listen_addresses='' -p 5432 -F&quot;, 'start']' returned non-zero exit status 1.&quot;">@pytest.fixture(scope="module")
+    def pg():
+        """{"dsn", "psql"} for a fresh cluster with trust auth on a private
+        socket. The DSN carries a marker password (trust ignores it) so the leak
+        test can look for it everywhere the summary goes."""
+        pytest.importorskip("psycopg", reason="psycopg is not installed in this interpreter (farm/requirements-db.txt installs it)")
+        bindir = _pg_bindir()
+        if not bindir:
+            pytest.skip("no Postgres server binaries (initdb, pg_ctl) via pg_config --bindir or PATH")
+        # A Unix socket path must fit in ~108 bytes; pytest's tmp_path can exceed it.
+        root = Path(tempfile.mkdtemp(prefix="hz814pg-", dir=tempfile.gettempdir()))
+        data, log = root / "data", root / "server.log"
+        subprocess.run(
+            [f"{bindir}/initdb", "-D", str(data), "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-sync"],
+            check=True,
+            capture_output=True,
+        )
+&gt;       subprocess.run(
+            [f"{bindir}/pg_ctl", "-D", str(data), "-l", str(log), "-w", "-t", "60", "-o", f"-k {root} -c listen_addresses='' -p 5432 -F", "start"],
+            check=True,
+            capture_output=True,
+        )
+
+farm/tests/test_db_changes.py:90: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+input = None, capture_output = True, timeout = None, check = True
+popenargs = (['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2...n-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', ...],)
+kwargs = {'stdout': -1, 'stderr': -1}
+
+    def run(*popenargs,
+            input=None, capture_output=False, timeout=None, check=False, **kwargs):
+        """Run command with arguments and return a CompletedProcess instance.
+    
+        The returned instance will have attributes args, returncode, stdout and
+        stderr. By default, stdout and stderr are not captured, and those attributes
+        will be None. Pass stdout=PIPE and/or stderr=PIPE in order to capture them,
+        or pass capture_output=True to capture both.
+    
+        If check is True and the exit code was non-zero, it raises a
+        CalledProcessError. The CalledProcessError object will have the return code
+        in the returncode attribute, and output &amp; stderr attributes if those streams
+        were captured.
+    
+        If timeout is given, and the process takes too long, a TimeoutExpired
+        exception will be raised.
+    
+        There is an optional argument "input", allowing you to
+        pass bytes or a string to the subprocess's stdin.  If you use this argument
+        you may not also use the Popen constructor's "stdin" argument, as
+        it will be used internally.
+    
+        By default, all communication is in bytes, and therefore any "input" should
+        be bytes, and the stdout and stderr will be bytes. If in text mode, any
+        "input" should be a string, and stdout and stderr will be strings decoded
+        according to locale encoding, or by "encoding" if set. Text mode is
+        triggered by setting any of text, encoding, errors or universal_newlines.
+    
+        The other arguments are the same as for the Popen constructor.
+        """
+        if input is not None:
+            if kwargs.get('stdin') is not None:
+                raise ValueError('stdin and input arguments may not both be used.')
+            kwargs['stdin'] = PIPE
+    
+        if capture_output:
+            if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+                raise ValueError('stdout and stderr arguments may not be used '
+                                 'with capture_output.')
+            kwargs['stdout'] = PIPE
+            kwargs['stderr'] = PIPE
+    
+        with Popen(*popenargs, **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(input, timeout=timeout)
+            except TimeoutExpired as exc:
+                process.kill()
+                if _mswindows:
+                    # Windows accumulates the output in a single blocking
+                    # read() call run on child threads, with the timeout
+                    # being done in a join() on those threads.  communicate()
+                    # _after_ kill() is required to collect that and add it
+                    # to the exception.
+                    exc.stdout, exc.stderr = process.communicate()
+                else:
+                    # POSIX _communicate already populated the output so
+                    # far into the TimeoutExpired exception.
+                    process.wait()
+                raise
+            except:  # Including KeyboardInterrupt, communicate handled that.
+                process.kill()
+                # We don't call process.wait() as .__exit__ does that for us.
+                raise
+            retcode = process.poll()
+            if check and retcode:
+&gt;               raise CalledProcessError(retcode, process.args,
+                                         output=stdout, stderr=stderr)
+E               subprocess.CalledProcessError: Command '['/usr/lib/postgresql/16/bin/pg_ctl', '-D', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/data', '-l', '/tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm/server.log', '-w', '-t', '60', '-o', "-k /tmp/horizon-chk-tmp-4enek05f/horizon-run-2979142-c8zb80nh/horizon-run-2979144-afaxajza/hz814pg-4k08_qfm -c listen_addresses='' -p 5432 -F", 'start']' returned non-zero exit status 1.
+
+/usr/lib/python3.12/subprocess.py:571: CalledProcessError</error></testcase><testcase classname="farm.tests.test_rehearsal" name="test_real_metric_2_an_insert_is_refused_as_rehearsal_write_refused_and_no_row_changes" time="90.526"><error message="failed on setup with &quot;Failed: the Postgres container never became ready&quot;">real = '/usr/bin/podman'
+
+    @pytest.fixture
+    def pg(real):
+        """A throwaway Postgres on a Unix socket only (no TCP), from PG_IMAGE:
+        `owner` (a superuser) owns table `prices` with 3 rows; `ro` may only
+        SELECT it. The socket dir is the same path on the host and in the
+        sandbox, so one DSN works on both sides."""
+        _need(_image_ready(PG_IMAGE))
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            _need("psycopg is not installed in the farm venv — NOT verified")
+        sock = tempfile.mkdtemp(prefix="hz839pg-")
+        os.chmod(sock, 0o777)
+        name = f"hz839-pg-{os.getpid()}-{int(time.monotonic() * 1000) % 100000}"
+        started = subprocess.run(
+            [
+                REAL_PODMAN, "run", "-d", "--rm", "--name", name, "--network=none", "--userns=keep-id", "--user", f"{os.getuid()}:{os.getgid()}",
+                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_USER=owner", "-e", "PGDATA=/tmp/pgdata", "--tmpfs", "/tmp",
+                "-v", f"{sock}:/var/run/postgresql", PG_IMAGE, "-c", "listen_addresses=",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if started.returncode != 0:
+            shutil.rmtree(sock, ignore_errors=True)
+            _need(f"the Postgres container did not start ({started.stderr.strip()[:200]}) — NOT verified")
+        owner = f"host={sock} user=owner dbname=owner"
+        ro = f"host={sock} user=ro dbname=owner"
+        try:
+            deadline = time.monotonic() + 90
+            while True:
+                logs = subprocess.run([REAL_PODMAN, "logs", name], capture_output=True, text=True)
+                if "init process complete" in logs.stdout + logs.stderr and db_changes.role_can_write(owner) is not None:
+                    break
+                if time.monotonic() &gt; deadline:
+&gt;                   pytest.fail("the Postgres container never became ready")
+E                   Failed: the Postgres container never became ready
+
+farm/tests/test_rehearsal.py:457: Failed</error></testcase><testcase classname="farm.tests.test_rehearsal" name="test_real_metric_2_a_set_bypass_is_caught_and_a_writable_role_is_refused_before_any_command" time="90.354"><error message="failed on setup with &quot;Failed: the Postgres container never became ready&quot;">real = '/usr/bin/podman'
+
+    @pytest.fixture
+    def pg(real):
+        """A throwaway Postgres on a Unix socket only (no TCP), from PG_IMAGE:
+        `owner` (a superuser) owns table `prices` with 3 rows; `ro` may only
+        SELECT it. The socket dir is the same path on the host and in the
+        sandbox, so one DSN works on both sides."""
+        _need(_image_ready(PG_IMAGE))
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            _need("psycopg is not installed in the farm venv — NOT verified")
+        sock = tempfile.mkdtemp(prefix="hz839pg-")
+        os.chmod(sock, 0o777)
+        name = f"hz839-pg-{os.getpid()}-{int(time.monotonic() * 1000) % 100000}"
+        started = subprocess.run(
+            [
+                REAL_PODMAN, "run", "-d", "--rm", "--name", name, "--network=none", "--userns=keep-id", "--user", f"{os.getuid()}:{os.getgid()}",
+                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_USER=owner", "-e", "PGDATA=/tmp/pgdata", "--tmpfs", "/tmp",
+                "-v", f"{sock}:/var/run/postgresql", PG_IMAGE, "-c", "listen_addresses=",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if started.returncode != 0:
+            shutil.rmtree(sock, ignore_errors=True)
+            _need(f"the Postgres container did not start ({started.stderr.strip()[:200]}) — NOT verified")
+        owner = f"host={sock} user=owner dbname=owner"
+        ro = f"host={sock} user=ro dbname=owner"
+        try:
+            deadline = time.monotonic() + 90
+            while True:
+                logs = subprocess.run([REAL_PODMAN, "logs", name], capture_output=True, text=True)
+                if "init process complete" in logs.stdout + logs.stderr and db_changes.role_can_write(owner) is not None:
+                    break
+                if time.monotonic() &gt; deadline:
+&gt;                   pytest.fail("the Postgres container never became ready")
+E                   Failed: the Postgres container never became ready
+
+farm/tests/test_rehearsal.py:457: Failed</error></testcase></testsuite></testsuites>
