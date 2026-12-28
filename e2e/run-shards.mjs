@@ -1,7 +1,7 @@
 // HZ-1139: run the Playwright suite as three `--shard` parts at once, each
 // with its own server, browser, run key and report subfolder. `e2e/package.json`
-// `test` calls this after the node unit tests; `node run-shards.mjs <specs>`
-// with spec names runs just those, in one plain unsharded run.
+// `test` calls this after the node unit tests; any argument (e.g. spec names)
+// means one plain unsharded `playwright test` run with those arguments.
 //
 // Each part keeps `workers: 1`, so cross-spec state assumptions stay true.
 // The parts stay in this process's group (never `detached`), so the farm's
@@ -15,52 +15,6 @@ import { fileURLToPath } from 'node:url'
 const E2E_DIR = dirname(fileURLToPath(import.meta.url))
 export const PLAYWRIGHT_BIN = join(E2E_DIR, 'node_modules', '.bin', 'playwright')
 export const TOTAL = 3
-
-// `playwright test` options that take a value: the next arg belongs to the
-// flag, so neither is a spec name. `--opt=value` never consumes. Anything
-// unknown is treated as a boolean flag — a value after it then reads as a
-// spec name and the run goes unsharded, which is only slower, never wrong.
-const VALUE_FLAGS = new Set([
-  '-c',
-  '--config',
-  '-g',
-  '--grep',
-  '--grep-invert',
-  '--ignore-snapshots',
-  '--max-failures',
-  '--only-changed',
-  '--output',
-  '--project',
-  '--reporter',
-  '--retries',
-  '--shard',
-  '--timeout',
-  '--global-timeout',
-  '--trace',
-  '--tsconfig',
-  '--ui-port',
-  '--update-snapshots',
-  '--update-source-method',
-  '--workers',
-])
-
-// True when argv names spec files, i.e. any positional arg.
-export function namesSpecs(argv) {
-  let i = 0
-  while (i < argv.length) {
-    const arg = argv[i]
-    if (arg === '--') return i + 1 < argv.length
-    if (arg.startsWith('-') && arg.length > 1) {
-      const name = arg.split('=')[0]
-      i += VALUE_FLAGS.has(name) && !arg.includes('=') ? 2 : 1
-      continue
-    }
-    return true
-  }
-  return false
-}
-
-const hasOwnShard = (argv) => argv.some((arg) => arg === '--shard' || arg.startsWith('--shard='))
 
 // One part's env: its own run key (the current default plus `#shard-N`, so
 // two worktrees never share one and neither do two parts), its own report
@@ -83,9 +37,12 @@ export function shardArgs(n, total, extra = []) {
 }
 
 // Runs the suite and resolves with the exit code: 0 only if every part exits
-// 0. `spawn`, `command`, `cwd` and `write` are injectable for tests.
-export function runShards({ total = TOTAL, argv = [], env = process.env, spawn = nodeSpawn, command = PLAYWRIGHT_BIN, cwd = E2E_DIR, write = (s) => process.stdout.write(s) } = {}) {
-  if (namesSpecs(argv) || hasOwnShard(argv)) {
+// 0. Any argument means one plain `playwright test` run with those arguments;
+// with no arguments the suite runs as `total` shard parts. `spawn`,
+// `command`, `cwd`, `write` and `extraArgs` (appended to each part's args)
+// are injectable for tests.
+export function runShards({ total = TOTAL, argv = [], extraArgs = [], env = process.env, spawn = nodeSpawn, command = PLAYWRIGHT_BIN, cwd = E2E_DIR, write = (s) => process.stdout.write(s) } = {}) {
+  if (argv.length > 0) {
     return new Promise((resolve) => {
       const child = spawn(command, ['test', ...argv], { env, cwd, stdio: 'inherit' })
       child.on('error', () => resolve(1))
@@ -118,8 +75,12 @@ export function runShards({ total = TOTAL, argv = [], env = process.env, spawn =
       parts.push(part)
       // Same group as this process (no `detached`): the farm's killpg and an
       // operator's Ctrl-C reach the parts, and the forwarding above finishes it.
-      const child = spawn(command, shardArgs(n, total, argv), { env: shardEnv(env, n), cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(command, shardArgs(n, total, extraArgs), { env: shardEnv(env, n), cwd, stdio: ['ignore', 'pipe', 'pipe'] })
       part.child = child
+      // Strings, not Buffers: `output += chunk` on raw Buffers would split
+      // multi-byte characters at chunk boundaries.
+      child.stdout.setEncoding('utf8')
+      child.stderr.setEncoding('utf8')
       child.stdout.on('data', (chunk) => (part.output += chunk))
       child.stderr.on('data', (chunk) => (part.output += chunk))
       child.on('error', (err) => {

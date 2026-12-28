@@ -15,7 +15,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runShards, shardEnv, shardArgs, namesSpecs, PLAYWRIGHT_BIN, TOTAL } from './run-shards.mjs'
+import { runShards, shardEnv, shardArgs, PLAYWRIGHT_BIN, TOTAL } from './run-shards.mjs'
 
 const E2E = dirname(fileURLToPath(import.meta.url))
 const FIXTURE_CONFIG = join(E2E, 'reporter-fixture', 'playwright.config.js')
@@ -37,6 +37,8 @@ function stubSpawn() {
     const child = new EventEmitter()
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
+    child.stdout.setEncoding = () => {}
+    child.stderr.setEncoding = () => {}
     child.killed = []
     child.kill = (signal) => {
       child.killed.push(signal)
@@ -76,22 +78,10 @@ test('shardArgs: shard flag, per-part output dir, then the extra args', () => {
   assert.deepEqual(shardArgs(2, 3, ['-c', 'cfg']), ['test', '--shard=2/3', '--output=test-results/shard-2', '-c', 'cfg'])
 })
 
-test('namesSpecs: options are not spec names, positionals are', () => {
-  assert.equal(namesSpecs([]), false)
-  assert.equal(namesSpecs(['-c', 'cfg']), false)
-  assert.equal(namesSpecs(['--grep', 'x']), false)
-  assert.equal(namesSpecs(['--grep=x']), false)
-  assert.equal(namesSpecs(['-c', FIXTURE_CONFIG, '--grep', 'shard selection']), false)
-  assert.equal(namesSpecs(['tests/47-main-red-hold.spec.js']), true)
-  assert.equal(namesSpecs(['-c', 'cfg', 'tests/47-main-red-hold.spec.js']), true)
-  assert.equal(namesSpecs(['--', '-c']), true)
-  assert.equal(namesSpecs(['--']), false)
-})
-
 test('three parts start at once, isolated, in this process group, and all passing exits 0', async () => {
   const stub = stubSpawn()
   const writes = []
-  const done = runShards({ argv: ['--grep', 'x'], env: { HORIZON_TEST_REPORT_DIR: '/tmp/rep' }, spawn: stub.spawn, write: (s) => writes.push(s) })
+  const done = runShards({ extraArgs: ['--grep', 'x'], env: { HORIZON_TEST_REPORT_DIR: '/tmp/rep' }, spawn: stub.spawn, write: (s) => writes.push(s) })
   assert.equal(stub.calls.length, TOTAL)
   for (const [i, call] of stub.calls.entries()) {
     assert.equal(call.command, PLAYWRIGHT_BIN)
@@ -128,26 +118,19 @@ test('a part killed by a signal counts as failed', async () => {
   assert.equal(await done, 1)
 })
 
-test('naming spec files runs one plain run with the default env', async () => {
-  const stub = stubSpawn()
-  const env = { PATH: '/bin' }
-  const done = runShards({ argv: ['tests/47-main-red-hold.spec.js'], env, spawn: stub.spawn, write: () => {} })
-  assert.equal(stub.calls.length, 1)
-  assert.deepEqual(stub.calls[0].args, ['test', 'tests/47-main-red-hold.spec.js'])
-  assert.equal(stub.calls[0].options.env, env)
-  assert.ok(!('HORIZON_E2E_RUN_KEY' in stub.calls[0].options.env))
-  assert.equal(stub.calls[0].options.stdio, 'inherit')
-  close(stub.children[0], 0)
-  assert.equal(await done, 0)
-})
-
-test('an explicit --shard is passed through in one run, not double-sharded', async () => {
-  const stub = stubSpawn()
-  const done = runShards({ argv: ['--shard=2/3'], spawn: stub.spawn, write: () => {} })
-  assert.equal(stub.calls.length, 1)
-  assert.deepEqual(stub.calls[0].args, ['test', '--shard=2/3'])
-  close(stub.children[0], 0)
-  assert.equal(await done, 0)
+test('any argument means one plain run with the default env', async () => {
+  for (const argv of [['tests/47-main-red-hold.spec.js'], ['--grep', 'x'], ['--shard=2/3']]) {
+    const stub = stubSpawn()
+    const env = { PATH: '/bin' }
+    const done = runShards({ argv, env, spawn: stub.spawn, write: () => {} })
+    assert.equal(stub.calls.length, 1, JSON.stringify(argv))
+    assert.deepEqual(stub.calls[0].args, ['test', ...argv])
+    assert.equal(stub.calls[0].options.env, env)
+    assert.ok(!('HORIZON_E2E_RUN_KEY' in stub.calls[0].options.env))
+    assert.equal(stub.calls[0].options.stdio, 'inherit')
+    close(stub.children[0], 0)
+    assert.equal(await done, 0)
+  }
 })
 
 test('SIGTERM is forwarded to all three parts', async () => {
@@ -166,7 +149,7 @@ test('a real three-part run keeps the failure in its own part', async () => {
   const reportDir = join(root, 'report')
   const writes = []
   const code = await runShards({
-    argv: ['-c', FIXTURE_CONFIG, '--grep', 'shard selection'],
+    extraArgs: ['-c', FIXTURE_CONFIG, '--grep', 'shard selection'],
     env: { ...process.env, HORIZON_TEST_REPORT_DIR: reportDir },
     cwd: root,
     write: (s) => writes.push(s),
@@ -199,6 +182,7 @@ function listTests(args) {
     const child = spawn(PLAYWRIGHT_BIN, ['test', '--list', '--reporter=list', ...args], { cwd: E2E, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
+    child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk) => (stdout += chunk))
     child.stderr.on('data', (chunk) => (stderr += chunk))
     child.on('close', (code) => (code === 0 ? resolve(stdout) : reject(new Error(stderr))))

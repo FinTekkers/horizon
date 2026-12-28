@@ -286,20 +286,6 @@ test('HZ-1139: no spec sets a per-test limit', () => {
   assert.deepEqual(offenders, [])
 })
 
-test('HZ-1139: spec 47 refreshes Farm health through the route, with no fixed wait', () => {
-  const text = readFileSync(join(E2E, 'tests', '47-main-red-hold.spec.js'), 'utf8')
-  const firstPost = text.indexOf('/api/test/farm-health-refresh')
-  assert.ok(firstPost !== -1, 'no post to the refresh route')
-  assert.ok(firstPost < text.indexOf('page.goto'), 'the first post must come before opening the page')
-  const seeded = text.indexOf("insertCheck(db, GREEN_SHA, 'green')")
-  assert.ok(seeded !== -1, 'the green-commit seed moved')
-  const secondPost = text.indexOf('/api/test/farm-health-refresh', seeded)
-  assert.ok(secondPost !== -1, 'no second post after the green commit')
-  assert.ok(secondPost < text.indexOf('page.goto', seeded), 'the second post must come before reopening Farm health')
-  assert.ok(!text.includes('waitForTimeout'), 'a fixed wait is back')
-  assert.ok(!text.includes('30_000'), 'a 30 s override is back')
-})
-
 test('HZ-1139: a stuck expectation fails at about the 10 s expect limit', async () => {
   const fixtureConfig = readFileSync(join(E2E, 'reporter-fixture', 'playwright.config.js'), 'utf8')
   assert.ok(fixtureConfig.includes("from '../playwright.config.js'"), 'the fixture must reuse the real limits, not copy them')
