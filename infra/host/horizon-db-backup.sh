@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Nightly online backup of the Horizon database (HZ-650). Run by
 # horizon-db-backup.timer as ubuntu, no sudo:
-#   1. take an online-safe copy with sqlite3 ".backup" (consistent while the
-#      server writes; the live DB is opened read-only and never stopped),
+#   1. take an online-safe copy with sqlite3 ".backup", which reads one fixed
+#      snapshot (consistent while the server writes; the live DB is opened
+#      read-only and never stopped),
 #   2. check the copy with PRAGMA integrity_check (must print exactly "ok"),
 #   3. compress it with zstd and test the archive,
 #   4. publish it into $ROOT/nightly/ with an atomic rename,
@@ -71,10 +72,15 @@ db_dev="$(stat -c %d "$db_dir")" || fail disk "cannot stat $db_dir"
 if [ "$db_dev" != "$root_dev" ]; then check_space "$db_dir"; fi
 
 # Online copy. -readonly: the backup never writes to (or checkpoints) the live
-# DB. .timeout rides out a brief SQLITE_BUSY during a server checkpoint.
+# DB. The plain BEGIN plus one read pins one WAL snapshot on this same
+# connection, so new server writes no longer restart the copy from the first
+# page. The snapshot ends when sqlite3 exits and never takes a write lock, so
+# server writes never wait on the backup. .timeout rides out a brief
+# SQLITE_BUSY during a server checkpoint.
 staged="$STAGE/horizon.db"
 if ! timeout "$COPY_TIMEOUT" nice -n 10 ionice -c3 \
-  sqlite3 -bail -readonly -cmd '.timeout 10000' "$DB" ".backup '$staged'"; then
+  sqlite3 -bail -readonly -cmd '.timeout 10000' "$DB" \
+  'BEGIN; SELECT count(*) FROM sqlite_schema;' ".backup '$staged'" >/dev/null; then
   fail backup "sqlite3 .backup of $DB failed or timed out after $COPY_TIMEOUT"
 fi
 [ -s "$staged" ] || fail backup "sqlite3 .backup wrote no copy"
