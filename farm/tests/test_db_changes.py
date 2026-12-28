@@ -10,10 +10,10 @@ only when this host has no Postgres server binaries or no psycopg."""
 import json
 import shutil
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
+import conftest
 import pytest
 
 from domain.py import run_plan
@@ -79,8 +79,7 @@ def pg():
     bindir = _pg_bindir()
     if not bindir:
         pytest.skip("no Postgres server binaries (initdb, pg_ctl) via pg_config --bindir or PATH")
-    # A Unix socket path must fit in ~108 bytes; pytest's tmp_path can exceed it.
-    root = Path(tempfile.mkdtemp(prefix="hz814pg-", dir=tempfile.gettempdir()))
+    root = Path(conftest.socket_dir("hz814pg-", ".s.PGSQL.5432"))
     data, log = root / "data", root / "server.log"
     subprocess.run(
         [f"{bindir}/initdb", "-D", str(data), "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-sync"],

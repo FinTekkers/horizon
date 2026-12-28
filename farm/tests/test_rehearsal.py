@@ -18,11 +18,11 @@ import os
 import shutil
 import socket
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
 
+import conftest
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -430,7 +430,7 @@ def pg(real):
         import psycopg  # noqa: F401
     except ImportError:
         _need("psycopg is not installed in the farm venv — NOT verified")
-    sock = tempfile.mkdtemp(prefix="hz839pg-")
+    sock = conftest.socket_dir("hz839pg-", ".s.PGSQL.5432")
     os.chmod(sock, 0o777)
     name = f"hz839-pg-{os.getpid()}-{int(time.monotonic() * 1000) % 100000}"
     started = subprocess.run(

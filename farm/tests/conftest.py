@@ -72,18 +72,22 @@ os.environ["ARTILLERY_CONTROL_CACHE_PATH"] = os.path.join(TEST_FARM_HOME, "artil
 # every tmux this process or its children start — module and session fixtures
 # included, before any per-test fixture runs — gets the suite's own server.
 # HOST_ENV above still reaches the host's, for the leak guard's read-only diff.
-def _tmux_socket_dir(prefix: str) -> str:
-    """A fresh TMUX_TMPDIR whose socket path ($dir/tmux-<uid>/default) fits
-    the ~108-byte Unix socket limit. Made in this run's sandbox when it fits.
-    Nested sandboxes (a check's own TMPDIR since HZ-1091, then this run's,
-    then a child pytest's) can push it past the limit ("File name too
-    long"), and then it goes straight under /tmp. Either way
-    _stop_private_tmux removes it."""
+def socket_dir(prefix: str, socket: str) -> str:
+    """A fresh dir whose socket path ($dir/`socket`) fits the ~108-byte Unix
+    socket limit. Made in this run's sandbox when it fits. Nested sandboxes
+    (a check's own TMPDIR since HZ-1091, then this run's, then an xdist
+    worker's or a child pytest's) can push it past the limit ("File name too
+    long"), and then it goes straight under /tmp. The caller removes it."""
     path = tempfile.mkdtemp(prefix=prefix)
-    if len(os.path.join(path, f"tmux-{os.getuid()}", "default")) <= 100:
+    if len(os.path.join(path, socket)) <= 100:
         return path
     os.rmdir(path)
     return tempfile.mkdtemp(prefix=prefix, dir="/tmp")
+
+
+def _tmux_socket_dir(prefix: str) -> str:
+    """A fresh TMUX_TMPDIR. _stop_private_tmux removes it."""
+    return socket_dir(prefix, f"tmux-{os.getuid()}/default")
 
 
 SUITE_TMUX_TMPDIR = _tmux_socket_dir("hz-tmux-suite-")
