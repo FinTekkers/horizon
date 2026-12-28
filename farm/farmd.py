@@ -2344,18 +2344,29 @@ def _drain_agent(session: str, pid: int | None, limit_s: int) -> None:
 
 def _force_stop_agent(session: str, pid: int | None) -> None:
     """Kills the session's whole process tree — the model it spawned too,
-    which tmux's SIGHUP may not reach — then the session. Fails only the
-    turns this agent claimed (or one with no claimedBy, from an agent older
-    than HZ-1056); pending() never returns a failed turn, so none runs
-    again."""
+    which tmux's SIGHUP may not reach — then the session. The pane
+    processes die first, never frozen (tmux wakes a frozen pane); then the
+    rest of the tree is frozen and killed. Fails only the turns this
+    agent claimed (or one with no claimedBy, from an agent older than
+    HZ-1056); pending() never returns a failed turn, so none runs again."""
+    # The whole tree is read before the first signal: killing the panes
+    # reparents their children to init, so a later lookup would miss them.
     panes = tmux_mgr.pane_pids(session)
     tree = set(panes)
     for pane in panes:
         tree.update(pause.descendants(pane))
-    # Frozen first, so the agent can not see its model die and record a
-    # failure of its own before its SIGKILL lands.
+    rest = tree - set(panes)
+    # The pane processes first, and dead, never frozen: tmux wakes a frozen
+    # pane with SIGCONT, so the agent could see its model die and record a
+    # failure of its own. With the panes gone, the rest is frozen before
+    # the final kill so nothing else observes the teardown either.
+    for victim in panes:
+        try:
+            os.kill(victim, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
     for sig in (signal.SIGSTOP, signal.SIGKILL):
-        for victim in tree:
+        for victim in rest:
             try:
                 os.kill(victim, sig)
             except (ProcessLookupError, PermissionError):

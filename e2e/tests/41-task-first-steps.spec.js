@@ -76,7 +76,6 @@ test('a Task from the New item form runs its first three steps and waits at Appr
   page,
   request,
 }) => {
-  test.setTimeout(60_000)
   await page.goto('/')
   const title = `E2E task first steps ${Date.now()}`
   await page.getByRole('button', { name: '+ New work item' }).click()

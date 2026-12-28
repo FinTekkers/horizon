@@ -43,7 +43,6 @@ const stepCard = (page, label) =>
   page.locator('.step-card', { has: page.locator('.step-card__label', { hasText: new RegExp(`^${label}(\\s*(Return here|Retry|Approve))?$`) }) })
 
 test('Preflight blocks Approve the run naming the secret; Re-run preflight passes; the PIN approves; reloads keep each state', async ({ page }) => {
-  test.setTimeout(60_000)
   await page.goto(`/${ID.toLowerCase()}`)
   const gate = stepCard(page, GATE)
   const approveButton = gate.getByRole('button', { name: GATE, exact: true })

@@ -117,7 +117,6 @@ async function turnFixture(page, turnId, set) {
 
 for (const [width, set] of Object.entries(WIDTHS)) {
   test(`at ${width} width: each proposal is a clickable button; priority and feedback act as the owner, a stale one shows the route's refusal, and the gate refuses no PIN and a wrong one`, async ({ page }) => {
-    test.setTimeout(60_000)
     const size = SIZES[width]
     const turnId = turnIdOf(width)
     const sent = []

@@ -7735,6 +7735,18 @@ export function buildApp({
       return { ok: true }
     })
 
+    // e2e only (HZ-1139), same reasoning: spec 47 needs a fresh Farm health
+    // reading on demand instead of waiting for the loop's next timed one.
+    // Collects once now and answers only after the fresh reading is cached.
+    fastify.post('/api/test/farm-health-refresh', { config: { scope: 'test' } }, async (request, reply) => {
+      try {
+        await farmHealth.refreshFarmHealthForTest()
+        return { ok: true }
+      } catch (err) {
+        return reply.code(500).send({ error: err?.message ?? 'collection failed' })
+      }
+    })
+
     // e2e only (HO-842), same reasoning: with no farm, Re-check and run's
     // host re-check could never answer. This sets farmd's /preflight answer
     // for one item (`answer: null` clears it); the session, origin, plan and

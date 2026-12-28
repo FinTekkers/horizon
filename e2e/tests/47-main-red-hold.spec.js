@@ -69,13 +69,15 @@ test.afterAll(() => {
 const mainHealth = async (request) => (await (await request.get('/api/main-health')).json()).repos.map((r) => r.repo)
 const banner = (page) => page.locator('[data-hold-banner="mainRed"]')
 
-test('red main: Farm health, the Board and the item say so; the owner releases one item; a green commit clears it', async ({ page }) => {
+test('red main: Farm health, the Board and the item say so; the owner releases one item; a green commit clears it', async ({ page, request }) => {
   // Farm health: the Main branch card names the commit and the failing test.
+  // Take the reading now instead of waiting for the loop's next timed one.
+  const redRefresh = await request.post('/api/test/farm-health-refresh')
+  expect(redRefresh.ok()).toBe(true)
   await page.goto('/farm-health')
   const card = page.getByRole('region', { name: 'Main branch' })
   const xRow = card.locator(`tr[data-repo="${X}"]`)
-  // The server's reading refreshes on its own clock: wait on it, not a sleep.
-  await expect(xRow).toHaveAttribute('data-state', 'red', { timeout: 30_000 })
+  await expect(xRow).toHaveAttribute('data-state', 'red')
   await expect(xRow.getByRole('link', { name: '4c1e9a7' })).toBeVisible()
   await expect(xRow.getByText(TEST_NAME)).toBeVisible()
 
@@ -116,9 +118,11 @@ test('red main: Farm health, the Board and the item say so; the owner releases o
   } finally {
     db.close()
   }
+  const greenRefresh = await request.post('/api/test/farm-health-refresh')
+  expect(greenRefresh.ok()).toBe(true)
   await expect.poll(() => mainHealth(page.request)).not.toContain(X)
   await page.goto('/farm-health')
-  await expect(xRow).toHaveAttribute('data-state', 'green', { timeout: 30_000 })
+  await expect(xRow).toHaveAttribute('data-state', 'green')
   await expect(card.getByText(TEST_NAME)).toHaveCount(0)
   await page.goto('/')
   await expect(page.locator('.board__title')).toBeVisible()

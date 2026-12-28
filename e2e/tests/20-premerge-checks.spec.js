@@ -116,7 +116,6 @@ test('a red check on the test-merge keeps Accept the code open and names the fai
   page,
   request,
 }) => {
-  test.setTimeout(90_000)
   const canned = await request.post('/api/test/github-pr', {
     data: { pr: { repo: REPO, pr: PR, headSha: shas.headSha, headRef: 'horizon/pmc-1', baseRef: 'main', baseSha: shas.baseSha } },
   })

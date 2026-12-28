@@ -413,23 +413,18 @@ All three levers are config; no code revert is needed.
 - Too much contention: `FARM_MAX_EPHEMERAL=4`, restart.
 - The limiter itself is suspect: `FARM_MAX_CONCURRENT_CHECKS=0`, restart —
   `check_slot()` becomes a no-op and pre-HZ-144 behaviour is restored.
-- Do **not** raise `FARM_CHECK_TIMEOUT_S` or the e2e `globalTimeout` to
-  absorb slow checks. Both are the contention detectors; report the numbers
-  from `python -m farm.tools.report_check_metrics` instead.
-  Exception (2026-10-07, owner's call): `globalTimeout` went from 180s to
-  360s because the suite alone reached 174-180s on a quiet host, so the
-  limit no longer measured contention. Again on 2026-11-19: 360s to 600s,
-  because the suite alone needed about 8 minutes (HZ-920 cut off at 6.0m
-  three times with nothing failing). HZ-327 did not replace the fixed
-  number; it added flake reruns.
-  Lowered on 2026-11-22 (HZ-949): 600s to 540s, so it sits under the farm's
-  600s budget for the whole `npm run test:e2e` (installs and unit tests
-  included) and Playwright ends a slow run and writes `e2e.xml` before the
-  farm kills it. Still a fixed number and still the contention detector.
-  Raised on 2026-12-27 from 540s to 900s: the suite alone (188 tests) reached
-  8.4 to 9.0 minutes, and all-pass runs were cut off, which turned main red
-  with no failing test named. The host's `FARM_CHECK_TIMEOUT_S` is 1200s, so
-  Playwright still ends a slow run first.
+- Do **not** raise `FARM_CHECK_TIMEOUT_S` to absorb slow checks. It is
+  the contention detector; report the numbers from
+  `python -m farm.tools.report_check_metrics` instead.
+- The e2e suite has no suite-wide limit of its own (HZ-1139 removed
+  `globalTimeout` after it cut off all-pass runs twice): 10 s per action
+  and per expectation, 15 s per page load, and the farm's command budget
+  as the backstop for a hung run. A node-side await that never resolves —
+  a raw `fetch`, a child process in a spec — now runs until the farm kills
+  it, so a hang is caught later than it used to be.
+- Python tests run 4 at a time: `python -m pytest -q -n 4 --dist loadfile`
+  (pytest-xdist, in `farm/requirements-dev.txt`). `FARM_CHECK_TIMEOUT_S`
+  is unchanged.
 
 Stale slot files under `$FARM_HOME/locks/checks/` need no cleanup — `flock`
 state is held by the kernel, not by the files' contents.

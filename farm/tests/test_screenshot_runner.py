@@ -40,10 +40,13 @@ def hermetic(tmp_path, monkeypatch):
     monkeypatch.setattr(screenshot_runner, "WORKER_CMD", [sys.executable, str(FAKE_WORKER)])
 
 
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def free_port() -> socket.socket:
+    """A socket bound to a free 127.0.0.1 port but not listening. Holding it
+    keeps any other process from taking the port; the port binds only after
+    the socket is closed."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    return sock
 
 
 class App:
@@ -58,7 +61,16 @@ class App:
             (self.ws / ".gitignore").write_text("shots/\n")
         self.state = self.ws.parent / "serve-state.json"
         self.worker_log = self.ws.parent / "worker.log"
-        port = free_port()
+        self._held_port: socket.socket | None = None
+        if "--never-ready" in flags.split():
+            # Serve never binds: hold the port, bound but not listening, for
+            # the App's life, so no other process can take it and answer the
+            # ready polls (which would look like serve coming up).
+            self._held_port = free_port()
+            port = self._held_port.getsockname()[1]
+        else:
+            with free_port() as sock:
+                port = sock.getsockname()[1]
         doc = {
             "version": 1,
             "serve": f"exec {sys.executable} {SERVE_APP} {port} {self.state} {flags}",
@@ -661,7 +673,8 @@ def test_one_of_the_two_cookies_is_still_logged_out(tmp_path, monkeypatch):
 
 def test_login_cookies_never_reach_a_second_origin(tmp_path, monkeypatch):
     use_real_worker(monkeypatch)
-    also = free_port()
+    with free_port() as sock:
+        also = sock.getsockname()[1]
     app = App(
         tmp_path,
         [{"name": "in", "path": "/cookie", "login": True}],

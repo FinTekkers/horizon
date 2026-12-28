@@ -105,7 +105,6 @@ test('Accept on a Board card shows the run on the card and the gate, and takes t
   context,
   request,
 }) => {
-  test.setTimeout(90_000)
   const canned = await request.post('/api/test/github-pr', {
     data: { pr: { repo: REPO, pr: PR, headSha: shas.headSha, headRef: 'horizon/aif-1', baseRef: 'main', baseSha: shas.baseSha } },
   })

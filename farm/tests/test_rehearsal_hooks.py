@@ -302,15 +302,15 @@ def test_hook_startup_counts_inside_the_cap(tmp_path, captured):
 
 def test_a_slow_pull_stays_outside_the_cap_with_hooks(tmp_path, monkeypatch):
     repo = make_repo(tmp_path, {"a.txt": "x\n"})
-    monkeypatch.setenv("FAKE_PODMAN_PULL_DELAY", "2")
+    monkeypatch.setenv("FAKE_PODMAN_PULL_DELAY", "6")
     hooks = Hooks(flags=[f"--network={NETWORK}"])
     began = time.monotonic()
-    result = rehearse(simple_plan(), repo, image="localhost/pull-me:866", hooks=hooks, cap_s=1)
-    assert time.monotonic() - began >= 2
+    result = rehearse(simple_plan(), repo, image="localhost/pull-me:866", hooks=hooks, cap_s=5)
+    assert time.monotonic() - began >= 6
     assert result["clean"] is True, result
-    assert result["seconds"] < 2
+    assert result["seconds"] < 6
     (_, deadline, called_at) = next(c for c in hooks.calls if c[0] == "start")
-    assert deadline - called_at <= 1
+    assert deadline - called_at <= 5
 
 
 def test_hooks_never_reset_the_deadline_or_change_the_timeout(tmp_path, captured):

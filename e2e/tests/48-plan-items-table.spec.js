@@ -88,7 +88,6 @@ test('edit, drop and a refused cycle survive a reload; a stale tab reloads; Appr
   page,
   context,
 }) => {
-  test.setTimeout(60_000)
   await openTable(page)
   await expect(itemsTable(page).getByRole('columnheader')).toHaveText(['File', '#', 'Repo', 'Title', 'Depends on', 'Must also cover', 'On approval', 'Edit'])
   await expect(itemsTable(page).getByRole('button', { name: /^Edit #/ })).toHaveCount(3)

@@ -180,7 +180,6 @@ async function stopWorker(worker) {
 }
 
 test("the config serve path and the farm worker capture every screen twice, matching under the runner's diff", async () => {
-  test.setTimeout(180_000)
   const key = randomBytes(16).toString('hex')
   const out = mkdtempSync(join(tmpdir(), 'hz512-shots-'))
   const serve = startServe({ ...process.env, SCREENSHOT_LOGIN_KEY: key })

@@ -96,7 +96,6 @@ const stepCard = (page, label) =>
   page.locator('.step-card', { has: page.locator('.step-card__label', { hasText: new RegExp(`^${label}(\\s*(Return here|Retry|Approve))?$`) }) })
 
 test('Patch command 2 from the Execute card: back to Run plan, then a diff-only Approve card; a wrong PIN refused, the right one passes and survives a reload', async ({ page }) => {
-  test.setTimeout(90_000)
   const pinDialog = page.getByRole('dialog', { name: 'Enter your gate PIN' })
 
   await page.goto(`/${ID.toLowerCase()}`)

@@ -85,7 +85,6 @@ test.beforeAll(() => {
 test.afterAll(() => verifySharedSession(GATE_PIN))
 
 test('the canvas stages, at both viewports in both themes, show their seeded state as soon as their waitFor does', async ({ page }) => {
-  test.setTimeout(90_000)
   expect(Object.keys(ANCHORS)).toEqual(STAGES)
   expect(shots).toHaveLength(24)
   const recorded = await page.request.post(`/api/items/${AGENT_CHANGE_SET_PLAN}/plan-revisions`, { data: {}, headers: { 'x-human-key': GATE_PIN } })

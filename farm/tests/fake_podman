@@ -217,12 +217,25 @@ def _exec(args):
         return 0
     if command == ["sh", "-c", "command -v bash"] and "nobash" in rec["image"]:
         return 1
-    proc = subprocess.Popen(
-        command, cwd=_host_dir(rec, workdir or rec["workdir"]), env=rec["container_env"], start_new_session=True
-    )
+    # A Stop between the spawn and the record would leave the command
+    # running unrecorded: spawn a shell gated on a pipe, record its pid, and
+    # only then release it to exec the command (same pid, same start time).
+    gate_r, gate_w = os.pipe()
+    try:
+        proc = subprocess.Popen(
+            ["sh", "-c", f"read -r _ <&{gate_r} || exit 1; exec {gate_r}<&-; exec \"$@\"", "fake-podman-gate", *command],
+            cwd=_host_dir(rec, workdir or rec["workdir"]),
+            env=rec["container_env"],
+            start_new_session=True,
+            pass_fds=(gate_r,),
+        )
+    finally:
+        os.close(gate_r)
     rec["execs"].append(proc.pid)
     rec.setdefault("starts", {})[str(proc.pid)] = _started(proc.pid)
     _save(rec)
+    os.write(gate_w, b"go\n")
+    os.close(gate_w)
     code = proc.wait()
     return 128 - code if code < 0 else code
 

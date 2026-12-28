@@ -36,7 +36,10 @@ import { e2eReporters } from './reporters.js'
 // module (see the DB_PATH note above — a pid would diverge between the worker
 // that seeds fixtures and the one that reads them) while differing between
 // concurrent runs. The worktree path is exactly that: identical for every
-// worker of one run, distinct per item worktree.
+// worker of one run, distinct per item worktree. HZ-1139: run-shards.mjs runs
+// three `--shard` parts at once, each with its own key — the default below
+// plus `#shard-N` — so the parts get disjoint DBs, ports and temp dirs the
+// same way two worktrees do.
 const RUN_KEY = process.env.HORIZON_E2E_RUN_KEY || process.cwd()
 const RUN_HASH = createHash('sha256').update(RUN_KEY).digest()
 const RUN_SUFFIX = RUN_HASH.toString('hex').slice(0, 8)
@@ -84,7 +87,7 @@ process.env.HORIZON_E2E_FARM_SECRET = FARM_SECRET
 const ADMIN_LANDING_WAIT_MS = '500'
 process.env.VITE_ADMIN_LANDING_WAIT_MS = ADMIN_LANDING_WAIT_MS
 
-export default defineConfig({
+const config = defineConfig({
   testDir: './tests',
   // One shared server + one shared sqlite DB back every spec file, so
   // specs run one at a time (no parallel workers) to avoid cross-spec
@@ -93,30 +96,15 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  timeout: 30_000,
-  // Hard ceiling, not the target; keep new specs lean. At 85s a green suite
-  // that ran slow under load failed its check and threw away a finished
-  // implement attempt (HZ-157, HZ-178, HZ-187 on 2026-10-01), so it went to
-  // 180s. By 2026-10-07 the suite itself had grown to 174-180s even at load
-  // ~0.5 (check-metrics.jsonl), so 180s failed all-pass runs on a quiet host
-  // (HZ-304, HZ-319). 360s was 2x that quiet-host time. By 2026-11-19 the
-  // suite (~187 tests, one worker) needed about 8 minutes on a quiet host:
-  // HZ-920 ran 140-165 tests green in exactly 6.0m three times and the rest
-  // never ran. 600s, owner's call; a rule derived from measured suite time
-  // is still to come (HZ-327 added flake reruns, not this).
-  // HZ-949: 540s, a lowering. FARM_CHECK_TIMEOUT_S (600s by default,
-  // farm/checks.py) bounds the whole `npm run test:e2e` — four npm installs,
-  // `playwright install chromium` and the node --test units come first — so
-  // at 600s this limit could never fire: the farm killed the run instead and
-  // e2e.xml was never written. The 60s margin is for that overhead, so
-  // Playwright usually ends the run itself and writes e2e.xml first. Measured
-  // 2026-11-22 at load 0.5: 470s wall, 426s of it Playwright (152 tests), so
-  // ~44s of overhead.
-  // 2026-12-27: 900s. The suite (188 tests) now takes 8.4 to 9.0 minutes on a
-  // host with one other check running, so 540s cut off runs with every test
-  // passing and turned main red twice. FARM_CHECK_TIMEOUT_S has been 1200s on
-  // the host since 2026-11-20, so this still fires first.
-  globalTimeout: 900_000,
+  // HZ-1139: the suite's only time limits are per action — 10 s for an
+  // action or an expectation, 15 s for a page load. No per-test limit
+  // (`timeout: 0`, since dropping the line would bring back Playwright's
+  // 30 s default) and no suite limit: the farm's FARM_CHECK_TIMEOUT_S on
+  // the check command is the backstop for a hung run. That also means a
+  // node-side await that never resolves — a raw `fetch`, a child process
+  // in a spec — now hangs until the farm kills it.
+  timeout: 0,
+  expect: { timeout: 10_000 },
   globalSetup: './global-setup.js',
   // HZ-327: under a farm check run, also JUnit XML into the run's report dir —
   // one row per spec in the repo's test history. HZ-949: plus e2e.jsonl, one
@@ -128,6 +116,8 @@ export default defineConfig({
     storageState: STORAGE_STATE_PATH,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
+    actionTimeout: 10_000,
+    navigationTimeout: 15_000,
   },
   // Fixed small viewport keeps HZ-18's per-journey screenshots tiny — this
   // must live inside the project's `use` (not the top-level `use` above),
@@ -230,3 +220,12 @@ export default defineConfig({
     },
   ],
 })
+
+// HZ-1139: the limits above, exported for reporter-fixture/playwright.config.js
+// so the browser-free 10 s behaviour test runs the real values, not a copy.
+export const E2E_TIMEOUT = config.timeout
+export const E2E_ACTION_TIMEOUT = config.use.actionTimeout
+export const E2E_NAVIGATION_TIMEOUT = config.use.navigationTimeout
+export const E2E_EXPECT_TIMEOUT = config.expect.timeout
+
+export default config

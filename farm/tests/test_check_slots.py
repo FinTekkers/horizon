@@ -308,21 +308,23 @@ def test_the_check_timeout_default_is_not_raised_to_hide_contention(tmp_path, mo
     assert seen["timeout"] == 600
 
 
-def test_the_e2e_contention_ceiling_is_not_raised_either():
-    """The same guardrail, one layer out. e2e/playwright.config.js's
-    globalTimeout is what actually fired on 30 Sept 2026 at load ~8, so it is
-    this item's contention detector (farm/check_metrics.py classifies its
-    message). Raising it would hide exactly what the measurement is for —
-    enforced by a runner here rather than by review. main has since moved it
-    from 85s to 180s, then to 360s, then to 600s, on its own evidence (see the comment
-    above it); this item pins whatever main set and does not raise it further.
-    HZ-949 lowered it to 540s, under the farm's 600s command budget; at 1200s
-    of budget it is 900s, because the suite alone reached 540s."""
+def test_the_e2e_limits_are_per_action_with_the_farm_budget_as_backstop():
+    """HZ-1139 replaced the e2e suite limit with per-action limits: 10 s for
+    an action or an expectation, 15 s for a page load, no per-test limit and
+    no globalTimeout. A hung run now ends at the farm's FARM_CHECK_TIMEOUT_S
+    instead. That budget is pinned by
+    test_the_check_timeout_default_is_not_raised_to_hide_contention above, so
+    this pins the config side: no suite-wide limit may come back, and each
+    part must stay single-worker."""
     config_js = os.path.join(REPO_ROOT, "e2e", "playwright.config.js")
     with open(config_js) as fh:
         source = fh.read()
-    assert "globalTimeout: 900_000" in source
-    assert "workers: 1" in source, "the e2e suite must stay single-worker; it is not what oversubscribes the host"
+    assert "globalTimeout" not in source, "the suite limit is back; the farm command budget is the backstop"
+    assert "timeout: 0" in source
+    assert "actionTimeout: 10_000" in source
+    assert "navigationTimeout: 15_000" in source
+    assert "expect: { timeout: 10_000 }" in source
+    assert "workers: 1" in source, "each e2e part must stay single-worker; it is not what oversubscribes the host"
 
 
 # ---- the failure modes that must not wedge the farm ----

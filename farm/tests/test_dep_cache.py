@@ -672,7 +672,11 @@ def test_the_cache_settings_are_scrubbed_from_the_checked_suite():
 
 def test_the_disk_floor_counts_the_new_tree(tmp_path, monkeypatch):
     ws = with_tree(make_ws(tmp_path, "ws"), {"big.bin": "x" * (1 << 20)})
-    free = shutil.disk_usage(tmp_path).free
+    reading = shutil.disk_usage(tmp_path)
+    free = reading.free
+    # One fixed reading: save() must see the same free space the floor was
+    # computed from, even while other work on the host moves the disk.
+    monkeypatch.setattr(dep_cache.shutil, "disk_usage", lambda *a, **k: reading)
     # Enough free for the floor without the 1 MB tree, not with it.
     monkeypatch.setenv("FARM_DEP_CACHE_MIN_FREE_GB", str((free - (1 << 19)) / 1024**3))
     assert dep_cache.save(REPO, key_for(ws), ws, print) is False
