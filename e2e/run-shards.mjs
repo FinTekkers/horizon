@@ -9,6 +9,7 @@
 // SIGTERM are also forwarded to each part below.
 
 import { spawn as nodeSpawn } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -22,6 +23,8 @@ export const TOTAL = 3
 export function shardEnv(baseEnv, n) {
   const runKey = baseEnv.HORIZON_E2E_RUN_KEY || process.cwd()
   const env = { ...baseEnv, HORIZON_E2E_RUN_KEY: `${runKey}#shard-${n}` }
+  // Separate transform caches: parallel Playwrights with an empty shared cache read each other's half-written files.
+  env.PWTEST_CACHE_DIR = join(tmpdir(), `playwright-transform-cache-shard-${n}`)
   if (baseEnv.HORIZON_TEST_REPORT_DIR) env.HORIZON_TEST_REPORT_DIR = join(baseEnv.HORIZON_TEST_REPORT_DIR, `shard-${n}`)
   for (const key of ['HORIZON_E2E_SERVER_PORT', 'HORIZON_E2E_UI_PORT']) {
     const port = Number(baseEnv[key])

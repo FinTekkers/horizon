@@ -63,6 +63,8 @@ test('shardEnv: each part gets its own run key, report subfolder and ports', () 
   const two = shardEnv(base, 2)
   assert.equal(one.HORIZON_E2E_RUN_KEY, `${process.cwd()}#shard-1`)
   assert.equal(two.HORIZON_E2E_RUN_KEY, `${process.cwd()}#shard-2`)
+  assert.equal(one.PWTEST_CACHE_DIR, join(tmpdir(), 'playwright-transform-cache-shard-1'))
+  assert.equal(two.PWTEST_CACHE_DIR, join(tmpdir(), 'playwright-transform-cache-shard-2'))
   assert.equal(one.HORIZON_TEST_REPORT_DIR, join('/tmp/rep', 'shard-1'))
   assert.equal(two.HORIZON_TEST_REPORT_DIR, join('/tmp/rep', 'shard-2'))
   assert.equal(one.HORIZON_E2E_SERVER_PORT, '4000')
@@ -177,9 +179,9 @@ test('a real three-part run keeps the failure in its own part', async () => {
   for (let n = 1; n <= 3; n++) assert.ok(existsSync(join(root, 'test-results', `shard-${n}`)), `shard-${n} output folder is gone`)
 })
 
-function listTests(args) {
+function listTests(args, env = process.env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(PLAYWRIGHT_BIN, ['test', '--list', '--reporter=list', ...args], { cwd: E2E, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(PLAYWRIGHT_BIN, ['test', '--list', '--reporter=list', ...args], { cwd: E2E, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8')
@@ -195,7 +197,7 @@ test('the three shards list every spec exactly once', async () => {
       .split('\n')
       .filter((line) => line.startsWith('  ['))
       .map((line) => line.trim())
-  const [full, ...shards] = await Promise.all([listTests([]), listTests(['--shard=1/3']), listTests(['--shard=2/3']), listTests(['--shard=3/3'])])
+  const [full, ...shards] = await Promise.all([listTests([]), listTests(['--shard=1/3'], shardEnv(process.env, 1)), listTests(['--shard=2/3'], shardEnv(process.env, 2)), listTests(['--shard=3/3'], shardEnv(process.env, 3))])
   const fullTests = parse(full)
   assert.ok(fullTests.length > 100, `only ${fullTests.length} tests listed`)
   for (const shard of shards) assert.ok(parse(shard).length > 0, 'a shard lists no tests')
