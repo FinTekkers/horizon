@@ -47,8 +47,9 @@ PHASE_ENV = "FARM_CHECK_METRICS_PHASE"
 # Every known-contention signature seen on this host, as literals from the
 # real failures rather than invented patterns:
 #   - e2e/playwright.config.js's own globalTimeout firing (the 30 Sept
-#     failure at load ~8). Deliberately matched, never raised: it is the
-#     contention detector this item relies on (HZ-144 guardrail 3).
+#     failure at load ~8). Kept for historical records: HZ-1139 removed the
+#     suite limit, so no new run matches it — a hung suite now ends at the
+#     farm's FARM_CHECK_TIMEOUT_S and classifies as `timeout` instead.
 #   - a port collision between concurrent runs. PORT_OFFSET in
 #     e2e/playwright.config.js is a hash of the worktree path modulo 1000, so
 #     more concurrent runs means more collisions, and each webServer command

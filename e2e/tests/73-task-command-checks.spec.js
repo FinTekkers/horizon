@@ -109,7 +109,6 @@ async function patchCommand2(page, id) {
 }
 
 test("item page: a patched command's checks, failing and passing", async ({ page }) => {
-  test.setTimeout(90_000)
   await test.step('fail journey: the patched command fails its preflight — back at Run plan naming the failed check, no Approve button, also after a reload', async () => {
     await patchCommand2(page, FAIL_ID)
 

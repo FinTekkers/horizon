@@ -87,7 +87,6 @@ test.beforeAll(() => {
 })
 
 test('a timed-out Accept run shows Retry on the card; Retry with the PIN starts a new run', async ({ page, request }) => {
-  test.setTimeout(90_000)
   const canned = await request.post('/api/test/github-pr', {
     data: { pr: { repo: REPO, pr: PR, headSha: shas.headSha, headRef: 'horizon/grt-1', baseRef: 'main', baseSha: shas.baseSha } },
   })

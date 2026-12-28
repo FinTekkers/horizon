@@ -123,7 +123,6 @@ async function expectFiledAndHeld(page) {
 }
 
 test('metric 1 and 3: hold two drafts, Approve & file 2 with one PIN — the chosen two file, the rest stay held after a reload', async ({ page }) => {
-  test.setTimeout(60_000)
   await openPlan(page)
   // The other project's draft is held for it and can't be ticked.
   await expect(row(page, '#5').getByRole('checkbox', { name: 'File #5' })).toBeDisabled()
@@ -151,7 +150,6 @@ test('metric 1 and 3: hold two drafts, Approve & file 2 with one PIN — the cho
 })
 
 test('metric 2: File held files the ticked held draft; a repeat files nothing new', async ({ page }) => {
-  test.setTimeout(60_000)
   await openPlan(page)
   await itemsPanel(page).scrollIntoViewIfNeeded()
   // The other project's row can't be ticked here either.

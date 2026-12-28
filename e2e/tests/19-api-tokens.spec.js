@@ -54,8 +54,14 @@ test('the days unit sits inside the expiry field, and the form fits at 375px', a
   await expect(unit).toBeVisible()
   await expect(panel.getByText('1 to 365 days')).toBeVisible()
   await waitForFonts(page)
-  const outer = await field.boundingBox()
-  const inner = await unit.boundingBox()
+  // One call: two boundingBox reads let the page move between them.
+  const { outer, inner } = await field.evaluate((el) => {
+    const rect = (node) => {
+      const box = node.getBoundingClientRect()
+      return { x: box.x, y: box.y, width: box.width, height: box.height }
+    }
+    return { outer: rect(el), inner: rect(el.querySelector('.api-tokens__unit')) }
+  })
   expect(inner.x).toBeGreaterThanOrEqual(outer.x)
   expect(inner.y).toBeGreaterThanOrEqual(outer.y)
   expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width)

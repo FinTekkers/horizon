@@ -62,7 +62,6 @@ const stepCard = (page, label) =>
   page.locator('.step-card', { has: page.locator('.step-card__label', { hasText: new RegExp(`^${label}(\\s*(Return here|Retry|Approve))?$`) }) })
 
 test('a failed rehearsal names its reason, offers no Approve before or after a reload, and a direct approve is refused', async ({ page }) => {
-  test.setTimeout(60_000)
   await page.goto(`/${ID.toLowerCase()}`)
   const gate = stepCard(page, GATE)
 

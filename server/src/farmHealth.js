@@ -1041,10 +1041,10 @@ export function getFarmHealth() {
   return cached
 }
 
-// Collects once and caches the result. Exported for tests, which pass deps.
 // The collection now running, if any: refreshFarmHealthForTest waits for it
 // first, so an older result can never land after its fresh reading.
 let inFlight = null
+// Collects once and caches the result. Exported for tests, which pass deps.
 export async function refreshFarmHealth(deps = defaultDeps) {
   const run = (async () => {
     cached = await collectOnce(deps)

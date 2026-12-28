@@ -227,7 +227,6 @@ test('HZ-1060 metric 2: New conversation puts a marker after the earlier turns, 
 })
 
 test('metric 3: Create Plan from the conversation stores the Plan at revision 1; the pane shows it after a reload, at its first gate', async ({ page }) => {
-  test.setTimeout(60_000)
   const title = `E2E agent Plan ${Date.now()}`
   await page.goto(`/projects/${ids.unlinked}/agent`)
   await page.getByRole('button', { name: 'Draft a Plan' }).click()
@@ -300,7 +299,6 @@ test('metric 5: at phone width the bottom nav’s Agent tab opens the filtered p
 })
 
 test('metric 4: File items files 2 of 3 drafts through the PIN sheet — a wrong PIN files nothing, the right one files 2 and holds 1, after a reload', async ({ page }) => {
-  test.setTimeout(60_000)
   const writes = () =>
     fromDb((db) => ({
       spawns: db.prepare('SELECT COUNT(*) AS n FROM item_spawn WHERE parent_id = ?').get(FILE_PLAN).n,
@@ -337,7 +335,6 @@ test('metric 4: File items files 2 of 3 drafts through the PIN sheet — a wrong
 })
 
 test('metric 4: Apply change set applies through the PIN sheet — a wrong PIN approves nothing, the right one applies, and the Plan reads revision 2 after a reload', async ({ page }) => {
-  test.setTimeout(60_000)
   const recorded = await page.request.post(`/api/items/${SET_PLAN}/plan-revisions`, { data: {}, headers: { 'x-human-key': GATE_PIN } })
   expect(recorded.ok(), await recorded.text()).toBe(true)
   const writes = () =>

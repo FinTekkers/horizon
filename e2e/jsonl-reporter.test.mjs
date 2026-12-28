@@ -207,7 +207,7 @@ test('guardrail 4: a reporter that cannot write keeps the exit code and e2e.xml,
 
 function importRealConfig(reportDir) {
   const script = `const c = (await import(${JSON.stringify(join(E2E, 'playwright.config.js'))})).default
-process.stdout.write(JSON.stringify({ globalTimeout: c.globalTimeout, reporter: c.reporter }))`
+process.stdout.write(JSON.stringify({ timeout: c.timeout, globalTimeout: c.globalTimeout ?? null, expectTimeout: c.expect?.timeout, actionTimeout: c.use?.actionTimeout, navigationTimeout: c.use?.navigationTimeout, workers: c.workers, reporter: c.reporter }))`
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
     cwd: E2E,
     env: childEnv(reportDir),
@@ -222,12 +222,18 @@ process.stdout.write(JSON.stringify({ globalTimeout: c.globalTimeout, reporter: 
   )
 }
 
-test('metrics 3 and 4: the real config keeps list and junit, adds the reporter, and ends under the farm budget', async () => {
+test('metrics 3 and 4: the real config keeps list and junit, adds the reporter, and limits only per action', async () => {
   const dir = reportDir()
   const config = await importRealConfig(dir)
-  assert.equal(typeof config.globalTimeout, 'number')
-  // The host's FARM_CHECK_TIMEOUT_S, 1200s, bounds the whole `npm run test:e2e`.
-  assert.ok(config.globalTimeout < 1_200_000, `globalTimeout ${config.globalTimeout}`)
+  // HZ-1139: no suite limit — the farm's FARM_CHECK_TIMEOUT_S on the check
+  // command is the backstop for a hung run. 10 s per action and per
+  // expectation, 15 s per page load, one worker.
+  assert.ok(config.globalTimeout === null || config.globalTimeout === 0, `globalTimeout ${config.globalTimeout}`)
+  assert.equal(config.timeout, 0)
+  assert.equal(config.actionTimeout, 10_000)
+  assert.equal(config.navigationTimeout, 15_000)
+  assert.equal(config.expectTimeout, 10_000)
+  assert.equal(config.workers, 1)
   assert.deepEqual(config.reporter, [
     ['list'],
     ['junit', { outputFile: join(dir, 'e2e.xml') }],
@@ -259,4 +265,48 @@ test('guardrail 3: with no report dir the real config runs list only and the rep
 test('R1: no fixture run wrote into the inherited report dir', async () => {
   await healthyRun()
   assert.deepEqual(readdirSync(SENTINEL), [])
+})
+
+test('HZ-1139: no spec sets a per-test limit', () => {
+  const dir = join(E2E, 'tests')
+  const files = readdirSync(dir)
+    .filter((file) => file.endsWith('.spec.js'))
+    .sort()
+  assert.ok(files.length > 100, `only ${files.length} specs scanned`)
+  const offenders = []
+  for (const file of files) {
+    const text = readFileSync(join(dir, file), 'utf8')
+    text.split('\n').forEach((line, i) => {
+      if (/test\.setTimeout\s*\(/.test(line) || /testInfo\.setTimeout\s*\(/.test(line)) offenders.push(`${file}:${i + 1}: ${line.trim()}`)
+    })
+    for (const block of text.match(/describe\.configure\(\s*\{[\s\S]*?\}\s*\)/g) ?? []) {
+      if (block.includes('timeout')) offenders.push(`${file}: ${block.split('\n')[0].trim()}…`)
+    }
+  }
+  assert.deepEqual(offenders, [])
+})
+
+test('HZ-1139: spec 47 refreshes Farm health through the route, with no fixed wait', () => {
+  const text = readFileSync(join(E2E, 'tests', '47-main-red-hold.spec.js'), 'utf8')
+  const firstPost = text.indexOf('/api/test/farm-health-refresh')
+  assert.ok(firstPost !== -1, 'no post to the refresh route')
+  assert.ok(firstPost < text.indexOf('page.goto'), 'the first post must come before opening the page')
+  const seeded = text.indexOf("insertCheck(db, GREEN_SHA, 'green')")
+  assert.ok(seeded !== -1, 'the green-commit seed moved')
+  const secondPost = text.indexOf('/api/test/farm-health-refresh', seeded)
+  assert.ok(secondPost !== -1, 'no second post after the green commit')
+  assert.ok(secondPost < text.indexOf('page.goto', seeded), 'the second post must come before reopening Farm health')
+  assert.ok(!text.includes('waitForTimeout'), 'a fixed wait is back')
+  assert.ok(!text.includes('30_000'), 'a 30 s override is back')
+})
+
+test('HZ-1139: a stuck expectation fails at about the 10 s expect limit', async () => {
+  const fixtureConfig = readFileSync(join(E2E, 'reporter-fixture', 'playwright.config.js'), 'utf8')
+  assert.ok(fixtureConfig.includes("from '../playwright.config.js'"), 'the fixture must reuse the real limits, not copy them')
+  const dir = reportDir()
+  const result = await runFixture('limit', { reportDir: dir }).done
+  assert.equal(result.code, 1, result.stderr)
+  const finished = lines(dir).find((line) => line.event === 'finished')
+  assert.ok(finished, 'no finished line')
+  assert.ok(finished.duration_ms >= 9_000 && finished.duration_ms <= 15_000, `failed after ${finished.duration_ms} ms, not about 10 s`)
 })

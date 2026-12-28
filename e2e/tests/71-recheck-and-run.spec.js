@@ -43,7 +43,6 @@ test.afterAll(async ({ request }) => {
 })
 
 test('Re-check and run on a host still missing MDI_DB_URL lists it by name, asks no PIN, and logs one entry that survives a reload', async ({ page, request }) => {
-  test.setTimeout(60_000)
   const stub = await request.post('/api/test/recheck-result', {
     data: { itemId: ID, answer: { ok: false, failed: ['MDI_DB_URL'], unmet: [{ kind: 'env', name: 'MDI_DB_URL', reason: 'not set', value: SECRET }] } },
   })
